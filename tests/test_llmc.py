@@ -277,6 +277,41 @@ def test_auth_error(serve, run):
     assert code == 5 and "bad key" in err
 
 
+@pytest.mark.parametrize(
+    "name,value", [("Authorization", "Bearer k1"), ("api_key", "k1"), ("api-key", "k1"), ("X-Api-Key", "k1")]
+)
+@pytest.mark.parametrize("how", ["flag", "env", "file"])
+def test_api_key_header(serve, run, monkeypatch, tmp_path, name, value, how):
+    srv = serve(tls=False)
+    monkeypatch.setenv("LLMC_API_KEY", "k1")
+    args = ["models", "--base-url", srv.url]
+    if how == "flag":
+        args += ["--api-key-header", name]
+    elif how == "env":
+        monkeypatch.setenv("LLMC_API_KEY_HEADER", name)
+    else:
+        write_user(tmp_path, f'api_key_header = "{name}"\n')
+    assert run(*args)[0] == 0
+    headers = srv.seen[-1][1]
+    assert headers[name] == value
+    assert [v for v in headers.values() if "k1" in v] == [value]
+
+
+@pytest.mark.parametrize("name", ["", "a b", "x\r\nEvil: 1", "Host", "content-length"])
+def test_bad_api_key_header(serve, run, name):
+    srv = serve(tls=False)
+    code, _, err = run("models", "--base-url", srv.url, "--api-key-header", name)
+    assert code == 2 and "header name" in err and srv.seen == []
+
+
+def test_auth_error_says_which_header_was_used(serve, run, monkeypatch):
+    url = serve(tls=False, mode="401").url
+    assert "Set the API key" in run("models", "--base-url", url)[2]
+    monkeypatch.setenv("LLMC_API_KEY", "topsecret")
+    err = run("models", "--base-url", url)[2]
+    assert "Authorization header" in err and "--api-key-header" in err and "topsecret" not in err
+
+
 def test_redirect_not_followed(serve, run):
     code, _, err = run("models", "--base-url", serve(tls=False, mode="redirect").url)
     assert code == 1 and "not followed" in err

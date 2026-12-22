@@ -30,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     g = conn.add_argument_group("connection")
     g.add_argument("--profile", help="named profile from the config file")
     g.add_argument("--base-url", help="server URL, for example https://llm.corp.example/v1")
+    g.add_argument("--api-key-header", metavar="NAME", help="header for the key; default: Authorization")
     g.add_argument("--ca", dest="ca_bundle", metavar="FILE", help="extra CA certificate to trust")
     g.add_argument("--ca-only", action="store_true", default=None, help="trust only --ca")
     g.add_argument("--cert", dest="client_cert", metavar="FILE", help="client certificate (PEM/PFX)")
@@ -82,7 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
 def load_config(args: argparse.Namespace) -> config.Config:
     keys = (
         "base_url", "ca_bundle", "ca_only", "client_cert", "client_key", "model", "system",
-        "use_tools",
+        "use_tools", "api_key_header",
     )  # fmt: skip
     return config.load({k: getattr(args, k, None) for k in keys}, args.profile)
 

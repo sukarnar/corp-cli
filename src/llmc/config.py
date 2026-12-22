@@ -24,6 +24,7 @@ SETTINGS = {
     "model": str,
     "system": str,
     "api_key_env": str,
+    "api_key_header": str,
     "allow_plain_http": bool,
     "use_tools": bool,
     "connect_timeout": (int, float),
@@ -37,6 +38,7 @@ TLS_SETTINGS = {
     "strict_x509": bool,
 }
 CUSTOM_TOOL = {"description": str, "command": list, "parameters": dict, "ask": bool}
+RESERVED_HEADERS = {"host", "content-type", "content-length", "transfer-encoding", "connection"}
 PATHS = ("ca_bundle", "client_cert", "client_key")
 
 TEMPLATE = """\
@@ -50,6 +52,8 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # Name of the environment variable that holds the API key. Never put the key here.
 # api_key_env = "LLMC_API_KEY"
+# Header that carries the key. Some servers want "api_key", "api-key" or "x-api-key".
+# api_key_header = "Authorization"
 
 # Let the model use tools (same as --tools). See "llmc tools" for the list.
 # use_tools = false
@@ -103,6 +107,7 @@ class Config:
     model: str | None = None
     system: str | None = None
     api_key_env: str = "LLMC_API_KEY"
+    api_key_header: str = "Authorization"
     allow_plain_http: bool = False
     use_tools: bool = False
     connect_timeout: float = 10
@@ -125,6 +130,17 @@ class Config:
     @property
     def is_tls(self) -> bool:
         return urlsplit(self.base_url).scheme == "https"
+
+    def key_header(self) -> dict[str, str]:
+        """The request header that carries the API key, or nothing without a key."""
+        name, key = self.api_key_header, self.api_key
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or name.lower() in RESERVED_HEADERS:
+            raise ConfigError(f"api_key_header is not a usable header name: {name!r}")
+        if not key:
+            return {}
+        if not (key.isascii() and key.isprintable()):
+            raise ConfigError(f"the API key in {self.api_key_env} has invalid characters")
+        return {name: f"Bearer {key}" if name.lower() == "authorization" else key}
 
     def check_endpoint(self) -> None:
         """Refuse endpoints that would expose data or that IT has not allowed."""
@@ -276,7 +292,7 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
 
     env = {
         key: value
-        for key in ("base_url", "model", *PATHS)
+        for key in ("base_url", "model", "api_key_header", *PATHS)
         if (value := os.environ.get(f"LLMC_{key.upper()}"))
     }
     if env:

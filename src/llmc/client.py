@@ -85,10 +85,7 @@ class Client:
 
     def _request(self, method: str, path: str, body: dict | None = None):
         headers = {"Accept": "application/json", "User-Agent": f"llmc/{__version__}"}
-        if key := self.cfg.api_key:
-            if not (key.isascii() and key.isprintable()):
-                raise AuthError(f"the API key in {self.cfg.api_key_env} has invalid characters")
-            headers["Authorization"] = f"Bearer {key}"
+        headers |= self.cfg.key_header()
         data = None
         if body is not None:
             data = json.dumps(body).encode()
@@ -117,7 +114,14 @@ class Client:
         if "ssl certificate" in raw.lower():  # nginx's wording when mTLS fails
             return AuthError(message, "Set tls.client_cert (or --cert) to a valid certificate.")
         if resp.status in (401, 403):
-            return AuthError(message, f"Check the API key in {self.cfg.api_key_env}.")
+            if not self.cfg.api_key:
+                return AuthError(message, f"Set the API key in {self.cfg.api_key_env}.")
+            return AuthError(
+                message,
+                f"The key in {self.cfg.api_key_env} was sent in the {self.cfg.api_key_header} "
+                "header. Check the key, or try another header with --api-key-header, such as "
+                "api_key, api-key or x-api-key.",
+            )
         if 300 <= resp.status < 400:
             return LlmcError(message, f"Redirects are not followed ({resp.getheader('Location')}).")
         if resp.status == 400 and "tool" in detail.lower():

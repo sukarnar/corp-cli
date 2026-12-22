@@ -114,7 +114,11 @@ llmc doctor --base-url https://llm.corp.example/v1 --ca corp-root.pem --cert me.
 
 managed file < user file < profile < environment < flags
 
-Environment variables: `LLMC_BASE_URL`, `LLMC_MODEL`, `LLMC_API_KEY`, `LLMC_CA_BUNDLE`, `LLMC_CLIENT_CERT`, `LLMC_CLIENT_KEY`, `LLMC_KEY_PASSWORD`, `LLMC_PROFILE`, `LLMC_CONFIG`.
+Environment variables: `LLMC_BASE_URL`, `LLMC_MODEL`, `LLMC_API_KEY`, `LLMC_API_KEY_HEADER`, `LLMC_CA_BUNDLE`, `LLMC_CLIENT_CERT`, `LLMC_CLIENT_KEY`, `LLMC_KEY_PASSWORD`, `LLMC_PROFILE`, `LLMC_CONFIG`.
+
+### API key
+
+Put the key in the `LLMC_API_KEY` environment variable. It is sent as `Authorization: Bearer KEY`. If the server answers 401 although the key is set, it may expect another header: try `--api-key-header` with `api_key`, `api-key` or `x-api-key`, then keep the one that works with `api_key_header = "api-key"` in the configuration file. Other headers carry the key alone, without `Bearer`.
 
 ### For IT
 

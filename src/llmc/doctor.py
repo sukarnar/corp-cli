@@ -19,7 +19,8 @@ def settings(cfg) -> Iterator[tuple[str, str]]:
     yield "Config", ", ".join(cfg.sources) or "built-in defaults"
     yield "Profile", cfg.profile or "(none)"
     yield "Server", cfg.base_url
-    yield "API key", f"{'set' if cfg.api_key else 'not set'} ({cfg.api_key_env})"
+    where = f"{cfg.api_key_env}, sent in the {cfg.api_key_header} header"
+    yield "API key", f"set ({where})" if cfg.api_key else f"not set ({cfg.api_key_env})"
     if cfg.is_tls:
         trust = [] if cfg.ca_only else ["system store"]
         yield "Trusted CAs", " + ".join(trust + ([cfg.ca_bundle] if cfg.ca_bundle else []))
