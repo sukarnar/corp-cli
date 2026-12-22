@@ -114,15 +114,9 @@ def test_switching_in_chat_keeps_history(llm, tmp_path, monkeypatch):  # noqa: F
     assert "tools" not in llm.srv.seen[2]
 
 
-def page_with(start, tmp_path, *script, **kw):  # noqa: F811
-    page = start(*script, **kw)
-    page.server.session.crew = agents.discover()[0]
-    return page
-
-
 def test_gui_switch(start, work, tmp_path):  # noqa: F811
     add_agent(tmp_path / ".llmc", header="tools: read_file\nmodel: big")
-    page = page_with(start, tmp_path, [WRITE], "ok", "plain")
+    page = start([WRITE], "ok", "plain")
     assert page.post("/api/settings", {"agent": "reviewer"})[0] == 200
     state = page.get("/api/state")
     assert (state["agent"], state["model"]) == ("reviewer", "big")
@@ -137,7 +131,125 @@ def test_gui_switch(start, work, tmp_path):  # noqa: F811
 
 def test_gui_always_allow_is_per_agent(start, work, tmp_path):  # noqa: F811
     add_agent(tmp_path / ".llmc", header="tools: write_file")
-    page = page_with(start, tmp_path, [WRITE], "ok", [WRITE], "ok", flags={"use_tools": True})
+    page = start([WRITE], "ok", [WRITE], "ok", flags={"use_tools": True})
     page.chat(page.answering("always"), text="go")
     page.post("/api/settings", {"agent": "reviewer"})
     assert "approval" in kinds(page.chat(page.answering("no"), text="go"))
+
+
+# --- agents handing work to other agents ---
+
+
+def hand(agent="fixer", task="Fix it"):
+    return ("run_agent", {"agent": agent, "task": task})
+
+
+FIXER = "tools: write_file, run_agent"
+
+
+def test_delegation_round_trip(llm, tmp_path):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "fixer", header="tools: read_file\nmodel: big", body="Fix well.")
+    script = ([hand(task="Read a.txt")], [("read_file", {"path": "a.txt"})], "it says one", "done")
+    (code, out, err), results = llm(*script)
+    assert (code, out) == (0, "done\n"), err  # the helper's own text is not the answer
+    assert results == ["it says one"]
+    assert "  fixer: [read_file" in err
+    first, helper, _, last = llm.srv.seen
+    assert "fixer: Does fixer" in first["messages"][0]["content"] and "run_agent" in offered(first)
+    assert helper["model"] == "big" and last["model"] == "test-model"
+    assert "Fix well." in helper["messages"][0]["content"]
+    assert [m["content"] for m in helper["messages"][1:]] == ["Read a.txt"]  # no main conversation
+    assert offered(helper) == ["read_file"]
+
+
+def test_helper_needs_approval_and_is_named(llm, work, tmp_path, approve):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "fixer", header=FIXER)
+    asked = approve("no")
+    llm([hand()], [WRITE], "could not", "ok")
+    assert asked[0][0] == "write_file (agent fixer)" and not (work / "n.txt").exists()
+
+
+def test_helper_is_denied_without_a_person(llm, work, tmp_path):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "fixer", header=FIXER)
+    llm([hand()], [WRITE], "could not", "ok")
+    assert llm.srv.seen[2]["messages"][-1]["content"].startswith("Denied")
+    assert not (work / "n.txt").exists()
+
+
+def test_main_approval_does_not_cover_helpers(llm, work, tmp_path, approve):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "fixer", header=FIXER)
+    asked = approve("always", "always")
+    llm([WRITE], [hand()], [WRITE], "a", [hand()], [WRITE], "b", "ok")
+    assert [name for name, _ in asked] == ["write_file", "write_file (agent fixer)"]
+
+
+def test_helper_cannot_delegate(llm, tmp_path):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "fixer", header=FIXER)
+    add_agent(tmp_path / ".llmc", "other")
+    llm([hand()], [hand("other")], "no", "ok")
+    helper, after = llm.srv.seen[1:3]
+    assert offered(helper) == ["write_file"]
+    assert "no tool named" in after["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize("header,can", [("", False), ("tools: read_file, run_agent", True)])
+def test_named_agent_delegates_only_if_listed(llm, tmp_path, header, can):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "lead", header=header)
+    add_agent(tmp_path / ".llmc", "fixer")
+    llm("ok", args=("ask", "go", "--agent", "lead"))
+    request = llm.srv.seen[0]
+    assert ("run_agent" in offered(request)) is can
+    assert "- lead:" not in request["messages"][0]["content"]  # not to itself
+
+
+def test_not_offered_without_agents_or_when_disabled(llm, tmp_path):  # noqa: F811
+    llm("ok")
+    assert "run_agent" not in offered(llm.srv.seen[0])
+    add_agent(tmp_path / ".llmc", "fixer")
+    (tmp_path / "managed.toml").write_text('[policy]\ndisabled_tools = ["run_agent"]\n')
+    llm("ok")
+    assert "run_agent" not in offered(llm.srv.seen[1])
+
+
+def test_policy_and_allow_reach_helpers(llm, work, tmp_path):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "lead", header="tools: run_agent")
+    add_agent(tmp_path / ".llmc", "fixer", header="tools: write_file, run_command")
+    (tmp_path / "managed.toml").write_text('[policy]\ndisabled_tools = ["run_command"]\n')
+    args = ("ask", "go", "--agent", "lead", "--allow", "write_file")
+    llm([hand()], [WRITE], "wrote", "ok", args=args)
+    assert offered(llm.srv.seen[1]) == ["write_file"] and (work / "n.txt").exists()
+
+
+@pytest.mark.parametrize(
+    "call", [hand("nope"), hand("typo"), ("run_agent", {}), ("run_agent", "{bad")]
+)
+def test_bad_delegation_is_reported(llm, tmp_path, call):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "typo", header="tools: raed_file")
+    (code, _, _), results = llm([call], "ok")
+    assert code == 0 and results[0].startswith("Error:")
+
+
+def test_endless_helper_is_bounded(llm, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("llmc.agent.MAX_STEPS", 3)
+    add_agent(tmp_path / ".llmc", "fixer")
+    (code, _, _), results = llm([hand()], *[[("list_files", {})]] * 3, "gave up")
+    assert code == 0 and "stopped after 3" in results[0]
+
+
+def test_gui_delegation(start, work, tmp_path):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "fixer", header=FIXER)
+    page = start([hand()], [WRITE], "wrote", "ok", flags={"use_tools": True})
+    events = page.chat(page.answering("yes"), text="go")
+    assert kinds(events) == ["user", "tool", "tool", "approval", "tool_done", "tool_done", "text"]
+    assert [e["agent"] for e in events if e["type"] == "tool"] == [None, "fixer"]
+    assert events[5]["text"] == "wrote" and (work / "n.txt").exists()
+
+
+def test_gui_stop_reaches_helper(start, work, tmp_path):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "fixer", header=FIXER)
+    page = start([hand()], [WRITE], "x", [hand()], "y", "z", flags={"use_tools": True})
+    events = page.chat(lambda e: e["type"] == "approval" and page.post("/api/stop", {}), text="go")
+    assert "Stopped" in events[-1]["text"] and not (work / "n.txt").exists()
+    page.llm.script[:] = [[hand()], [WRITE], "wrote", "ok"]  # works again afterwards
+    page.chat(page.answering("yes"), text="again")
+    assert (work / "n.txt").exists()

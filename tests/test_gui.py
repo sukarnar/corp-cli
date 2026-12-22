@@ -11,7 +11,7 @@ from test_llmc import Server as LlmServer
 from test_llmc import isolated, pki, serve  # noqa: F401 (fixtures)
 from test_tools import Scripted, add_skill, work  # noqa: F401
 
-from llmc import config, gui, skills
+from llmc import agents, config, gui, skills
 
 
 class Slow(Scripted):
@@ -71,7 +71,9 @@ def start(work):  # noqa: F811
         llm = LlmServer(("127.0.0.1", 0), handler)
         llm.seen, llm.mode, llm.script, llm.hung_up = [], "", list(script), threading.Event()
         flags = {"base_url": f"http://127.0.0.1:{llm.server_port}/v1", "model": "m"} | (flags or {})
-        server = gui.Server(gui.Session(config.load(flags), skills.discover()[0], allow, {}))
+        server = gui.Server(gui.Session(
+                config.load(flags), skills.discover()[0], allow, {}, agents.discover()[0]
+            ))
         for s in (llm, server):
             threading.Thread(target=s.serve_forever, args=(0.02,), daemon=True).start()
             running.append(s)

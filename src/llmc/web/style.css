@@ -84,6 +84,7 @@ pre code { font: inherit; background: none; padding: 0; }
 .fold summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fold pre { margin-top: 6px; max-height: 260px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fold .bad { color: var(--bad); }
+.helper { margin-left: 20px; }
 .note { font-size: 13px; color: var(--soft); }
 .error { border: 1px solid var(--bad); border-radius: 6px; padding: 10px 14px; }
 .error strong { color: var(--bad); }

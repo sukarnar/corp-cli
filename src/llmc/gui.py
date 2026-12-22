@@ -66,7 +66,7 @@ class Session:
         self.crew = crew or {}
         self.allow = allow
         self.agent: agents.Agent | None = None
-        self.boxes = {None: Toolbox(cfg, skills, allow, ask=self._ask)}
+        self.boxes = {None: Toolbox(cfg, skills, allow, ask=self._ask, crew=self.crew)}
         self.box = self.boxes[None]
         self.model = cfg.model
         self.use_tools = cfg.use_tools
@@ -123,9 +123,17 @@ class Session:
         chosen = agents.get(self.crew, str(name)) if name else None
         key = chosen.name if chosen else None
         if key not in self.boxes:
-            allow = tuple(t for t in self.allow if t in chosen.tools)
+            others = {name: a for name, a in self.crew.items() if name != key}
+            usable = set(chosen.tools)
+            if "run_agent" in usable:
+                usable |= {t for a in others.values() for t in a.tools}
             self.boxes[key] = Toolbox(
-                self.cfg, self.skills, allow, ask=self._ask, only=chosen.tools
+                self.cfg,
+                self.skills,
+                tuple(t for t in self.allow if t in usable),
+                ask=self._ask,
+                only=chosen.tools,
+                crew=others,
             )
         self.agent, self.box = chosen, self.boxes[key]
         if chosen and chosen.model:
@@ -210,7 +218,7 @@ class Session:
         """Run one turn, passing events to send. The caller holds the busy lock."""
         self.send = send
         self.stopping.clear()
-        self.box.cancelled = False
+        self.box.reset()
         self.active = client = self.client.fresh()
         before = len(self.messages)
         text, shown = self._request_text(body)
@@ -235,13 +243,11 @@ class Session:
                     self._show({"type": kind, "text": value})
                 elif kind == "truncated":
                     self._show({"type": "note", "text": "The reply was cut off at the token limit."})
-                elif kind == "tool":
-                    self._show(
-                        {"type": "tool", "name": value["name"], "arguments": value["arguments"]}
-                    )
-                elif kind == "tool_done":
-                    _, status, result = value
-                    self._show({"type": "tool_done", "status": status, "text": result})
+                elif kind in ("tool", "tool_done"):
+                    self._show_tool(kind, value)
+                elif kind == "helper":
+                    name, inner, detail = value
+                    self._show_tool(inner, detail, name)
             if self.stopping.is_set():
                 raise Stopped
             if answered:
@@ -257,6 +263,13 @@ class Session:
                 self._show({"type": "error", "text": str(e), "hint": getattr(e, "hint", None)})
         finally:
             self.active = None
+
+    def _show_tool(self, kind: str, value, helper: str | None = None) -> None:
+        if kind == "tool":
+            event = {"name": value["name"], "arguments": value["arguments"], "agent": helper}
+        else:
+            event = {"status": value[1], "text": value[2]}
+        self._show({"type": kind, **event})
 
     def _request_text(self, body: dict) -> tuple[str, dict]:
         text = body.get("text") or ""

@@ -47,7 +47,7 @@ Tools are off unless you pass `--tools` or set `use_tools = true`. They work in 
 | Tool | Asks first? |
 |---|---|
 | `read_file` | Only for likely secrets, such as `.env` and key files |
-| `list_files`, `search_files`, `load_skill` | No |
+| `list_files`, `search_files`, `load_skill`, `run_agent` | No |
 | `write_file`, `edit_file` | Yes, and shows the change |
 | `run_command` (PowerShell on Windows, `sh` elsewhere) | Yes, every time |
 | Your own tools | Yes, unless `ask = false` |
@@ -115,7 +115,25 @@ Use it with `--agent reviewer`, with `/agent reviewer` in chat, or with the pick
 - An agent can use only the tools it lists, and turns them on without `--tools`. Without a `tools` line it can only read. An empty `tools:` means none.
 - Tools that change or run something still ask for approval, and tools disabled by IT stay disabled. An agent file cannot change that.
 - `-m` wins over the agent's model, which wins over the configuration file.
-- One agent works at a time. Agents cannot start other agents.
+
+### Handing work to other agents
+
+With tools on, the model can give a task to one of your agents with the `run_agent` tool and gets back only the answer. The `description` tells it which agent to choose, so make it specific. This keeps long file contents out of the main conversation, and lets you mix models.
+
+A named agent can do this only if it lists the tool:
+
+```
+---
+description: Plans a change, then has it made and reviewed
+tools: read_file, list_files, run_agent
+---
+Give the change to fixer, then have reviewer check it. Report both results.
+```
+
+- The other agent sees only the task, not your conversation. It uses its own tools, and its own model if it has one.
+- That means it may have tools the calling agent does not. Its changes and commands still need your approval, and the prompt names the agent. "Always allow" for one agent does not cover another; `--allow` covers all of them.
+- Agents work one after another, and an agent that was given work cannot pass it on.
+- IT can turn this off with `disabled_tools = ["run_agent"]`.
 
 ## Certificates
 

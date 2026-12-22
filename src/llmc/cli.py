@@ -106,14 +106,27 @@ def find_agents() -> dict[str, agents.Agent]:
     return found
 
 
-def make_toolbox(cfg: config.Config, found: dict, args, persona=None) -> Toolbox | None:
+def make_toolbox(cfg: config.Config, found: dict, args, crew: dict, persona=None) -> Toolbox | None:
+    if persona:  # an agent cannot hand work to itself
+        crew = {name: a for name, a in crew.items() if name != persona.name}
     if persona and args.use_tools is not False:  # an agent brings its own tools
-        return Toolbox(cfg, found, tuple(args.allow), only=persona.tools)
+        return Toolbox(cfg, found, tuple(args.allow), only=persona.tools, crew=crew)
     if not persona and cfg.use_tools:
-        return Toolbox(cfg, found, tuple(args.allow))
+        return Toolbox(cfg, found, tuple(args.allow), crew=crew)
     if args.allow:
         raise ConfigError("--allow has no effect without --tools")
     return None
+
+
+def show_tool(kind: str, value, prefix: str = "") -> None:
+    if kind == "tool":
+        summary = " ".join(value["arguments"].split())
+        summary = summary[:100] + ("..." if len(summary) > 100 else "")
+        note(clean(f"{prefix}[{value['name']} {summary}]"))
+    else:
+        _, outcome, result = value
+        if outcome != "ok":
+            note(clean(f"{prefix}[{outcome}] {result[:300]}"))
 
 
 def respond(client: Client, model: str, messages: list[dict], args, box: Toolbox | None) -> bool:
@@ -162,13 +175,12 @@ def respond(client: Client, model: str, messages: list[dict], args, box: Toolbox
                 note("\n[reply cut off at the token limit]")
             elif kind == "tool":
                 tidy()
-                summary = " ".join(value["arguments"].split())
-                summary = summary[:100] + ("..." if len(summary) > 100 else "")
-                note(clean(f"[{value['name']} {summary}]"))
+                show_tool(kind, value)
             elif kind == "tool_done":
-                _, outcome, result = value
-                if outcome != "ok":
-                    note(clean(f"[{outcome}] {result[:300]}"))
+                show_tool(kind, value)
+            elif kind == "helper":
+                name, inner, detail = value
+                show_tool(inner, detail, f"  {name}: ")
     finally:
         tidy()
     if not answered:
@@ -178,7 +190,8 @@ def respond(client: Client, model: str, messages: list[dict], args, box: Toolbox
 
 def cmd_ask(args) -> int:
     cfg = load_config(args)
-    persona = agents.get(find_agents(), args.agent) if args.agent else None
+    crew = find_agents() if args.agent or cfg.use_tools else {}
+    persona = agents.get(crew, args.agent) if args.agent else None
     found = find_skills() if args.skill or cfg.use_tools or persona else {}
     skill = skills.get(found, args.skill) if args.skill else None
     sections = [" ".join(args.prompt)] if args.prompt else []
@@ -199,7 +212,7 @@ def cmd_ask(args) -> int:
         raise ConfigError("nothing to ask", 'Try: llmc ask "your question"')
 
     client = Client(cfg)
-    box = make_toolbox(cfg, found, args, persona)
+    box = make_toolbox(cfg, found, args, crew, persona)
     messages = agent.system_messages(cfg, box, persona) + [{"role": "user", "content": text}]
     model = args.model or (persona and persona.model) or client.pick_model()
     return 0 if respond(client, model, messages, args, box) else 1
@@ -211,7 +224,7 @@ def cmd_chat(args) -> int:
     found = find_skills()
     crew = find_agents()
     persona = agents.get(crew, args.agent) if args.agent else None
-    box = make_toolbox(cfg, found, args, persona)
+    box = make_toolbox(cfg, found, args, crew, persona)
     model = args.model or (persona and persona.model) or client.pick_model()
     start = agent.system_messages(cfg, box, persona)
     messages = list(start)
@@ -245,7 +258,7 @@ def cmd_chat(args) -> int:
             elif command == "/agent" and arg.strip():
                 try:
                     chosen = None if arg.strip() == "none" else agents.get(crew, arg.strip())
-                    new_box = make_toolbox(cfg, found, args, chosen)
+                    new_box = make_toolbox(cfg, found, args, crew, chosen)
                 except LlmcError as e:
                     show_error(e)
                     continue
@@ -308,7 +321,7 @@ def cmd_agents(args) -> int:
 
 
 def cmd_tools(args) -> int:
-    list_tools(Toolbox(load_config(args), find_skills()))
+    list_tools(Toolbox(load_config(args), find_skills(), crew=find_agents()))
     return 0
 
 

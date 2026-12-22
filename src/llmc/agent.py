@@ -9,9 +9,15 @@ from .agents import Agent
 from .client import Client
 from .config import Config
 from .errors import LlmcError
-from .tools import Toolbox
+from .tools import MAX_OUTPUT, Toolbox, ToolError
 
 MAX_STEPS = 25  # model replies per request, so a confused model cannot loop forever
+
+
+HELPER = (
+    "Another agent gave you this task. It sees only your final answer, and you cannot ask "
+    "questions, so finish with a complete answer and say clearly what you could not do."
+)
 
 
 def system_messages(cfg: Config, box: Toolbox | None, persona: Agent | None = None) -> list[dict]:
@@ -27,7 +33,8 @@ def turn(
 
     Yields what the client yields, except "tool_calls", plus:
     "waiting" before each request to the model, "tool" (call) before a tool runs
-    and "tool_done" (call, status, result) after it.
+    and "tool_done" (call, status, result) after it. While another agent works
+    on a run_agent call, its tool events come as "helper" (agent name, kind, value).
     """
     for _ in range(MAX_STEPS):
         yield "waiting", None
@@ -62,7 +69,34 @@ def turn(
         )
         for c in calls:
             yield "tool", c
-            status, result = box.call(c["name"], c["arguments"])
+            if c["name"] == "run_agent" and "run_agent" in box.tools:
+                status, result = yield from _delegate(client, model, box, c["arguments"], options)
+            else:
+                status, result = box.call(c["name"], c["arguments"])
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
             yield "tool_done", (c, status, result)
     raise LlmcError(f"stopped after {MAX_STEPS} rounds of tool calls without a final answer")
+
+
+def _delegate(
+    client: Client, model: str, box: Toolbox, arguments: str, options: dict
+) -> Iterator[tuple[str, Any]]:
+    """Let another agent do a task. Returns (status, text for the calling model)."""
+    try:
+        persona, task, tools = box.helper(arguments)
+        messages = system_messages(box.cfg, tools, persona)
+        messages[0]["content"] += f"\n\n{HELPER}"
+        messages.append({"role": "user", "content": task})
+        for kind, value in turn(client, persona.model or model, messages, tools, **options):
+            if kind in ("tool", "tool_done"):
+                yield "helper", (persona.name, kind, value)
+            else:
+                yield "idle", None  # lets the caller notice a stop request
+    except (ToolError, LlmcError) as e:
+        return "failed", f"Error: {e}"
+    if messages[-1]["role"] != "assistant":
+        return "failed", f"Error: agent {persona.name} gave no answer"
+    answer = messages[-1]["content"]
+    if len(answer) > MAX_OUTPUT:
+        answer = answer[:MAX_OUTPUT] + "\n[cut off]"
+    return "ok", answer

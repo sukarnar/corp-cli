@@ -153,7 +153,7 @@ function markdown(text) {
 // --- The conversation ---
 
 let last = null; // the entry that streamed text is added to
-let lastTool = null;
+let openTools = []; // tools still running; a helper agent's are inside its run_agent
 let drawing = false;
 
 function follow(change) {
@@ -231,18 +231,22 @@ function show(event) {
   if (drawing) draw();
   last = null;
   if (event.type === "tool_done") {
+    const tool = openTools.pop();
     if (event.status !== "ok") {
-      lastTool.firstChild.prepend(el("span", { className: "bad", textContent: `${event.status}: ` }));
+      tool.firstChild.prepend(el("span", { className: "bad", textContent: `${event.status}: ` }));
     }
-    lastTool.lastChild.textContent += `\n\n${event.text}`;
+    tool.lastChild.textContent += `\n\n${event.text}`;
     return;
   }
   let node;
   if (event.type === "user") {
+    openTools = [];
     const extra = [event.skill && `Skill: ${event.skill}`, ...event.files.map((f) => `File: ${f}`)].filter(Boolean);
     node = el("div", { className: "user" }, el("p", { textContent: event.text }), ...extra.map((t) => el("small", { textContent: t })));
   } else if (event.type === "tool") {
-    node = lastTool = fold(`${event.name} ${event.arguments}`, event.arguments);
+    node = fold(`${event.agent ? `${event.agent}: ` : ""}${event.name} ${event.arguments}`, event.arguments);
+    if (event.agent) node.classList.add("helper");
+    openTools.push(node);
   } else if (event.type === "approval") {
     node = approval(event);
   } else if (event.type === "error") {

@@ -17,11 +17,15 @@ import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .config import Config
 from .errors import ConfigError, LlmcError
 from .skills import Skill
 from .text import read_text, visible
+
+if TYPE_CHECKING:
+    from .agents import Agent
 
 MAX_OUTPUT = 20_000  # characters returned to the model per call
 MAX_FILE = 2_000_000
@@ -88,7 +92,15 @@ class Toolbox:
         allow: tuple[str, ...] = (),
         ask: Callable[[str, str, bool], str] | None = None,
         only: tuple[str, ...] | None = None,
+        crew: dict[str, Agent] | None = None,
+        label: str | None = None,
     ):
+        """only: limit to these tools. crew: agents that may be given work.
+        label: name of the helper agent this toolbox is for, shown in approvals."""
+        self.allow = allow
+        self.crew = crew or {}
+        self.label = label
+        self.helpers: dict[str, Toolbox] = {}
         self.cfg = cfg
         self.ask = ask  # None: ask at the terminal
         self.cancelled = False
@@ -111,8 +123,13 @@ class Toolbox:
             self.tools.pop(name, None)
         if only is not None:
             self.tools = {n: t for n, t in self.tools.items() if n in only}
+        if not self.crew:
+            self.tools.pop("run_agent", None)
+        usable = set(self.tools)
+        if "run_agent" in self.tools:  # --allow also covers what helpers may use
+            usable |= {t for a in self.crew.values() for t in a.tools} - set(cfg.disabled_tools)
         for name in allow:
-            if name not in self.tools:
+            if name not in usable:
                 raise ConfigError(
                     f"--allow: tool {name!r} is unknown, disabled or not in the agent's list",
                     f"Tools: {', '.join(self.tools) or '(none)'}",
@@ -138,7 +155,34 @@ class Toolbox:
                 "\n\nSkills hold instructions for specific tasks. When a request matches one, "
                 f"call load_skill with its name before anything else:\n{listing}"
             )
+        if "run_agent" in self.tools:
+            listing = "\n".join(f"- {a.name}: {a.description}" for a in self.crew.values())
+            text += (
+                "\n\nOther agents can do a task for you: call run_agent. They do not see this "
+                "conversation, so put everything they need in the task. Check their answer "
+                f"before you rely on it. Agents:\n{listing}"
+            )
         return text
+
+    def helper(self, arguments: str) -> tuple[Agent, str, Toolbox]:
+        """The agent, task and toolbox for a run_agent call.
+
+        A helper gets its own tools and approvals, and no crew: it cannot delegate.
+        """
+        args = self._arguments(self.tools["run_agent"], arguments)
+        agent = self.crew.get(args["agent"])
+        if not agent:
+            raise ToolError(f"there is no agent {args['agent']!r}; use one of: {', '.join(self.crew)}")
+        if agent.name not in self.helpers:
+            self.helpers[agent.name] = Toolbox(
+                self.cfg,
+                self.skills,
+                tuple(t for t in self.allow if t in agent.tools),
+                self.ask,
+                only=tuple(t for t in agent.tools if t != "run_agent"),
+                label=agent.name,
+            )
+        return agent, args["task"], self.helpers[agent.name]
 
     def call(self, name: str, arguments: str) -> tuple[str, str]:
         """Run one tool call. Return (short status, text for the model)."""
@@ -154,7 +198,8 @@ class Toolbox:
                         f"Denied: {name} needs approval and nobody is there to give it. "
                         "Tell the user what you could not do."
                     )
-                answer = (self.ask or ask_user)(name, visible(details), tool.repeatable)
+                title = f"{name} (agent {self.label})" if self.label else name
+                answer = (self.ask or ask_user)(title, visible(details), tool.repeatable)
                 if answer == "no":
                     return "declined", "The user declined this action."
                 if answer == "always":
@@ -173,6 +218,14 @@ class Toolbox:
         self.cancelled = True
         if self._proc:
             _kill_tree(self._proc)
+        for box in list(self.helpers.values()):
+            box.cancel()
+
+    def reset(self) -> None:
+        """Allow work again after cancel."""
+        self.cancelled = False
+        for box in self.helpers.values():
+            box.reset()
 
     @staticmethod
     def _arguments(tool: Tool, raw: str) -> dict:
@@ -298,6 +351,17 @@ class Toolbox:
                 self._load_skill,
                 lambda **_: None,
             ),
+            Tool(
+                "run_agent",
+                "Give a task to another agent and get its answer.",
+                {
+                    "agent": (str, "Agent name"),
+                    "task": (str, "Complete instructions, including file names and context"),
+                },
+                ("agent", "task"),
+                self._run_agent,
+                lambda **_: None,
+            ),
         ]
 
     def _review_read(self, path: str, **_) -> str | None:
@@ -399,6 +463,9 @@ class Toolbox:
         target, _, new = self._edited(path, old_text, new_text)
         target.write_bytes(new.encode())
         return f"Edited {target.relative_to(self.root).as_posix()}"
+
+    def _run_agent(self, **_) -> str:
+        raise ToolError("agents cannot be started here")  # agent.turn handles real calls
 
     def _load_skill(self, name: str) -> str:
         if name not in self.skills:
