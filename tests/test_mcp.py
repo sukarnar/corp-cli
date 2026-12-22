@@ -127,7 +127,7 @@ def oracle(tmp_path):
     def setup(settings="read_only = true", mode="", policy=None):
         write_user(
             tmp_path,
-            f"[mcp.oracle]\ncommand = ['{sys.executable}', '{FAKE}', '{log}', '{mode}']\n{settings}\n",
+            f"[mcp.oracle]\ncommand = ['{sys.executable}', '{FAKE}', '{log}', '{mode}', '-mcp']\n{settings}\n",
         )
         if policy:
             (tmp_path / "managed.toml").write_text(f"[policy]\n{policy}\n")
@@ -322,3 +322,61 @@ def test_gui_stop_ends_a_running_query(start, oracle):  # noqa: F811
         assert calls(log)[-1] == ("run-sql", {"sql": "select 1 from dual"})
     finally:
         hub.close()
+
+
+# --- SQLcl 26.3, which renamed the tools ---
+
+SETTINGS = 'read_only = true\nconnections = ["ro"]\ntrust = ["list-connections", "connect"]'
+
+
+def test_renamed_tools_work_with_the_same_settings(llm, oracle):  # noqa: F811
+    log = oracle(SETTINGS, "26.3")
+    script = [
+        ("oracle_list-connections", {}),
+        ("oracle_connect", {"name": "prod"}),
+        ("oracle_connect", {}),
+        ("oracle_connect", {"name": "ro"}),
+        sql("delete from t"),
+        ("oracle_run-sqlcl", {"sqlcl": "host whoami"}),
+        ("oracle_annotation_generate", {"sql": "x"}),
+        sql("select 1 from dual"),
+    ]
+    _, results = llm(script, "ok", args=allow("run-sql"))
+    bad = [r.startswith("Error:") for r in results]
+    assert bad == [False, True, True, False, True, True, True, False]
+    assert calls(log) == [
+        ("connections_list", {}),
+        ("connect", {"name": "ro"}),
+        ("sql_run", {"sql": "select 1 from dual"}),
+    ]
+
+
+@pytest.mark.parametrize("mode", ["", "26.3"])
+def test_both_spellings_in_the_settings(run, oracle, mode):  # noqa: F811
+    oracle('read_only = true\ntrust = ["connections-list"]\ntools = ["connections_list", "sql_run"]', mode)
+    code, out, _ = run("mcp")
+    lines = [line.split() for line in out.splitlines()[1:]]
+    assert code == 0 and [x[0] for x in lines] == ["oracle_list-connections", "oracle_run-sql"]
+    assert "without" in lines[0] and "asks" in lines[1]
+
+
+def test_renamed_sql_is_asked_every_time(oracle):
+    oracle("", "26.3")
+    server = mcp.Hub(config.load()).servers["oracle"]
+    assert not server.repeatable({"name": "sql_run"}) and not server.repeatable({"name": "sqlcl_run"})
+
+
+@pytest.mark.parametrize("read,args", [("true", ["-R", "4", "-mcp"]), ("false", ["-mcp"])])
+def test_read_only_restricts_sqlcl(run, oracle, read, args):  # noqa: F811
+    log = oracle(f"read_only = {read}")
+    run("mcp")
+    assert log()[0]["argv"] == args
+
+
+def test_own_restrict_level_is_kept(run, oracle, tmp_path):  # noqa: F811
+    log = oracle()
+    path = tmp_path / "config.toml"
+    path = path if path.exists() else config.user_path()
+    path.write_text(path.read_text().replace("'-mcp'", "'-R', '3', '-mcp'"))
+    run("mcp")
+    assert log()[0]["argv"] == ["-R", "3", "-mcp"]

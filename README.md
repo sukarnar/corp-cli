@@ -119,11 +119,13 @@ conn -save reporting_ro -savepwd llm_ro@//dbserver:1521/service
 
 ```toml
 [mcp.oracle]
-command = ['C:\sqlcl\bin\sql.exe', "-mcp"]
+command = ['C:\sqlcl\bin\sql.exe', "-R", "4", "-mcp"]
 read_only = true
 connections = ["reporting_ro"]
 trust = ["list-connections", "connect"]
 ```
+
+`-R 4` turns off SQLcl commands that reach this computer. Oracle's documentation calls it the default, but since 26.1.2 it is not. With `read_only`, `llmc` adds it when it is missing.
 
 **4. Check it, then use it:**
 
@@ -146,7 +148,7 @@ FETCH FIRST 50 ROWS ONLY. Show the query you used with your answer.
 
 **What `read_only = true` does**
 
-- Offers only `list-connections`, `connect`, `disconnect` and `run-sql`. `run-sqlcl` and tools `llmc` does not know stay hidden.
+- Offers only `list-connections`, `connect`, `disconnect` and `run-sql`. `run-sqlcl` and tools `llmc` does not know stay hidden. SQLcl 26.3 renamed its tools (`connections_list`, `sql_run`, `sqlcl_run`); `llmc` accepts both and always shows the first names.
 - Lets `run-sql` send only a single `SELECT` or `WITH` query. It refuses changes, PL/SQL, several statements, `FOR UPDATE`, sequences and Oracle's `DBMS_` and `UTL_` packages, apart from a few harmless functions.
 - Removes comments, including optimizer hints, and sends the query on one line. The approval shows exactly what is sent.
 

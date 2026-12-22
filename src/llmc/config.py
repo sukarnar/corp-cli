@@ -98,7 +98,7 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # A local MCP server: here Oracle SQLcl, limited to queries. See the README.
 # [mcp.oracle]
-# command = ['C:\\sqlcl\\bin\\sql.exe', "-mcp"]
+# command = ['C:\\sqlcl\\bin\\sql.exe', "-R", "4", "-mcp"]
 # read_only = true
 # connections = ["reporting_ro"]
 """

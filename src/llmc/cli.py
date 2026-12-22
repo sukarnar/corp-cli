@@ -364,8 +364,9 @@ def cmd_mcp(args) -> int:
             limits += f", connections: {', '.join(server.spec['connections']) or 'none'}"
         print(clean(f"{name}: {'failed' if name in hub.failed else 'running'}, {limits}"))
     for shown, server, tool in hub.offered():
-        asks = "runs without asking" if tool["name"] in server.spec["trust"] else "asks first"
-        print(clean(f"  {shown:<28} {asks}"))
+        asks = "runs without asking" if server.trusts(tool) else "asks first"
+        takes = ", ".join(server.schema(tool)["properties"]) or "nothing"
+        print(clean(f"  {shown:<28} {asks:<20} takes: {takes}"))
     return 3 if hub.failed else 0
 
 

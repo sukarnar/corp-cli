@@ -29,9 +29,20 @@ STOP_TIMEOUT = 3
 
 # What read_only allows: the tools of Oracle SQLcl that only look, by their exact
 # names, and run-sql with a checked query. Anything unknown stays hidden.
+# SQLcl 26.3 renamed its tools; llmc keeps the first names for all versions.
+RENAMED = {
+    "connections_list": "list-connections",
+    "sql_run": "run-sql",
+    "sqlcl_run": "run-sqlcl",
+}
 SQL_TOOLS = {"run-sql"}
-RUNS_ANYTHING = {"run-sql", "run-sqlcl"}
+RUNS_ANYTHING = {"run-sql", "run-sqlcl", "run-sql-async", "run-sql-aync"}
 READ_TOOLS = {"list-connections", "connect", "disconnect"} | SQL_TOOLS
+
+
+def plain(name: str) -> str:
+    """The name llmc uses for a tool, whatever the version of SQLcl."""
+    return RENAMED.get(name.replace("-", "_"), name)
 
 
 class McpError(LlmcError):
@@ -59,6 +70,10 @@ class Server:
 
     def start(self) -> None:
         command = [os.path.expandvars(part) for part in self.spec["command"]]
+        if self.spec["read_only"] and "-mcp" in command and "-R" not in command:
+            # From 26.1.2 on, SQLcl starts without its limits unless told otherwise.
+            at = command.index("-mcp")
+            command[at:at] = ["-R", "4"]
         program = shutil.which(command[0])
         if not program:
             raise McpError(f"MCP server {self.name}: cannot find {command[0]}")
@@ -190,15 +205,16 @@ class Server:
 
     def offered(self) -> list[dict]:
         """The tools the model may see, after read_only and the tools list."""
-        names = {t["name"] for t in self.tools}
+        names = {plain(t["name"]) for t in self.tools}
         wanted = self.spec["tools"]
-        for name in [*(wanted or ()), *self.spec["trust"]]:
+        wanted = None if wanted is None else [plain(n) for n in wanted]
+        for name in [*(wanted or ()), *map(plain, self.spec["trust"])]:
             if name not in names:
                 have = ", ".join(sorted(names)) or "(none)"
                 raise McpError(f"MCP server {self.name} has no tool {name!r}", f"It has: {have}")
-        out = [t for t in self.tools if wanted is None or t["name"] in wanted]
+        out = [t for t in self.tools if wanted is None or plain(t["name"]) in wanted]
         if self.spec["read_only"]:
-            out = [t for t in out if t["name"] in READ_TOOLS]
+            out = [t for t in out if plain(t["name"]) in READ_TOOLS]
             if not out:
                 raise McpError(
                     f"MCP server {self.name}: read_only leaves no tools",
@@ -216,7 +232,7 @@ class Server:
             for k, v in (properties if isinstance(properties, dict) else {}).items()
             if isinstance(v, dict)
         }
-        if self.spec["read_only"] and tool["name"] in SQL_TOOLS:
+        if self.spec["read_only"] and plain(tool["name"]) in SQL_TOOLS:
             properties = {k: v for k, v in properties.items() if self._harmless(k, v)}
         required = given.get("required")
         required = [k for k in required if k in properties] if isinstance(required, list) else []
@@ -234,7 +250,7 @@ class Server:
 
     def describe(self, tool: dict) -> str:
         text = str(tool.get("description") or tool["name"])[:1500]
-        if self.spec["read_only"] and tool["name"] in SQL_TOOLS:
+        if self.spec["read_only"] and plain(tool["name"]) in SQL_TOOLS:
             text += (
                 " READ-ONLY: send exactly one SELECT or WITH query. Look up tables in "
                 "all_tables and columns in all_tab_columns. Limit rows with FETCH FIRST n ROWS ONLY."
@@ -245,7 +261,7 @@ class Server:
 
     def review(self, tool: dict, args: dict) -> str | None:
         args = self.prepare(tool, args)
-        if tool["name"] in self.spec["trust"]:
+        if self.trusts(tool):
             return None
         sql = args.pop("sql", None)
         lines = [f"MCP server {self.name}, {tool['name']}"]
@@ -255,27 +271,35 @@ class Server:
             lines.append(json.dumps(args, indent=2, ensure_ascii=False))
         return "\n".join(lines)
 
+    def trusts(self, tool: dict) -> bool:
+        return plain(tool["name"]) in map(plain, self.spec["trust"])
+
     def repeatable(self, tool: dict) -> bool:
         """"Always allow" is not offered for SQL that could change data."""
-        return self.spec["read_only"] or tool["name"] not in RUNS_ANYTHING
+        return self.spec["read_only"] or plain(tool["name"]) not in RUNS_ANYTHING
 
     def prepare(self, tool: dict, args: dict) -> dict:
         """Apply the limits to a call. Returns the arguments to send."""
         known = self.schema(tool)["properties"]
         args = dict(args)
         allowed = self.spec["connections"]
+        connecting = tool["name"] == "connect"
+
+        def names_one(key: str) -> bool:
+            return "connection" in key.lower() or (connecting and key == "name")
+
         for key, value in args.items():
             if key not in known and (known or self.spec["read_only"]):
                 raise McpError(f"argument {key!r} is not allowed; use {', '.join(known) or 'none'}")
-            if allowed is not None and "connection" in key.lower() and isinstance(value, str):
+            if allowed is not None and names_one(key) and isinstance(value, str):
                 if value not in allowed:
                     raise McpError(
                         f"connection {value!r} is not allowed; use {', '.join(allowed) or '(none)'}"
                     )
-        if allowed is not None and tool["name"] == "connect":
-            if not any("connection" in k.lower() and isinstance(v, str) for k, v in args.items()):
+        if allowed is not None and connecting:
+            if not any(names_one(k) and isinstance(v, str) for k, v in args.items()):
                 raise McpError(f"name one of these connections: {', '.join(allowed) or '(none)'}")
-        if self.spec["read_only"] and tool["name"] in SQL_TOOLS:
+        if self.spec["read_only"] and plain(tool["name"]) in SQL_TOOLS:
             if not isinstance(args.get("sql"), str):
                 raise McpError("the sql argument is missing")
             try:
@@ -344,7 +368,7 @@ class Hub:
         for server in self.servers.values():
             if server.name not in self.failed:
                 for tool in server.offered():
-                    safe = re.sub(r"[^A-Za-z0-9_-]", "_", tool["name"])
+                    safe = re.sub(r"[^A-Za-z0-9_-]", "_", plain(tool["name"]))
                     out.append((f"{server.name}_{safe}"[:64], server, tool))
         return out
 
