@@ -207,6 +207,8 @@ New-Item -ItemType Directory -Force $HOME\.llmc\agents | Out-Null; Copy-Item exa
 
 - An agent can use only the tools it lists, and turns them on without `--tools`. Without a `tools` line it can only read. An empty `tools:` means none.
 - Tools that change or run something still ask for approval, and tools disabled by IT stay disabled. An agent file cannot change that.
+- Its tools work in the folder where you start `llmc`. To give it a fixed one, add a line such as `folder: C:\work\my-project`. `~` and variables such as `%USERPROFILE%` work, and a relative path starts from the folder where you start `llmc`. The agent then cannot reach files outside that folder. `--file` still means the folder you are in.
+- An agent file inside a project can only name a folder inside that project.
 - `-m` wins over the agent's model, which wins over the configuration file.
 
 ### Handing work to other agents

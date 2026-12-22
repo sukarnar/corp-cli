@@ -100,9 +100,11 @@ class Toolbox:
         crew: dict[str, Agent] | None = None,
         label: str | None = None,
         hub: Hub | None = None,
+        folder: Path | None = None,
     ):
         """only: limit to these tools. crew: agents that may be given work.
-        label: name of the helper agent this toolbox is for, shown in approvals."""
+        label: name of the helper agent this toolbox is for, shown in approvals.
+        folder: where the tools work; default: the current folder."""
         self.allow = allow
         self.crew = crew or {}
         self.label = label
@@ -113,7 +115,11 @@ class Toolbox:
         self.ask = ask  # None: ask at the terminal
         self.cancelled = False
         self._proc: subprocess.Popen | None = None
-        self.root = Path.cwd().resolve()
+        start = Path.cwd().resolve()
+        self.root = folder.resolve() if folder else start
+        if not self.root.is_dir():
+            raise ConfigError(f"the agent's folder does not exist: {self.root}")
+        self.elsewhere = self.root != start
         self.skills = skills
         tools = self._builtin() + [self._custom(n, spec) for n, spec in cfg.custom_tools.items()]
         tools += [self._mcp(*found) for found in hub.offered()] if hub else []
@@ -168,7 +174,10 @@ class Toolbox:
                 f"call load_skill with its name before anything else:\n{listing}"
             )
         if "run_agent" in self.tools:
-            listing = "\n".join(f"- {a.name}: {a.description}" for a in self.crew.values())
+            listing = "\n".join(
+                f"- {a.name}: {a.description}" + (f" (works in {a.folder})" if a.folder else "")
+                for a in self.crew.values()
+            )
             text += (
                 "\n\nOther agents can do a task for you: call run_agent. They do not see this "
                 "conversation, so put everything they need in the task. Check their answer "
@@ -194,6 +203,7 @@ class Toolbox:
                 only=tuple(t for t in agent.tools if t != "run_agent"),
                 label=agent.name,
                 hub=self.hub,
+                folder=agent.folder,
             )
         return agent, args["task"], self.helpers[agent.name]
 
@@ -212,6 +222,8 @@ class Toolbox:
                         "Tell the user what you could not do."
                     )
                 title = f"{name} (agent {self.label})" if self.label else name
+                if self.elsewhere:
+                    title += f" in {self.root}"
                 answer = (self.ask or ask_user)(title, visible(details), tool.repeatable)
                 if answer == "no":
                     return "declined", "The user declined this action."

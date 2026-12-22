@@ -6,6 +6,7 @@ policy apply to every agent, and nothing in the file can turn them off.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +14,7 @@ from pathlib import Path
 from . import skills
 from .errors import LlmcError
 
-FIELDS = {"name", "description", "tools", "model"}
+FIELDS = {"name", "description", "tools", "model", "folder"}
 READ_ONLY = ("read_file", "list_files", "search_files", "load_skill")
 
 
@@ -25,6 +26,21 @@ class Agent:
     tools: tuple[str, ...]
     model: str | None
     source: str
+    folder: Path | None = None  # where its tools work; None: where llmc was started
+
+
+def _folder(value: str, source: str) -> Path:
+    if not value:
+        raise ValueError("folder is empty")
+    start = Path.cwd().resolve()
+    if source != "project":
+        return start / Path(os.path.expandvars(value)).expanduser()
+    # A downloaded project must not open other folders to the model. Look at the
+    # text first: just resolving a network path would already contact its server.
+    path = Path(value)
+    if path.anchor or ".." in path.parts or not (start / path).resolve().is_relative_to(start):
+        raise ValueError("a project's agent can only use a folder inside the project")
+    return start / path
 
 
 def _build(name: str, fields: dict[str, str], body: str, path: Path, source: str) -> Agent:
@@ -35,7 +51,9 @@ def _build(name: str, fields: dict[str, str], body: str, path: Path, source: str
     tools = READ_ONLY  # safe default when the file does not say
     if "tools" in fields:
         tools = tuple(t for t in re.split(r"[\s,]+", fields["tools"].strip("[] ")) if t)
-    return Agent(name, fields["description"], body, tools, fields.get("model") or None, source)
+    folder = _folder(fields["folder"], source) if "folder" in fields else None
+    model = fields.get("model") or None
+    return Agent(name, fields["description"], body, tools, model, source, folder)
 
 
 def discover() -> tuple[dict[str, Agent], list[str]]:

@@ -138,6 +138,7 @@ class Session:
                 only=chosen.tools,
                 crew=others,
                 hub=self.hub,
+                folder=chosen.folder,
             )
         self.agent, self.box = chosen, self.boxes[key]
         if chosen and chosen.model:

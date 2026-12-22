@@ -134,7 +134,15 @@ def make_toolbox(cfg: config.Config, found: dict, args, crew: dict, persona=None
     if persona:  # an agent cannot hand work to itself
         crew = {name: a for name, a in crew.items() if name != persona.name}
     if persona and args.use_tools is not False:  # an agent brings its own tools
-        return Toolbox(cfg, found, tuple(args.allow), only=persona.tools, crew=crew, hub=get_hub(cfg, persona))
+        return Toolbox(
+            cfg,
+            found,
+            tuple(args.allow),
+            only=persona.tools,
+            crew=crew,
+            hub=get_hub(cfg, persona),
+            folder=persona.folder,
+        )
     if not persona and cfg.use_tools:
         return Toolbox(cfg, found, tuple(args.allow), crew=crew, hub=get_hub(cfg))
     if args.allow:
@@ -330,13 +338,17 @@ def list_agents(found: dict[str, agents.Agent]) -> None:
     for a in found.values():
         print(clean(f"{a.name:<20} [{a.source}] {a.description}"))
         print(clean(f"{'':<20} tools: {', '.join(a.tools) or 'none'}"))
+        if a.folder:
+            missing = "" if a.folder.is_dir() else " (does not exist)"
+            print(clean(f"{'':<20} folder: {a.folder}{missing}"))
     if not found:
         places = "\n  ".join(str(path) for _, path in skills.locations("agents"))
         note(f"No agents found. Put NAME.md files in one of:\n  {places}")
 
 
 def describe(persona: agents.Agent, box: Toolbox | None) -> str:
-    return clean(f"Agent {persona.name}. Tools: {', '.join(box.tools) if box else ''}")
+    text = f"Agent {persona.name}. Tools: {', '.join(box.tools) if box else ''}"
+    return clean(text + (f". Folder: {box.root}" if box and box.elsewhere else ""))
 
 
 def cmd_agents(args) -> int:

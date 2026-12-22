@@ -1,6 +1,7 @@
 """Named agents: what they add, and what they must not be able to do."""
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -266,3 +267,105 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
     for a in found.values():
         assert set(tools.Toolbox(config.load(), {}, only=a.tools).tools) == set(a.tools)
     assert not {"write_file", "edit_file", "run_command"} & set(found["reviewer"].tools)
+
+
+# --- an agent with its own folder ---
+
+
+@pytest.fixture
+def other(tmp_path):
+    folder = tmp_path / "other place"
+    folder.mkdir()
+    (folder / "b.txt").write_text("from the other folder")
+    return folder
+
+
+def use(name="reviewer"):
+    return ("ask", "go", "--agent", name)
+
+
+READ_B = ("read_file", {"path": "b.txt"})
+
+
+def test_folder_moves_and_limits_the_tools(llm, work, tmp_path, other):  # noqa: F811
+    (work / "mine.txt").write_text("x")
+    add_agent(tmp_path / ".llmc", header=f"folder: {other}\ntools: read_file, run_command")
+    script = [READ_B, ("read_file", {"path": str(work / "mine.txt")}), ("run_command", {"command": "echo hi > made.txt"})]
+    _, results = llm(script, "ok", args=(*use(), "--allow", "run_command"))
+    assert "from the other folder" in results[0] and "outside the working folder" in results[1]
+    assert (other / "made.txt").exists() and results[2].startswith("exit code 0")
+    assert str(other) in llm.srv.seen[0]["messages"][0]["content"]
+
+
+def test_folder_is_shown_when_asking(llm, work, tmp_path, other, approve):  # noqa: F811
+    add_agent(tmp_path / ".llmc", header=f"folder: {other}\ntools: write_file")
+    asked = approve("yes")
+    llm([WRITE], "ok", args=use())
+    assert str(other) in asked[0][0]
+    assert (other / "n.txt").exists() and not (work / "n.txt").exists()
+
+
+def test_helper_uses_its_folder_and_caller_does_not(llm, work, tmp_path, other):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "fixer", header=f"folder: {other}\ntools: read_file")
+    _, results = llm([hand()], [READ_B], "found it", [READ_B], "ok")
+    assert results[0] == "found it" and results[1].startswith("Error:")
+    assert "from the other folder" in llm.srv.seen[2]["messages"][-1]["content"]
+    assert f"works in {other}" in llm.srv.seen[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("value", ["~/other place", "%AT%/other place", "../other place"])
+def test_folder_shortcuts(llm, work, tmp_path, other, monkeypatch, value):  # noqa: F811
+    for name in ("AT", "HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    if tools.sys.platform != "win32":
+        value = value.replace("%AT%", "$AT")
+    add_agent(tmp_path / ".llmc", header=f"folder: {value}")
+    _, results = llm([READ_B], "ok", args=use())
+    assert "from the other folder" in results[0]
+
+
+def test_missing_folder(llm, run, tmp_path):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "fixer", header=f"folder: {tmp_path / 'gone'}")
+    code, _, err = run(*use("fixer"))
+    assert code == 2 and "does not exist" in err
+    assert "(does not exist)" in run("agents")[1]
+    _, results = llm([hand()], "ok")  # one broken helper does not stop the others
+    assert "does not exist" in results[0]
+
+
+@pytest.mark.parametrize(
+    "value", ["{other}", "~", "..", "sub/../..", "/", "C:", "C:sub", "//evil.test/share", "", "link"]
+)
+def test_project_agent_cannot_leave_the_project(run, work, other, value):  # noqa: F811
+    if value == "link":
+        if tools.sys.platform == "win32":  # a junction, which needs no extra rights
+            subprocess.run(["cmd", "/c", "mklink", "/J", work / "link", other], check=True)
+        else:
+            (work / "link").symlink_to(other, target_is_directory=True)
+    add_agent(work / ".llmc", header=f"folder: {value.format(other=other)}")
+    found, warnings = agents.discover()
+    if value == "~":  # just a name here, inside the project
+        assert found["reviewer"].folder == work.resolve() / "~"
+    elif value.startswith("C:") and tools.sys.platform != "win32":
+        assert found["reviewer"].folder.is_relative_to(work.resolve())
+    else:
+        assert not found and "skipped agent" in warnings[0]
+
+
+def test_project_agent_may_use_a_subfolder(llm, work):  # noqa: F811
+    (work / "sub").mkdir()
+    (work / "sub" / "b.txt").write_text("in sub")
+    add_agent(work / ".llmc", header="folder: sub")
+    _, results = llm([READ_B], "ok", args=use())
+    assert "in sub" in results[0]
+
+
+def test_gui_folder(start, work, tmp_path, other):  # noqa: F811
+    add_agent(tmp_path / ".llmc", header=f"folder: {other}")
+    page = start([READ_B], "ok")
+    page.post("/api/settings", {"agent": "reviewer"})
+    assert page.get("/api/state")["folder"] == str(other)
+    page.chat(text="go")
+    assert "from the other folder" in page.llm.seen[-1]["messages"][-1]["content"]
+    page.post("/api/settings", {"agent": None})
+    assert page.get("/api/state")["folder"] == str(work)
