@@ -17,7 +17,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, agent, doctor
+from . import __version__, agent, agents, doctor
 from .client import Client
 from .config import Config
 from .errors import LlmcError
@@ -48,13 +48,26 @@ class BadRequest(Exception):
 class Session:
     """The one conversation, and its settings. A page reload shows it again."""
 
-    def __init__(self, cfg: Config, skills: dict[str, Skill], allow: tuple[str, ...], options: dict):
+    def __init__(
+        self,
+        cfg: Config,
+        skills: dict[str, Skill],
+        allow: tuple[str, ...],
+        options: dict,
+        crew: dict[str, agents.Agent] | None = None,
+        start_agent: str | None = None,
+        start_model: str | None = None,
+    ):
         self.cfg = cfg
         self.skills = skills
         self.options = options
         self.client = Client(cfg)  # loads certificates once; asks for a key password if needed
         self.active: Client | None = None
-        self.box = Toolbox(cfg, skills, allow, ask=self._ask)
+        self.crew = crew or {}
+        self.allow = allow
+        self.agent: agents.Agent | None = None
+        self.boxes = {None: Toolbox(cfg, skills, allow, ask=self._ask)}
+        self.box = self.boxes[None]
         self.model = cfg.model
         self.use_tools = cfg.use_tools
         self.messages: list[dict] = []
@@ -64,6 +77,9 @@ class Session:
         self.send: Callable[[dict], None] = lambda event: None
         self.question: dict | None = None
         self.answered = threading.Event()
+        if start_agent:
+            self._choose(start_agent)
+            self.model = start_model or self.model
 
     def state(self) -> dict:
         return {
@@ -73,6 +89,11 @@ class Session:
             "model": self.model,
             "use_tools": self.use_tools,
             "tools": [{"name": t.name, "about": t.description} for t in self.box.tools.values()],
+            "agent": self.agent.name if self.agent else None,
+            "agents": [
+                {"name": a.name, "about": a.description, "source": a.source}
+                for a in self.crew.values()
+            ],
             "skills": [
                 {"name": s.name, "about": s.description, "source": s.source}
                 for s in self.skills.values()
@@ -97,7 +118,27 @@ class Session:
             error = {"text": str(e), "hint": e.hint}
         return {"lines": lines, "error": error}
 
+    def _choose(self, name: str | None) -> None:
+        """Switch agent. Each has its own toolbox, so "always allow" is not shared."""
+        chosen = agents.get(self.crew, str(name)) if name else None
+        key = chosen.name if chosen else None
+        if key not in self.boxes:
+            allow = tuple(t for t in self.allow if t in chosen.tools)
+            self.boxes[key] = Toolbox(
+                self.cfg, self.skills, allow, ask=self._ask, only=chosen.tools
+            )
+        self.agent, self.box = chosen, self.boxes[key]
+        if chosen and chosen.model:
+            self.model = chosen.model
+
     def change(self, body: dict) -> dict:
+        if "agent" in body:
+            if not self.busy.acquire(blocking=False):
+                raise BadRequest("stop the current reply first")
+            try:
+                self._choose(body["agent"])
+            finally:
+                self.busy.release()
         if "use_tools" in body:
             self.use_tools = bool(body["use_tools"])
         if model := body.get("model"):
@@ -177,8 +218,8 @@ class Session:
         try:
             if not self.model:
                 raise LlmcError("no model selected", "Choose a model first.")
-            box = self.box if self.use_tools else None
-            system = agent.system_messages(self.cfg, box)
+            box = self.box if self.agent or self.use_tools else None
+            system = agent.system_messages(self.cfg, box, self.agent)
             messages = system + self.messages + [{"role": "user", "content": text}]
             answered = False
             for kind, value in agent.turn(client, self.model, messages, box, **self.options):
@@ -378,9 +419,13 @@ def serve(
     port: int,
     browser: bool,
     options: dict,
+    crew: dict[str, agents.Agent],
+    start_agent: str | None,
+    start_model: str | None,
 ) -> int:
     try:
-        server = Server(Session(cfg, skills, allow, options), port)
+        session = Session(cfg, skills, allow, options, crew, start_agent, start_model)
+        server = Server(session, port)
     except OSError as e:
         raise LlmcError(f"cannot use port {port}: {e.strerror or e}") from None
     print(f"llmc is running at {server.address}", flush=True)

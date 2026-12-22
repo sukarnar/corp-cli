@@ -24,6 +24,7 @@ git diff | llmc ask "Write a commit message"
 llmc chat
 llmc chat --tools                             # let the model read files, edit, run commands
 llmc ask "Bob" --skill greet                  # use a skill
+llmc ask "Review app.py" --agent reviewer      # use a named agent
 llmc gui                                      # graphical interface in your browser
 ```
 
@@ -88,6 +89,33 @@ Put it in one of these places. If names clash, the later one wins:
 3. `C:\ProgramData\llmc\skills\` or `/etc/llmc/skills/`, for skills deployed by IT
 
 Use one with `llmc ask --skill release-notes` or `/release-notes` in chat. With tools on, the model also sees the names and descriptions and loads a skill by itself when it fits. `llmc skills` lists them. Skills steer the model, so review those that come with a project you downloaded.
+
+## Agents
+
+An agent is a Markdown file with instructions, the tools it may use and, if you like, a model:
+
+```
+---
+description: Reviews code for bugs and security problems
+tools: read_file, list_files, search_files
+model: gemma-4-31B
+---
+Review the code the user names. Report each problem with its file and line.
+Do not suggest style changes.
+```
+
+Save it as `reviewer.md` in one of these places. If names clash, the later one wins:
+
+1. `.llmc/agents/` in the working folder
+2. `~/.llmc/agents/`
+3. `C:\ProgramData\llmc\agents\` or `/etc/llmc/agents/`, for agents deployed by IT
+
+Use it with `--agent reviewer`, with `/agent reviewer` in chat, or with the picker in the GUI. `llmc agents` lists them.
+
+- An agent can use only the tools it lists, and turns them on without `--tools`. Without a `tools` line it can only read. An empty `tools:` means none.
+- Tools that change or run something still ask for approval, and tools disabled by IT stay disabled. An agent file cannot change that.
+- `-m` wins over the agent's model, which wins over the configuration file.
+- One agent works at a time. Agents cannot start other agents.
 
 ## Certificates
 

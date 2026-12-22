@@ -87,6 +87,7 @@ class Toolbox:
         skills: dict[str, Skill],
         allow: tuple[str, ...] = (),
         ask: Callable[[str, str, bool], str] | None = None,
+        only: tuple[str, ...] | None = None,
     ):
         self.cfg = cfg
         self.ask = ask  # None: ask at the terminal
@@ -103,12 +104,18 @@ class Toolbox:
         for name in cfg.disabled_tools:
             if name not in self.tools:
                 raise ConfigError(f"policy disables an unknown tool: {name!r}")
+        for name in only or ():
+            if name not in self.tools:
+                raise ConfigError(f"the agent lists an unknown tool: {name!r}")
         for name in cfg.disabled_tools:
             self.tools.pop(name, None)
+        if only is not None:
+            self.tools = {n: t for n, t in self.tools.items() if n in only}
         for name in allow:
             if name not in self.tools:
                 raise ConfigError(
-                    f"--allow: unknown or disabled tool {name!r}", f"Tools: {', '.join(self.tools)}"
+                    f"--allow: tool {name!r} is unknown, disabled or not in the agent's list",
+                    f"Tools: {', '.join(self.tools) or '(none)'}",
                 )
         if not skills:
             self.tools.pop("load_skill", None)

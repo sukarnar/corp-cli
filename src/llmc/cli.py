@@ -4,18 +4,20 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import __version__, agent, config, doctor, skills
+from . import __version__, agent, agents, config, doctor, skills
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .text import clean, read_text
 from .tools import Toolbox
 
-CHAT_COMMANDS = ("/exit", "/quit", "/clear", "/model", "/tools", "/skills", "/help")
+CHAT_COMMANDS = ("/exit", "/quit", "/clear", "/model", "/tools", "/skills", "/agents", "/agent", "/help")
 CHAT_HELP = """\
 /clear         forget the conversation
 /model NAME    switch model
 /tools         list tools
 /skills        list skills
+/agents        list agents
+/agent NAME    switch agent, keeping the conversation; "/agent none" for no agent
 /SKILL [TEXT]  use a skill, for example: /code-review src/app.py
 /exit          leave (or Ctrl+Z then Enter on Windows, Ctrl+D elsewhere)
 Ctrl+C         stop the current reply"""
@@ -43,6 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--max-tokens", type=int)
     gen.add_argument("--show-thinking", action="store_true", help="print model reasoning to stderr")
 
+    gen.add_argument("--agent", metavar="NAME", help="use a named agent, with its own tools")
     gen.add_argument(
         "--tools", dest="use_tools", action=argparse.BooleanOptionalAction, default=None,
         help="let the model use tools; it asks before changing or running anything",
@@ -69,6 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
     gui.set_defaults(run=cmd_gui)
     sub.add_parser("models", parents=[conn], help="list models").set_defaults(run=cmd_models)
     sub.add_parser("tools", parents=[conn], help="list tools").set_defaults(run=cmd_tools)
+    sub.add_parser("agents", parents=[conn], help="list agents").set_defaults(run=cmd_agents)
     sub.add_parser("skills", parents=[conn], help="list skills").set_defaults(run=cmd_skills)
     sub.add_parser(
         "doctor", parents=[conn], help="check config, certificates and connection"
@@ -95,8 +99,17 @@ def find_skills() -> dict[str, skills.Skill]:
     return found
 
 
-def make_toolbox(cfg: config.Config, found: dict, args) -> Toolbox | None:
-    if cfg.use_tools:
+def find_agents() -> dict[str, agents.Agent]:
+    found, warnings = agents.discover()
+    for warning in warnings:
+        note(clean(f"warning: {warning}"))
+    return found
+
+
+def make_toolbox(cfg: config.Config, found: dict, args, persona=None) -> Toolbox | None:
+    if persona and args.use_tools is not False:  # an agent brings its own tools
+        return Toolbox(cfg, found, tuple(args.allow), only=persona.tools)
+    if not persona and cfg.use_tools:
         return Toolbox(cfg, found, tuple(args.allow))
     if args.allow:
         raise ConfigError("--allow has no effect without --tools")
@@ -165,7 +178,8 @@ def respond(client: Client, model: str, messages: list[dict], args, box: Toolbox
 
 def cmd_ask(args) -> int:
     cfg = load_config(args)
-    found = find_skills() if args.skill or cfg.use_tools else {}
+    persona = agents.get(find_agents(), args.agent) if args.agent else None
+    found = find_skills() if args.skill or cfg.use_tools or persona else {}
     skill = skills.get(found, args.skill) if args.skill else None
     sections = [" ".join(args.prompt)] if args.prompt else []
     for name in args.file:
@@ -185,20 +199,25 @@ def cmd_ask(args) -> int:
         raise ConfigError("nothing to ask", 'Try: llmc ask "your question"')
 
     client = Client(cfg)
-    box = make_toolbox(cfg, found, args)
-    messages = agent.system_messages(cfg, box) + [{"role": "user", "content": text}]
-    return 0 if respond(client, client.pick_model(), messages, args, box) else 1
+    box = make_toolbox(cfg, found, args, persona)
+    messages = agent.system_messages(cfg, box, persona) + [{"role": "user", "content": text}]
+    model = args.model or (persona and persona.model) or client.pick_model()
+    return 0 if respond(client, model, messages, args, box) else 1
 
 
 def cmd_chat(args) -> int:
     cfg = load_config(args)
     client = Client(cfg)
     found = find_skills()
-    box = make_toolbox(cfg, found, args)
-    model = client.pick_model()
-    start = agent.system_messages(cfg, box)
+    crew = find_agents()
+    persona = agents.get(crew, args.agent) if args.agent else None
+    box = make_toolbox(cfg, found, args, persona)
+    model = args.model or (persona and persona.model) or client.pick_model()
+    start = agent.system_messages(cfg, box, persona)
     messages = list(start)
     note(f"{model} at {cfg.base_url}. /help for commands. The conversation is not saved.")
+    if persona:
+        note(describe(persona, box))
     if box:
         note(f"Tools are on, in {box.root}")
     while True:
@@ -221,6 +240,21 @@ def cmd_chat(args) -> int:
                 note(f"Now using {model}.")
             elif command == "/tools":
                 list_tools(box) if box else note("Tools are off. Start with --tools.")
+            elif command == "/agents":
+                list_agents(crew)
+            elif command == "/agent" and arg.strip():
+                try:
+                    chosen = None if arg.strip() == "none" else agents.get(crew, arg.strip())
+                    new_box = make_toolbox(cfg, found, args, chosen)
+                except LlmcError as e:
+                    show_error(e)
+                    continue
+                persona, box = chosen, new_box
+                model = (persona and persona.model) or model
+                fresh = agent.system_messages(cfg, box, persona)
+                messages[: len(start)] = fresh
+                start = fresh
+                note(describe(persona, box) if persona else "No agent.")
             elif command == "/skills":
                 list_skills(found)
             elif command[1:] in found:
@@ -253,6 +287,24 @@ def list_skills(found: dict[str, skills.Skill]) -> None:
     if not found:
         places = "\n  ".join(str(path) for _, path in skills.locations())
         note(f"No skills found. Put NAME/SKILL.md folders in one of:\n  {places}")
+
+
+def list_agents(found: dict[str, agents.Agent]) -> None:
+    for a in found.values():
+        print(clean(f"{a.name:<20} [{a.source}] {a.description}"))
+        print(clean(f"{'':<20} tools: {', '.join(a.tools) or 'none'}"))
+    if not found:
+        places = "\n  ".join(str(path) for _, path in skills.locations("agents"))
+        note(f"No agents found. Put NAME.md files in one of:\n  {places}")
+
+
+def describe(persona: agents.Agent, box: Toolbox | None) -> str:
+    return clean(f"Agent {persona.name}. Tools: {', '.join(box.tools) if box else ''}")
+
+
+def cmd_agents(args) -> int:
+    list_agents(find_agents())
+    return 0
 
 
 def cmd_tools(args) -> int:
@@ -307,7 +359,15 @@ def cmd_gui(args) -> int:
     cfg = load_config(args)
     options = {"temperature": args.temperature, "max_tokens": args.max_tokens}
     return gui.serve(
-        cfg, find_skills(), tuple(args.allow), args.port, not args.no_browser, options
+        cfg,
+        find_skills(),
+        tuple(args.allow),
+        args.port,
+        not args.no_browser,
+        options,
+        find_agents(),
+        args.agent,
+        args.model,
     )
 
 

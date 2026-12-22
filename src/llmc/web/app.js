@@ -264,6 +264,7 @@ function setBusy(value) {
   $("stop").hidden = !value;
   $("stop").disabled = false;
   $("clear").disabled = value;
+  $("agent").disabled = value;
   status(value ? "Working…" : "");
 }
 
@@ -378,7 +379,17 @@ const start = attempt(async () => {
   const state = await get("state");
   $("folder").textContent = state.folder;
   $("server").textContent = state.server;
-  $("tools").checked = state.use_tools;
+  const agent = state.agents.find((a) => a.name === state.agent);
+  $("agent-box").hidden = !state.agents.length;
+  $("agent").replaceChildren(new Option("None", ""), ...state.agents.map((a) => new Option(a.name, a.name)));
+  $("agent").value = state.agent || "";
+  $("agent-about").textContent = agent ? agent.about : "";
+  // An agent brings its own tools, so the switch does not apply.
+  $("tools").disabled = Boolean(agent);
+  $("tools").checked = agent ? state.tools.length > 0 : state.use_tools;
+  $("tools-about").textContent = agent
+    ? `${agent.name} can use: ${state.tools.map((t) => t.name).join(", ") || "no tools"}. It asks before it changes or runs anything.`
+    : "It can read files in the folder below, and asks before it changes or runs anything.";
   $("tool-list").replaceChildren(...state.tools.flatMap((t) => [el("dt", { textContent: t.name }), el("dd", { textContent: t.about })]));
   $("skills").replaceChildren(...state.skills.map((s) => {
     const b = el("button", { type: "button", ariaPressed: "false", onclick: () => { choose(skill === s.name ? null : s.name); $("text").focus(); } },
@@ -417,6 +428,15 @@ $("clear").onclick = attempt(async () => {
 });
 $("model").onchange = attempt((e) => api("settings", { model: e.target.value }));
 $("tools").onchange = attempt((e) => api("settings", { use_tools: e.target.checked }));
+$("agent").onchange = attempt(async (e) => {
+  try {
+    await api("settings", { agent: e.target.value || null });
+  } catch (error) {
+    await start();
+    throw error;
+  }
+  await start();
+});
 $("check").onclick = check;
 $("attach").onclick = () => $("files").click();
 $("files").onchange = async (e) => {

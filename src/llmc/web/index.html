@@ -16,9 +16,15 @@
     <select id="model"><option value="">Loading…</option></select>
   </section>
 
+  <section id="agent-box">
+    <label for="agent">Agent</label>
+    <select id="agent"></select>
+    <p class="help" id="agent-about"></p>
+  </section>
+
   <section>
     <label class="switch"><input id="tools" type="checkbox" role="switch"> <span>Let the model use tools</span></label>
-    <p class="help">It can read files in the folder below, and asks before it changes or runs anything.</p>
+    <p class="help" id="tools-about">It can read files in the folder below, and asks before it changes or runs anything.</p>
     <p class="path" id="folder"></p>
     <details id="tool-box"><summary>Available tools</summary><dl id="tool-list"></dl></details>
   </section>

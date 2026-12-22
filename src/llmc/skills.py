@@ -7,8 +7,10 @@ instructions with the load_skill tool, or the user names a skill directly.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import config
 from .errors import LlmcError
@@ -34,12 +36,12 @@ class Skill:
         return f"{text}\n\nRequest: {request}" if request else text
 
 
-def locations() -> list[tuple[str, Path]]:
-    # Later entries win, so a cloned project cannot replace your own or IT's skills.
+def locations(kind: str = "skills") -> list[tuple[str, Path]]:
+    # Later entries win, so a cloned project cannot replace your own or IT's files.
     return [
-        ("project", Path.cwd() / ".llmc" / "skills"),
-        ("user", config.user_path().parent / "skills"),
-        ("managed", config.managed_path().parent / "skills"),
+        ("project", Path.cwd() / ".llmc" / kind),
+        ("user", config.user_path().parent / kind),
+        ("managed", config.managed_path().parent / kind),
     ]
 
 
@@ -72,28 +74,40 @@ def parse(text: str) -> tuple[dict[str, str], str]:
     return fields, "\n".join(lines[end + 1 :]).strip()
 
 
-def discover() -> tuple[dict[str, Skill], list[str]]:
-    """Return the skills found, and warnings about broken ones."""
-    found: dict[str, Skill] = {}
+def scan(
+    kind: str, pattern: str, default_name: Callable[[Path], str], build: Callable[..., Any]
+) -> tuple[dict[str, Any], list[str]]:
+    """Load the files of one kind from all locations. Shared by skills and agents."""
+    found: dict[str, Any] = {}
     warnings: list[str] = []
-    for source, root in locations():
+    for source, root in locations(f"{kind}s"):
         if not root.is_dir():
             continue
-        for path in sorted(root.glob("*/SKILL.md")):
+        for path in sorted(root.glob(pattern)):
             try:
                 fields, body = parse(read_text(path.read_bytes(), str(path)))
-                name = fields.get("name") or path.parent.name
+                name = fields.get("name") or default_name(path)
                 if not NAME.fullmatch(name):
                     raise ValueError("name must use only a-z, 0-9 and hyphens")
                 if not fields.get("description"):
                     raise ValueError("description is missing")
+                item = build(name, fields, body, path, source)
             except (OSError, ValueError, LlmcError) as e:
-                warnings.append(f"skipped skill {path}: {e}")
+                warnings.append(f"skipped {kind} {path}: {e}")
                 continue
             if name in found:
-                warnings.append(f"{source} skill {name!r} replaces the {found[name].source} one")
-            found[name] = Skill(name, fields["description"], body, path.parent.resolve(), source)
+                warnings.append(f"{source} {kind} {name!r} replaces the {found[name].source} one")
+            found[name] = item
     return found, warnings
+
+
+def discover() -> tuple[dict[str, Skill], list[str]]:
+    """Return the skills found, and warnings about broken ones."""
+
+    def build(name: str, fields: dict, body: str, path: Path, source: str) -> Skill:
+        return Skill(name, fields["description"], body, path.parent.resolve(), source)
+
+    return scan("skill", "*/SKILL.md", lambda path: path.parent.name, build)
 
 
 def get(skills: dict[str, Skill], name: str) -> Skill:
