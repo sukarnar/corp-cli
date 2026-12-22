@@ -1,0 +1,341 @@
+"""End-to-end tests against a real TLS server using throwaway certificates."""
+
+import datetime as dt
+import io
+import ipaddress
+import json
+import ssl
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization as ser
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import pkcs12
+from cryptography.x509.oid import NameOID
+
+from llmc import cli, config
+
+PEM = ser.Encoding.PEM
+
+
+def make_cert(cn, issuer=None, ca=False, days=90, san=True):
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    now = dt.datetime.now(dt.timezone.utc)
+    # Deliberately no key identifiers: many internal CAs omit them too.
+    b = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(issuer[0].subject if issuer else name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=100))
+        .not_valid_after(now + dt.timedelta(days=days))
+        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+    )
+    if san:
+        ip = x509.IPAddress(ipaddress.ip_address("127.0.0.1"))
+        b = b.add_extension(x509.SubjectAlternativeName([ip]), critical=False)
+    return b.sign(issuer[1] if issuer else key, hashes.SHA256()), key
+
+
+def key_pem(key, password=None):
+    enc = ser.BestAvailableEncryption(password) if password else ser.NoEncryption()
+    return key.private_bytes(PEM, ser.PrivateFormat.PKCS8, enc)
+
+
+@pytest.fixture(scope="session")
+def pki(tmp_path_factory):
+    d = tmp_path_factory.mktemp("pki")
+    ca = make_cert("Test Corp Root", ca=True)
+    other = make_cert("Other Root", ca=True)
+    (d / "ca.pem").write_bytes(ca[0].public_bytes(PEM))
+    (d / "ca.cer").write_bytes(ca[0].public_bytes(ser.Encoding.DER))
+    (d / "other-ca.pem").write_bytes(other[0].public_bytes(PEM))
+    for name, pair in {
+        "server": make_cert("llm.test", ca),
+        "expired": make_cert("llm.test", ca, days=-1),
+        "wronghost": make_cert("elsewhere.test", ca, san=False),
+        "client": make_cert("alice", ca),
+        "rogue": make_cert("mallory", other),
+    }.items():
+        (d / f"{name}.pem").write_bytes(pair[0].public_bytes(PEM))
+        (d / f"{name}.key").write_bytes(key_pem(pair[1]))
+        if name == "client":
+            (d / "client-enc.key").write_bytes(key_pem(pair[1], b"s3cret"))
+            enc = ser.BestAvailableEncryption(b"s3cret")
+            (d / "client.pfx").write_bytes(
+                pkcs12.serialize_key_and_certificates(b"alice", pair[1], pair[0], [ca[0]], enc)
+            )
+    return d
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def reply(self, status, ctype, body, **headers):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.server.seen.append((self.path, dict(self.headers), None))
+        if self.server.mode == "401":
+            return self.reply(401, "application/json", b'{"error":{"message":"bad key"}}')
+        if self.server.mode == "redirect":
+            return self.reply(302, "text/plain", b"", Location="https://evil.test/v1/models")
+        self.reply(200, "application/json", b'{"data":[{"id":"test-model"}]}')
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.seen.append((self.path, dict(self.headers), body))
+        if self.server.mode == "json":
+            msg = {"choices": [{"message": {"content": "whole"}, "finish_reason": "stop"}]}
+            return self.reply(200, "application/json", json.dumps(msg).encode())
+        deltas = [{"reasoning": "hmm"}, {"content": "héllo "}, {"content": "world"}]
+        out = b": keepalive\n\n"
+        for delta in deltas:
+            out += b"data: " + json.dumps({"choices": [{"delta": delta}]}).encode() + b"\n\n"
+        if self.server.mode != "dropped":
+            out += b"data: [DONE]\n\n"
+        self.reply(200, "text/event-stream", out)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, *a):
+        pass  # rejected handshakes are expected here
+
+
+@pytest.fixture
+def serve(pki):
+    servers = []
+
+    def start(cert="server", mtls=False, tls=True, mode="", tls12=False):
+        srv = Server(("127.0.0.1", 0), Handler)
+        srv.mode, srv.seen = mode, []
+        if tls:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(pki / f"{cert}.pem", pki / f"{cert}.key")
+            if tls12:
+                ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+            if mtls:
+                ctx.verify_mode = ssl.CERT_REQUIRED
+                ctx.load_verify_locations(pki / "ca.pem")
+            srv.socket = ctx.wrap_socket(
+                srv.socket, server_side=True, do_handshake_on_connect=False
+            )
+        threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True).start()
+        servers.append(srv)
+        srv.url = f"http{'s' if tls else ''}://127.0.0.1:{srv.server_port}/v1"
+        return srv
+
+    yield start
+    for s in servers:
+        s.shutdown()
+        s.server_close()
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch, tmp_path):
+    import os
+
+    for name in list(os.environ):
+        if name.startswith("LLMC_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(config, "managed_path", lambda: tmp_path / "managed.toml")
+    monkeypatch.setattr(config.Path, "home", lambda: tmp_path)
+    set_stdin(monkeypatch, b"")
+
+
+def set_stdin(monkeypatch, data):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), encoding="utf-8"))
+
+
+@pytest.fixture
+def run(capsys):
+    def go(*args):
+        code = cli.main([str(a) for a in args])
+        out = capsys.readouterr()
+        return code, out.out, out.err
+
+    return go
+
+
+# --- certificates -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("ca", ["ca.pem", "ca.cer"])
+@pytest.mark.parametrize("only", [[], ["--ca-only"]])
+def test_private_ca(serve, run, pki, ca, only):
+    code, out, err = run("models", "--base-url", serve().url, "--ca", pki / ca, *only)
+    assert (code, out.strip()) == (0, "test-model"), err
+
+
+@pytest.mark.parametrize(
+    "cert,ca,expect",
+    [
+        ("server", None, "issuer"),
+        ("server", "other-ca.pem", "issuer"),
+        ("expired", "ca.pem", "expired"),
+        ("wronghost", "ca.pem", "mismatch"),
+    ],
+)
+def test_bad_server_cert_is_rejected_before_sending(serve, run, pki, cert, ca, expect):
+    srv = serve(cert)
+    code, _, err = run("ask", "secret", "--base-url", srv.url, *(["--ca", pki / ca] if ca else []))
+    assert code == 3 and expect in err.lower() and "hint:" in err
+    assert srv.seen == []
+
+
+@pytest.mark.parametrize("tls12", [False, True])
+def test_mtls(serve, run, pki, tls12):
+    srv = serve(mtls=True, tls12=tls12)
+    base = ["models", "--base-url", srv.url, "--ca", pki / "ca.pem"]
+    code, _, err = run(*base)
+    assert code in (3, 4) and "--cert" in err
+    code, _, err = run(*base, "--cert", pki / "rogue.pem", "--key", pki / "rogue.key")
+    assert code in (3, 4)
+    assert srv.seen == []
+    code, _, err = run(*base, "--cert", pki / "client.pem", "--key", pki / "client.key")
+    assert code == 0, err
+
+
+@pytest.mark.parametrize("files", [("client.pem", "client-enc.key"), ("client.pfx",)])
+def test_encrypted_client_key(serve, run, pki, monkeypatch, tmp_path, files):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "t"))
+    (tmp_path / "t").mkdir()
+    args = ["models", "--base-url", serve(mtls=True).url, "--ca", pki / "ca.pem"]
+    args += ["--cert", pki / files[0]] + (["--key", pki / files[1]] if files[1:] else [])
+    code, _, err = run(*args)
+    assert code == 3 and "LLMC_KEY_PASSWORD" in err
+    monkeypatch.setenv("LLMC_KEY_PASSWORD", "wrong")
+    assert run(*args)[0] == 3
+    monkeypatch.setenv("LLMC_KEY_PASSWORD", "s3cret")
+    code, _, err = run(*args)
+    assert code == 0, err
+    assert list((tmp_path / "t").iterdir()) == []  # no key material left behind
+
+
+def test_mismatched_key(serve, run, pki):
+    args = ["--cert", pki / "client.pem", "--key", pki / "rogue.key"]
+    code, _, err = run("models", "--base-url", serve().url, *args)
+    assert code == 3 and "does not match" in err
+
+
+def test_https_to_plain_http_port(serve, run):
+    url = serve(tls=False).url.replace("http:", "https:")
+    assert run("models", "--base-url", url)[0] in (3, 4)
+
+
+def test_doctor(serve, run, pki):
+    code, out, err = run("doctor", "--base-url", serve().url, "--ca", pki / "ca.pem")
+    assert code == 0, err
+    assert "issued by Test Corp Root" in out and "TLSv1.3" in out and "(89 days)" in out
+
+
+# --- requests ---------------------------------------------------------------
+
+
+def test_ask_streams_and_sends_key_and_inputs(serve, run, monkeypatch, tmp_path):
+    srv = serve(tls=False)
+    monkeypatch.setenv("LLMC_API_KEY", "k123")
+    set_stdin(monkeypatch, "piped é".encode())
+    (tmp_path / "a.txt").write_text("file body", encoding="utf-16")
+    code, out, err = run("ask", "hi", "-f", tmp_path / "a.txt", "-s", "sys", "--base-url", srv.url)
+    assert (code, out) == (0, "héllo world\n"), err
+    assert "hmm" not in err
+    path, headers, body = srv.seen[-1]
+    assert path == "/v1/chat/completions" and headers["Authorization"] == "Bearer k123"
+    assert body["model"] == "test-model" and body["messages"][0]["content"] == "sys"
+    user = body["messages"][1]["content"]
+    assert "hi" in user and "file body" in user and "piped é" in user
+
+
+def test_non_streaming_server(serve, run):
+    assert run("ask", "x", "--base-url", serve(tls=False, mode="json").url)[1] == "whole\n"
+
+
+def test_dropped_stream_is_an_error(serve, run):
+    code, _, err = run("ask", "x", "--base-url", serve(tls=False, mode="dropped").url)
+    assert code == 4 and "before the reply was complete" in err
+
+
+def test_auth_error(serve, run):
+    code, _, err = run("models", "--base-url", serve(tls=False, mode="401").url)
+    assert code == 5 and "bad key" in err
+
+
+def test_redirect_not_followed(serve, run):
+    code, _, err = run("models", "--base-url", serve(tls=False, mode="redirect").url)
+    assert code == 1 and "not followed" in err
+
+
+def test_chat_keeps_history(serve, run, monkeypatch):
+    srv = serve(tls=False)
+    lines = iter(["one", "two", "/clear", "three", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda _="": next(lines))
+    assert run("chat", "--base-url", srv.url)[0] == 0
+    sent = [[m["content"] for m in body["messages"]] for _, _, body in srv.seen if body]
+    assert sent == [["one"], ["one", "héllo world", "two"], ["three"]]
+
+
+# --- configuration ----------------------------------------------------------
+
+
+def write_user(tmp_path, text):
+    (tmp_path / ".llmc").mkdir(exist_ok=True)
+    (tmp_path / ".llmc" / "config.toml").write_text(text, encoding="utf-8")
+
+
+def test_precedence(tmp_path, monkeypatch):
+    (tmp_path / "managed.toml").write_text('model = "m"\nsystem = "s"\n[tls]\nca_bundle = "c.pem"\n')
+    write_user(tmp_path, 'model = "u"\n[profiles.p]\nmodel = "p"\n')
+    assert config.load().model == "u"
+    assert config.load().ca_bundle == str(tmp_path / "c.pem")
+    assert config.load(profile="p").model == "p" and config.load().system == "s"
+    monkeypatch.setenv("LLMC_MODEL", "e")
+    assert config.load(profile="p").model == "e"
+    assert config.load({"model": "f"}).model == "f"
+
+
+def test_new_cert_does_not_inherit_old_key(tmp_path):
+    write_user(tmp_path, '[tls]\nclient_cert = "a.pem"\nclient_key = "a.key"\n')
+    assert config.load({"client_cert": "b.pfx"}).client_key is None
+
+
+@pytest.mark.parametrize(
+    "text", ["modle = 'x'", "[tls]\nverify = false", "[policy]\nallowed_hosts = []", "model = 3"]
+)
+def test_bad_config_is_rejected(tmp_path, run, text):
+    write_user(tmp_path, text)
+    assert run("models")[0] == 2
+
+
+def test_policy_blocks_other_hosts(tmp_path, run, serve):
+    (tmp_path / "managed.toml").write_text('[policy]\nallowed_hosts = ["llm.corp.example"]\n')
+    srv = serve(tls=False)
+    code, _, err = run("ask", "x", "--base-url", srv.url)
+    assert code == 2 and "policy" in err and srv.seen == []
+
+
+def test_remote_plain_http_refused(run):
+    code, _, err = run("ask", "x", "--base-url", "http://llm.corp.example/v1")
+    assert code == 2 and "unencrypted" in err
+
+
+def test_config_init_is_valid_and_safe(run):
+    assert run("config", "init")[0] == 0
+    assert run("config", "show")[0] == 0
+    assert run("config", "init")[0] == 2

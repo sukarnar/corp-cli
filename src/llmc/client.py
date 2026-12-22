@@ -1,0 +1,164 @@
+"""Minimal client for OpenAI-compatible servers, on the standard library only.
+
+http.client is used on purpose: it follows no redirects and reads no proxy
+variables, so prompts go to the configured host and nowhere else.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import socket
+import ssl
+from collections.abc import Iterator
+from urllib.parse import urlsplit
+
+from . import __version__, tls
+from .config import Config
+from .errors import AuthError, ConnectError, LlmcError
+
+
+class Client:
+    def __init__(self, cfg: Config):
+        cfg.check_endpoint()
+        self.cfg = cfg
+        self.url = urlsplit(cfg.base_url)
+        self.context = tls.build_context(cfg) if cfg.is_tls else None
+        self.tls_info: dict | None = None
+
+    def _connect(self) -> http.client.HTTPConnection:
+        host, port, timeout = self.url.hostname, self.url.port, self.cfg.connect_timeout
+        if self.context:
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=self.context)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        conn.connect()
+        conn.sock.settimeout(self.cfg.read_timeout)
+        if self.context:
+            self.tls_info = {"version": conn.sock.version(), "cert": conn.sock.getpeercert()}
+        return conn
+
+    def _errors(self, e: Exception) -> LlmcError:
+        where = f"{self.url.hostname}:{self.url.port or (443 if self.context else 80)}"
+        if isinstance(e, ssl.SSLError) and not isinstance(e, TimeoutError):
+            return tls.explain(e, self.cfg)
+        if isinstance(e, socket.gaierror):
+            return ConnectError(f"cannot find host {self.url.hostname}", "Check base_url, DNS and VPN.")
+        if isinstance(e, TimeoutError):
+            return ConnectError(f"timed out waiting for {where}")
+        if isinstance(e, ConnectionRefusedError):
+            return ConnectError(f"nothing is listening on {where}", "Is the LLM server running?")
+        hint = None
+        if self.context and not self.cfg.client_cert:
+            # With TLS 1.3 a missing client certificate can surface as a plain reset.
+            hint = "The server may require a client certificate: set tls.client_cert (or --cert)."
+        return ConnectError(f"connection to {where} failed: {e or type(e).__name__}", hint)
+
+    def _request(self, method: str, path: str, body: dict | None = None):
+        headers = {"Accept": "application/json", "User-Agent": f"llmc/{__version__}"}
+        if key := self.cfg.api_key:
+            if not (key.isascii() and key.isprintable()):
+                raise AuthError(f"the API key in {self.cfg.api_key_env} has invalid characters")
+            headers["Authorization"] = f"Bearer {key}"
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        conn = self._connect()
+        try:
+            conn.request(method, self.url.path.rstrip("/") + path, data, headers)
+            resp = conn.getresponse()
+            if resp.status != 200:
+                raise self._http_error(resp)
+        except BaseException:
+            conn.close()
+            raise
+        return conn, resp
+
+    def _http_error(self, resp: http.client.HTTPResponse) -> LlmcError:
+        raw = resp.read(65536).decode("utf-8", "replace")
+        detail = raw.strip()
+        try:
+            err = json.loads(raw)
+            err = err.get("error", err) if isinstance(err, dict) else err
+            detail = str(err.get("message", err) if isinstance(err, dict) else err)
+        except ValueError:
+            pass
+        message = f"server returned {resp.status} {resp.reason}: {detail[:400]}"
+        if "ssl certificate" in raw.lower():  # nginx's wording when mTLS fails
+            return AuthError(message, "Set tls.client_cert (or --cert) to a valid certificate.")
+        if resp.status in (401, 403):
+            return AuthError(message, f"Check the API key in {self.cfg.api_key_env}.")
+        if 300 <= resp.status < 400:
+            return LlmcError(message, f"Redirects are not followed ({resp.getheader('Location')}).")
+        if resp.status == 404:
+            return LlmcError(message, "Check the model name, and that base_url ends in /v1.")
+        return LlmcError(message)
+
+    def models(self) -> list[str]:
+        try:
+            conn, resp = self._request("GET", "/models")
+            try:
+                payload = json.loads(resp.read())
+            finally:
+                conn.close()
+            return sorted(m["id"] for m in payload.get("data") or [])
+        except (OSError, http.client.HTTPException) as e:
+            raise self._errors(e) from None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise LlmcError("unexpected reply to /models", "Is base_url OpenAI-compatible?") from None
+
+    def pick_model(self) -> str:
+        if self.cfg.model:
+            return self.cfg.model
+        models = self.models()
+        if len(models) == 1:
+            return models[0]
+        raise LlmcError("no model selected", f"Use -m with one of: {', '.join(models) or '(none)'}")
+
+    def chat(self, model: str, messages: list[dict], **options) -> Iterator[tuple[str, str]]:
+        """Yield (kind, text) pieces, where kind is "text" or "thinking"."""
+        body = {"model": model, "messages": messages, "stream": True}
+        body |= {k: v for k, v in options.items() if v is not None}
+        try:
+            conn, resp = self._request("POST", "/chat/completions", body)
+            try:
+                if "text/event-stream" in (resp.getheader("Content-Type") or ""):
+                    yield from self._stream(resp)
+                else:  # some gateways ignore "stream"
+                    yield from _pieces(json.loads(resp.read()), "message")
+            finally:
+                conn.close()
+        except (OSError, http.client.HTTPException) as e:
+            raise self._errors(e) from None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise LlmcError("the server sent a reply llmc could not understand") from None
+
+    @staticmethod
+    def _stream(resp: http.client.HTTPResponse) -> Iterator[tuple[str, str]]:
+        finished = False
+        for line in resp:
+            if not line.startswith(b"data:"):
+                continue
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                return
+            event = json.loads(data)
+            if event.get("error"):
+                err = event["error"]
+                raise LlmcError(f"server error: {err.get('message') if isinstance(err, dict) else err}")
+            finished = finished or any(c.get("finish_reason") for c in event.get("choices") or [])
+            yield from _pieces(event, "delta")
+        if not finished:
+            raise ConnectError("the server closed the connection before the reply was complete")
+
+
+def _pieces(event: dict, field: str) -> Iterator[tuple[str, str]]:
+    for choice in event.get("choices") or []:
+        part = choice.get(field) or {}
+        if thinking := part.get("reasoning") or part.get("reasoning_content"):
+            yield "thinking", thinking
+        if text := part.get("content"):
+            yield "text", text
+        if choice.get("finish_reason") == "length":
+            yield "truncated", ""

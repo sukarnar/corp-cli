@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llmc"
+version = "0.1.0"
+description = "CLI for local and self-hosted LLMs, with private CA and client certificate support"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+pfx = ["cryptography>=42"]
+dev = ["cryptography>=42", "pytest>=8"]
+
+[project.scripts]
+llmc = "llmc.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
