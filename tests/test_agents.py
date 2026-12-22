@@ -1,11 +1,14 @@
 """Named agents: what they add, and what they must not be able to do."""
 
+import shutil
+from pathlib import Path
+
 import pytest
 from test_gui import kinds, start  # noqa: F401
 from test_llmc import isolated, run  # noqa: F401
 from test_tools import approve, llm, work  # noqa: F401
 
-from llmc import agents
+from llmc import agents, config, tools
 
 
 def add_agent(root, name="reviewer", header="", body="Review carefully."):
@@ -253,3 +256,13 @@ def test_gui_stop_reaches_helper(start, work, tmp_path):  # noqa: F811
     page.llm.script[:] = [[hand()], [WRITE], "wrote", "ok"]  # works again afterwards
     page.chat(page.answering("yes"), text="again")
     assert (work / "n.txt").exists()
+
+
+def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
+    source = Path(__file__).parent.parent / "examples" / "agents"
+    shutil.copytree(source, tmp_path / ".llmc" / "agents")
+    found, warnings = agents.discover()
+    assert set(found) == {"reviewer", "fixer"} and warnings == []
+    for a in found.values():
+        assert set(tools.Toolbox(config.load(), {}, only=a.tools).tools) == set(a.tools)
+    assert not {"write_file", "edit_file", "run_command"} & set(found["reviewer"].tools)

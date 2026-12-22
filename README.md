@@ -112,6 +112,12 @@ Save it as `reviewer.md` in one of these places. If names clash, the later one w
 
 Use it with `--agent reviewer`, with `/agent reviewer` in chat, or with the picker in the GUI. `llmc agents` lists them.
 
+Two ready-made agents are in [examples/agents](examples/agents): `reviewer` finds bugs and only reads, and `fixer` makes small changes. To install them for yourself, run this in PowerShell from the repo folder. It replaces files of the same name:
+
+```powershell
+New-Item -ItemType Directory -Force $HOME\.llmc\agents | Out-Null; Copy-Item examples\agents\*.md $HOME\.llmc\agents
+```
+
 - An agent can use only the tools it lists, and turns them on without `--tools`. Without a `tools` line it can only read. An empty `tools:` means none.
 - Tools that change or run something still ask for approval, and tools disabled by IT stay disabled. An agent file cannot change that.
 - `-m` wins over the agent's model, which wins over the configuration file.
