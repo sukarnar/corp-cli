@@ -1,22 +1,22 @@
 from __future__ import annotations
 
 import argparse
-import re
-import ssl
 import sys
-import time
 from pathlib import Path
 
-from . import __version__, config
+from . import __version__, agent, config, doctor, skills
 from .client import Client
 from .errors import ConfigError, LlmcError
+from .text import clean, read_text
+from .tools import Toolbox
 
-# Model output is untrusted: drop control characters that could drive the terminal.
-CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-
+CHAT_COMMANDS = ("/exit", "/quit", "/clear", "/model", "/tools", "/skills", "/help")
 CHAT_HELP = """\
 /clear         forget the conversation
 /model NAME    switch model
+/tools         list tools
+/skills        list skills
+/SKILL [TEXT]  use a skill, for example: /code-review src/app.py
 /exit          leave (or Ctrl+Z then Enter on Windows, Ctrl+D elsewhere)
 Ctrl+C         stop the current reply"""
 
@@ -42,6 +42,15 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--max-tokens", type=int)
     gen.add_argument("--show-thinking", action="store_true", help="print model reasoning to stderr")
 
+    gen.add_argument(
+        "--tools", dest="use_tools", action=argparse.BooleanOptionalAction, default=None,
+        help="let the model use tools; it asks before changing or running anything",
+    )  # fmt: skip
+    gen.add_argument(
+        "--allow", action="append", default=[], metavar="TOOL",
+        help="let this tool run without asking (repeatable)",
+    )  # fmt: skip
+
     p = argparse.ArgumentParser(prog="llmc", description="CLI for local and self-hosted LLMs.")
     p.add_argument("--version", action="version", version=f"llmc {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
@@ -49,10 +58,17 @@ def build_parser() -> argparse.ArgumentParser:
     ask = sub.add_parser("ask", parents=[conn, gen], help="ask one question; piped input is included")
     ask.add_argument("prompt", nargs="*")
     ask.add_argument("-f", "--file", action="append", default=[], help="attach a text file")
+    ask.add_argument("--skill", help="use a skill")
     ask.set_defaults(run=cmd_ask)
 
     sub.add_parser("chat", parents=[conn, gen], help="interactive chat").set_defaults(run=cmd_chat)
+    gui = sub.add_parser("gui", parents=[conn, gen], help="open the graphical interface")
+    gui.add_argument("--port", type=int, default=0, help="port on this computer; default: any free one")
+    gui.add_argument("--no-browser", action="store_true", help="print the address, do not open it")
+    gui.set_defaults(run=cmd_gui)
     sub.add_parser("models", parents=[conn], help="list models").set_defaults(run=cmd_models)
+    sub.add_parser("tools", parents=[conn], help="list tools").set_defaults(run=cmd_tools)
+    sub.add_parser("skills", parents=[conn], help="list skills").set_defaults(run=cmd_skills)
     sub.add_parser(
         "doctor", parents=[conn], help="check config, certificates and connection"
     ).set_defaults(run=cmd_doctor)
@@ -64,65 +80,92 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def load_config(args: argparse.Namespace) -> config.Config:
-    keys = ("base_url", "ca_bundle", "ca_only", "client_cert", "client_key", "model", "system")
+    keys = (
+        "base_url", "ca_bundle", "ca_only", "client_cert", "client_key", "model", "system",
+        "use_tools",
+    )  # fmt: skip
     return config.load({k: getattr(args, k, None) for k in keys}, args.profile)
 
 
-def read_text(data: bytes, name: str) -> str:
-    # PowerShell's ">" writes UTF-16 with a byte order mark.
-    encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
-    try:
-        return data.decode(encoding)
-    except UnicodeDecodeError:
-        raise LlmcError(f"{name} is not a UTF-8 or UTF-16 text file") from None
+def find_skills() -> dict[str, skills.Skill]:
+    found, warnings = skills.discover()
+    for warning in warnings:
+        note(clean(f"warning: {warning}"))
+    return found
 
 
-def print_reply(client: Client, model: str, messages: list[dict], args) -> str:
-    parts: list[str] = []
-    status = False
-    thinking = False
+def make_toolbox(cfg: config.Config, found: dict, args) -> Toolbox | None:
+    if cfg.use_tools:
+        return Toolbox(cfg, found, tuple(args.allow))
+    if args.allow:
+        raise ConfigError("--allow has no effect without --tools")
+    return None
+
+
+def respond(client: Client, model: str, messages: list[dict], args, box: Toolbox | None) -> bool:
+    """Run one turn and print it. Return whether the model gave an answer."""
     interactive = sys.stdout.isatty() and sys.stderr.isatty()
+    status = thinking = answered = False
+    last = ""
 
-    def clear_status() -> None:
-        nonlocal status
+    def tidy() -> None:
+        """Remove the status text and end an unfinished line."""
+        nonlocal status, last
         if status:
             print("\r             \r", end="", file=sys.stderr, flush=True)
             status = False
+        if last and not last.endswith("\n"):
+            print(flush=True)
+        last = ""
 
-    if interactive:
-        print("(working...)", end="", file=sys.stderr, flush=True)
-        status = True
+    events = agent.turn(
+        client, model, messages, box, temperature=args.temperature, max_tokens=args.max_tokens
+    )
     try:
-        stream = client.chat(
-            model, messages, temperature=args.temperature, max_tokens=args.max_tokens
-        )
-        for kind, text in stream:
-            shown = CONTROL.sub("", text) if sys.stdout.isatty() else text
-            if kind == "thinking":
+        for kind, value in events:
+            if kind == "waiting":
+                tidy()
+                thinking = answered = False
+                if interactive:
+                    print("(working...)", end="", file=sys.stderr, flush=True)
+                    status = True
+            elif kind == "thinking":
                 if args.show_thinking:
-                    clear_status()
+                    tidy()
                     thinking = True
-                    print(CONTROL.sub("", text), end="", file=sys.stderr, flush=True)
-            elif kind == "truncated":
-                clear_status()
-                note("\n[reply cut off at the token limit]")
-            else:
-                clear_status()
+                    print(clean(value), end="", file=sys.stderr, flush=True)
+            elif kind == "text":
+                if status or thinking:
+                    tidy()
                 if thinking:
                     note("\n---")
                     thinking = False
-                parts.append(text)
-                print(shown, end="", flush=True)
+                answered = True
+                last = value
+                print(clean(value) if sys.stdout.isatty() else value, end="", flush=True)
+            elif kind == "truncated":
+                tidy()
+                note("\n[reply cut off at the token limit]")
+            elif kind == "tool":
+                tidy()
+                summary = " ".join(value["arguments"].split())
+                summary = summary[:100] + ("..." if len(summary) > 100 else "")
+                note(clean(f"[{value['name']} {summary}]"))
+            elif kind == "tool_done":
+                _, outcome, result = value
+                if outcome != "ok":
+                    note(clean(f"[{outcome}] {result[:300]}"))
     finally:
-        clear_status()
-        if parts and not parts[-1].endswith("\n"):
-            print(flush=True)
-    if not parts:
+        tidy()
+    if not answered:
         note("[the model returned no text]")
-    return "".join(parts)
+    return answered
 
 
 def cmd_ask(args) -> int:
+    cfg = load_config(args)
+    found = find_skills() if args.skill or cfg.use_tools else {}
+    skill = skills.get(found, args.skill) if args.skill else None
     sections = [" ".join(args.prompt)] if args.prompt else []
     for name in args.file:
         try:
@@ -134,23 +177,29 @@ def cmd_ask(args) -> int:
         piped = read_text(sys.stdin.buffer.read(), "piped input")
         if piped.strip():
             sections.append(piped)
-    if not sections:
+    text = "\n\n".join(sections)
+    if skill:
+        text = skill.prompt(text)
+    if not text:
         raise ConfigError("nothing to ask", 'Try: llmc ask "your question"')
 
-    cfg = load_config(args)
     client = Client(cfg)
-    messages = [{"role": "system", "content": cfg.system}] if cfg.system else []
-    messages.append({"role": "user", "content": "\n\n".join(sections)})
-    return 0 if print_reply(client, client.pick_model(), messages, args) else 1
+    box = make_toolbox(cfg, found, args)
+    messages = agent.system_messages(cfg, box) + [{"role": "user", "content": text}]
+    return 0 if respond(client, client.pick_model(), messages, args, box) else 1
 
 
 def cmd_chat(args) -> int:
     cfg = load_config(args)
     client = Client(cfg)
+    found = find_skills()
+    box = make_toolbox(cfg, found, args)
     model = client.pick_model()
-    start = [{"role": "system", "content": cfg.system}] if cfg.system else []
+    start = agent.system_messages(cfg, box)
     messages = list(start)
-    note(f"{model} at {cfg.base_url}. /help for commands. Nothing is saved to disk.")
+    note(f"{model} at {cfg.base_url}. /help for commands. The conversation is not saved.")
+    if box:
+        note(f"Tools are on, in {box.root}")
     while True:
         try:
             line = input("\n> ").strip()
@@ -169,22 +218,50 @@ def cmd_chat(args) -> int:
             elif command == "/model" and arg.strip():
                 model = arg.strip()
                 note(f"Now using {model}.")
+            elif command == "/tools":
+                list_tools(box) if box else note("Tools are off. Start with --tools.")
+            elif command == "/skills":
+                list_skills(found)
+            elif command[1:] in found:
+                line = found[command[1:]].prompt(arg.strip())
             else:
                 note(CHAT_HELP)
-            continue
+            if command[1:] not in found or command in CHAT_COMMANDS:
+                continue
+        before = len(messages)
         messages.append({"role": "user", "content": line})
+        done = False
         try:
-            reply = print_reply(client, model, messages, args)
+            done = respond(client, model, messages, args, box)
         except KeyboardInterrupt:
-            note("[stopped; this turn was dropped]")
-            reply = ""
+            note("[stopped; this turn was dropped, but finished actions are not undone]")
         except LlmcError as e:
             show_error(e)
-            reply = ""
-        if reply:
-            messages.append({"role": "assistant", "content": reply})
-        else:
-            messages.pop()  # keep user and assistant turns alternating
+        if not done:
+            del messages[before:]  # keep user and assistant turns alternating
+
+
+def list_tools(box: Toolbox) -> None:
+    for tool in box.tools.values():
+        print(f"{tool.name:<14} {clean(tool.description)}")
+
+
+def list_skills(found: dict[str, skills.Skill]) -> None:
+    for s in found.values():
+        print(clean(f"{s.name:<20} [{s.source}] {s.description}"))
+    if not found:
+        places = "\n  ".join(str(path) for _, path in skills.locations())
+        note(f"No skills found. Put NAME/SKILL.md folders in one of:\n  {places}")
+
+
+def cmd_tools(args) -> int:
+    list_tools(Toolbox(load_config(args), find_skills()))
+    return 0
+
+
+def cmd_skills(args) -> int:
+    list_skills(find_skills())
+    return 0
 
 
 def cmd_models(args) -> int:
@@ -213,46 +290,31 @@ def cmd_config(args) -> int:
     return 0
 
 
-def _name(rdns) -> str:
-    parts = dict(pair for rdn in rdns for pair in rdn)
-    return parts.get("commonName") or parts.get("organizationName") or "(no name)"
-
-
 def cmd_doctor(args) -> int:
     cfg = load_config(args)
-    print(f"Config       {', '.join(cfg.sources) or 'built-in defaults'}")
-    print(f"Profile      {cfg.profile or '(none)'}")
-    print(f"Server       {cfg.base_url}")
-    print(f"API key      {'set' if cfg.api_key else 'not set'} ({cfg.api_key_env})")
-    if cfg.is_tls:
-        trust = [] if cfg.ca_only else ["system store"]
-        print(f"Trusted CAs  {' + '.join(trust + ([cfg.ca_bundle] if cfg.ca_bundle else []))}")
-        print(f"Client cert  {cfg.client_cert or '(none)'}")
-    client = Client(cfg)
-    try:
-        models = client.models()
-    finally:
-        if info := client.tls_info:
-            cert = info["cert"]
-            expires = ssl.cert_time_to_seconds(cert["notAfter"])
-            days = int((expires - time.time()) // 86400)
-            print(f"TLS          {info['version']}, certificate and host name verified")
-            print(f"Server cert  {_name(cert['subject'])}, issued by {_name(cert['issuer'])}")
-            print(f"Expires      {cert['notAfter']} ({days} days)" + (" - RENEW SOON" if days < 30 else ""))
-        elif not cfg.is_tls:
-            print("TLS          not used (plain http)")
-    print(f"Models       {', '.join(models) or '(none)'}")
-    if cfg.model and cfg.model not in models:
-        raise LlmcError(f"configured model {cfg.model!r} is not on this server")
+    for label, value in doctor.settings(cfg):
+        print(f"{label:<12} {value}")
+    for label, value in doctor.connection(Client(cfg)):
+        print(f"{label:<12} {value}")
     print("OK")
     return 0
 
 
+def cmd_gui(args) -> int:
+    from . import gui
+
+    cfg = load_config(args)
+    options = {"temperature": args.temperature, "max_tokens": args.max_tokens}
+    return gui.serve(
+        cfg, find_skills(), tuple(args.allow), args.port, not args.no_browser, options
+    )
+
+
 def show_error(e: LlmcError) -> None:
     sys.stdout.flush()  # keep the order right when output is piped
-    note(f"error: {CONTROL.sub('', str(e))}")
+    note(f"error: {clean(str(e))}")
     if e.hint:
-        note(f"  hint: {CONTROL.sub('', e.hint)}")
+        note(f"  hint: {clean(e.hint)}")
 
 
 def main(argv: list[str] | None = None) -> int:

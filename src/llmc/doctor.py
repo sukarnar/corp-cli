@@ -1,0 +1,50 @@
+"""Connection and certificate checks, shown by "llmc doctor" and the GUI."""
+
+from __future__ import annotations
+
+import ssl
+import time
+from collections.abc import Iterator
+
+from .client import Client
+from .errors import LlmcError
+
+
+def _name(rdns) -> str:
+    parts = dict(pair for rdn in rdns for pair in rdn)
+    return parts.get("commonName") or parts.get("organizationName") or "(no name)"
+
+
+def settings(cfg) -> Iterator[tuple[str, str]]:
+    yield "Config", ", ".join(cfg.sources) or "built-in defaults"
+    yield "Profile", cfg.profile or "(none)"
+    yield "Server", cfg.base_url
+    yield "API key", f"{'set' if cfg.api_key else 'not set'} ({cfg.api_key_env})"
+    if cfg.is_tls:
+        trust = [] if cfg.ca_only else ["system store"]
+        yield "Trusted CAs", " + ".join(trust + ([cfg.ca_bundle] if cfg.ca_bundle else []))
+        yield "Client cert", cfg.client_cert or "(none)"
+
+
+def connection(client: Client) -> Iterator[tuple[str, str]]:
+    """Connect and describe the result. Raises LlmcError after the last useful line."""
+    failure = None
+    models: list[str] = []
+    try:
+        models = client.models()
+    except LlmcError as e:
+        failure = e
+    if info := client.tls_info:
+        cert = info["cert"]
+        days = int((ssl.cert_time_to_seconds(cert["notAfter"]) - time.time()) // 86400)
+        yield "TLS", f"{info['version']}, certificate and host name verified"
+        yield "Server cert", f"{_name(cert['subject'])}, issued by {_name(cert['issuer'])}"
+        soon = " - RENEW SOON" if days < 30 else ""
+        yield "Expires", f"{cert['notAfter']} ({days} days){soon}"
+    elif not client.cfg.is_tls:
+        yield "TLS", "not used (plain http)"
+    if failure:
+        raise failure
+    yield "Models", ", ".join(models) or "(none)"
+    if client.cfg.model and client.cfg.model not in models:
+        raise LlmcError(f"configured model {client.cfg.model!r} is not on this server")

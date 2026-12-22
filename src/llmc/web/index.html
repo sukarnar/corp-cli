@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llmc</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<aside id="side">
+  <div class="brand"><h1>llmc</h1><button id="clear" type="button">New chat</button></div>
+
+  <section>
+    <label for="model">Model</label>
+    <select id="model"><option value="">Loading…</option></select>
+  </section>
+
+  <section>
+    <label class="switch"><input id="tools" type="checkbox" role="switch"> <span>Let the model use tools</span></label>
+    <p class="help">It can read files in the folder below, and asks before it changes or runs anything.</p>
+    <p class="path" id="folder"></p>
+    <details id="tool-box"><summary>Available tools</summary><dl id="tool-list"></dl></details>
+  </section>
+
+  <section>
+    <h2>Skills</h2>
+    <div id="skills"></div>
+  </section>
+
+  <section class="connection">
+    <h2>Connection</h2>
+    <p class="path" id="server"></p>
+    <button id="check" type="button">Check connection</button>
+  </section>
+</aside>
+
+<main>
+  <div id="scroll">
+    <div id="log" role="log" aria-label="Conversation"></div>
+    <p id="empty">Ask a question, or attach a text file to discuss it.</p>
+  </div>
+  <form id="composer">
+    <div id="chips"></div>
+    <label for="text" class="hidden">Message</label>
+    <textarea id="text" rows="1" placeholder="Message"></textarea>
+    <div class="actions">
+      <button id="attach" type="button">Attach files</button>
+      <input id="files" type="file" multiple hidden>
+      <span id="status" role="status"></span>
+      <button id="stop" type="button" hidden>Stop</button>
+      <button id="send" type="submit" class="primary">Send</button>
+    </div>
+  </form>
+</main>
+
+<dialog id="report" aria-labelledby="report-title">
+  <h2 id="report-title">Connection</h2>
+  <div id="report-body"></div>
+  <form method="dialog"><button class="primary">Close</button></form>
+</dialog>
+</body>
+</html>

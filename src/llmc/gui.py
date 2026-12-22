@@ -1,0 +1,397 @@
+"""The graphical interface: a web page served to this computer only.
+
+Any website open in the browser, and other users of this computer, can try to
+reach a local port. So the server listens on 127.0.0.1 only, checks the Host
+header, and every API call needs a random token that only the opened page has.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import secrets
+import sys
+import threading
+import webbrowser
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from . import __version__, agent, doctor
+from .client import Client
+from .config import Config
+from .errors import LlmcError
+from .skills import Skill, get
+from .tools import Toolbox
+
+WEB = Path(__file__).parent / "web"
+PAGES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+}
+MAX_BODY = 8_000_000
+CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+
+
+class Stopped(Exception):
+    pass
+
+
+class BadRequest(Exception):
+    pass
+
+
+class Session:
+    """The one conversation, and its settings. A page reload shows it again."""
+
+    def __init__(self, cfg: Config, skills: dict[str, Skill], allow: tuple[str, ...], options: dict):
+        self.cfg = cfg
+        self.skills = skills
+        self.options = options
+        self.client = Client(cfg)  # loads certificates once; asks for a key password if needed
+        self.active: Client | None = None
+        self.box = Toolbox(cfg, skills, allow, ask=self._ask)
+        self.model = cfg.model
+        self.use_tools = cfg.use_tools
+        self.messages: list[dict] = []
+        self.log: list[dict] = []  # what the page shows
+        self.busy = threading.Lock()
+        self.stopping = threading.Event()
+        self.send: Callable[[dict], None] = lambda event: None
+        self.question: dict | None = None
+        self.answered = threading.Event()
+
+    def state(self) -> dict:
+        return {
+            "version": __version__,
+            "server": self.cfg.base_url,
+            "folder": str(self.box.root),
+            "model": self.model,
+            "use_tools": self.use_tools,
+            "tools": [{"name": t.name, "about": t.description} for t in self.box.tools.values()],
+            "skills": [
+                {"name": s.name, "about": s.description, "source": s.source}
+                for s in self.skills.values()
+            ],
+            "busy": self.busy.locked(),
+            "log": list(self.log),
+        }
+
+    def models(self) -> dict:
+        names = self.client.fresh().models()
+        if not self.model and len(names) == 1:
+            self.model = names[0]
+        return {"models": names, "model": self.model}
+
+    def check(self) -> dict:
+        lines = list(doctor.settings(self.cfg))
+        error = None
+        try:
+            for line in doctor.connection(self.client.fresh()):
+                lines.append(line)
+        except LlmcError as e:
+            error = {"text": str(e), "hint": e.hint}
+        return {"lines": lines, "error": error}
+
+    def change(self, body: dict) -> dict:
+        if "use_tools" in body:
+            self.use_tools = bool(body["use_tools"])
+        if model := body.get("model"):
+            self.model = str(model)
+        return {}
+
+    def clear(self, _: dict) -> dict:
+        if not self.busy.acquire(blocking=False):
+            raise BadRequest("stop the current reply first")
+        try:
+            self.messages, self.log = [], []
+        finally:
+            self.busy.release()
+        return {}
+
+    def stop(self, _: dict | None = None) -> dict:
+        if self.busy.locked():
+            self.stopping.set()
+            self.answered.set()
+            self.box.cancel()
+            if self.active:
+                self.active.abort()
+        return {}
+
+    def answer(self, body: dict) -> dict:
+        question = self.question
+        if not question or body.get("id") != question["id"]:
+            raise BadRequest("this question is no longer open")
+        if body.get("answer") not in ("yes", "no", "always"):
+            raise BadRequest("the answer must be yes, no or always")
+        question["answer"] = body["answer"]
+        self.answered.set()
+        return {}
+
+    def _ask(self, name: str, details: str, repeatable: bool) -> str:
+        question = {
+            "type": "approval",
+            "id": secrets.token_hex(8),
+            "tool": name,
+            "details": details,
+            "repeatable": repeatable,
+            "answer": None,
+        }
+        self.answered.clear()
+        self.question = question
+        self._show(question)
+        while not self.stopping.is_set() and not self.answered.wait(1):
+            self._emit({"type": "ping"})  # notices when the page has been closed
+        self.question = None
+        if self.stopping.is_set() or not question["answer"]:
+            question["answer"] = "no"
+        return question["answer"]
+
+    def _emit(self, event: dict) -> None:
+        try:
+            self.send(event)
+        except OSError:  # the page is gone: end the turn
+            self.stop()
+
+    def _show(self, event: dict) -> None:
+        last = self.log[-1] if self.log else {}
+        if event["type"] in ("text", "thinking") and last.get("type") == event["type"]:
+            last["text"] += event["text"]
+        else:
+            self.log.append(dict(event) if "text" in event else event)
+        self._emit(event)
+
+    def chat(self, body: dict, send: Callable[[dict], None]) -> None:
+        """Run one turn, passing events to send. The caller holds the busy lock."""
+        self.send = send
+        self.stopping.clear()
+        self.box.cancelled = False
+        self.active = client = self.client.fresh()
+        before = len(self.messages)
+        text, shown = self._request_text(body)
+        self._show({"type": "user", **shown})
+        try:
+            if not self.model:
+                raise LlmcError("no model selected", "Choose a model first.")
+            box = self.box if self.use_tools else None
+            system = agent.system_messages(self.cfg, box)
+            messages = system + self.messages + [{"role": "user", "content": text}]
+            answered = False
+            for kind, value in agent.turn(client, self.model, messages, box, **self.options):
+                if self.stopping.is_set():
+                    raise Stopped
+                if kind == "waiting":
+                    answered = False
+                    self._emit({"type": "waiting"})
+                elif kind == "idle":
+                    self._emit({"type": "ping"})  # notices when the page has been closed
+                elif kind in ("text", "thinking"):
+                    answered = answered or kind == "text"
+                    self._show({"type": kind, "text": value})
+                elif kind == "truncated":
+                    self._show({"type": "note", "text": "The reply was cut off at the token limit."})
+                elif kind == "tool":
+                    self._show(
+                        {"type": "tool", "name": value["name"], "arguments": value["arguments"]}
+                    )
+                elif kind == "tool_done":
+                    _, status, result = value
+                    self._show({"type": "tool_done", "status": status, "text": result})
+            if self.stopping.is_set():
+                raise Stopped
+            if answered:
+                self.messages = messages[len(system) :]
+            else:
+                self._show({"type": "note", "text": "The model returned no text."})
+        except (Stopped, LlmcError) as e:
+            del self.messages[before:]
+            if self.stopping.is_set():
+                note = "Stopped. The model will not remember this turn. Finished actions stay done."
+                self._show({"type": "note", "text": note})
+            else:
+                self._show({"type": "error", "text": str(e), "hint": getattr(e, "hint", None)})
+        finally:
+            self.active = None
+
+    def _request_text(self, body: dict) -> tuple[str, dict]:
+        text = body.get("text") or ""
+        files = body.get("files") or []
+        if not isinstance(text, str) or not isinstance(files, list):
+            raise BadRequest("wrong message format")
+        sections = [text] if text.strip() else []
+        names = []
+        for f in files:
+            if not isinstance(f, dict) or not all(isinstance(f.get(k), str) for k in ("name", "text")):
+                raise BadRequest("wrong file format")
+            names.append(f["name"])
+            sections.append(f"File {f['name']}:\n\n{f['text']}")
+        full = "\n\n".join(sections)
+        skill = body.get("skill")
+        if skill:
+            full = get(self.skills, str(skill)).prompt(full)
+        if not full:
+            raise BadRequest("the message is empty")
+        return full, {"text": text, "files": names, "skill": skill}
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows, address reuse would let another program take over the port.
+    allow_reuse_address = sys.platform != "win32"
+
+    def __init__(self, session: Session, port: int = 0):
+        super().__init__(("127.0.0.1", port), Handler)
+        self.session = session
+        self.token = secrets.token_urlsafe(32)
+        self.hosts = {f"{h}:{self.server_port}" for h in ("127.0.0.1", "localhost")}
+
+    @property
+    def address(self) -> str:
+        # After "#", so the browser never sends the token in a request line.
+        return f"http://127.0.0.1:{self.server_port}/#{self.token}"
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):  # closed pages are normal
+            super().handle_error(request, client_address)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Server
+    server_version = "llmc"
+    sys_version = ""
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def _headers(self, status: int, kind: str, length: int | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        if length is not None:
+            self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.end_headers()
+
+    def _json(self, value: dict, status: int = 200) -> None:
+        data = json.dumps(value).encode()
+        self._headers(status, "application/json", len(data))
+        self.wfile.write(data)
+
+    def _allowed(self, api: bool) -> bool:
+        if self.headers.get("Host") not in self.server.hosts:  # DNS rebinding
+            self._json({"error": "wrong host"}, 403)
+            return False
+        token = (self.headers.get("X-Llmc-Token") or "").encode("latin-1", "replace")
+        if api and not hmac.compare_digest(token, self.server.token.encode()):
+            self._json({"error": "Open the address that llmc printed in the terminal."}, 401)
+            return False
+        return True
+
+    def _run(self, action: Callable[[], dict]) -> None:
+        try:
+            self._json(action())
+        except BadRequest as e:
+            self._json({"error": str(e)}, 400)
+        except LlmcError as e:
+            self._json({"error": str(e), "hint": e.hint}, 502)
+
+    def do_GET(self) -> None:
+        if not self._allowed(api=self.path not in PAGES):
+            return
+        session = self.server.session
+        if self.path in PAGES:
+            name, kind = PAGES[self.path]
+            data = (WEB / name).read_bytes()
+            self._headers(200, kind, len(data))
+            self.wfile.write(data)
+        elif self.path == "/api/state":
+            self._run(session.state)
+        elif self.path == "/api/models":
+            self._run(session.models)
+        elif self.path == "/api/check":
+            self._run(session.check)
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def do_POST(self) -> None:
+        if not self._allowed(api=True):
+            return
+        session = self.server.session
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= length <= MAX_BODY:
+                self._json({"error": "The message is too large."}, 413)
+                return
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            self._json({"error": "bad request"}, 400)
+            return
+        actions = {
+            "/api/settings": session.change,
+            "/api/clear": session.clear,
+            "/api/stop": session.stop,
+            "/api/answer": session.answer,
+        }
+        if self.path == "/api/chat":
+            self._chat(body)
+        elif action := actions.get(self.path):
+            self._run(lambda: action(body))
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def _chat(self, body: dict) -> None:
+        session = self.server.session
+        if not session.busy.acquire(blocking=False):
+            self._json({"error": "A reply is still being written."}, 409)
+            return
+        started = False
+
+        def send(event: dict) -> None:
+            nonlocal started
+            if not started:
+                started = True
+                self._headers(200, "application/x-ndjson")
+            self.wfile.write(json.dumps(event).encode() + b"\n")
+            self.wfile.flush()
+
+        try:
+            session.chat(body, send)
+        except (BadRequest, LlmcError) as e:  # raised before anything was sent
+            self._json({"error": str(e), "hint": getattr(e, "hint", None)}, 400)
+        finally:
+            session.busy.release()
+
+
+def serve(
+    cfg: Config,
+    skills: dict[str, Skill],
+    allow: tuple[str, ...],
+    port: int,
+    browser: bool,
+    options: dict,
+) -> int:
+    try:
+        server = Server(Session(cfg, skills, allow, options), port)
+    except OSError as e:
+        raise LlmcError(f"cannot use port {port}: {e.strerror or e}") from None
+    print(f"llmc is running at {server.address}", flush=True)
+    print("Keep this address private. Press Ctrl+C here to quit.", flush=True)
+    if browser:
+        webbrowser.open(server.address)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.session.stop()
+        server.server_close()
+    return 0

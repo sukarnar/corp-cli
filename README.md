@@ -22,9 +22,72 @@ llmc ask "Explain mutual TLS in two sentences"
 llmc ask "Review this" -f app.py
 git diff | llmc ask "Write a commit message"
 llmc chat
+llmc chat --tools                             # let the model read files, edit, run commands
+llmc ask "Bob" --skill greet                  # use a skill
+llmc gui                                      # graphical interface in your browser
 ```
 
 With no configuration it talks to Ollama at `http://127.0.0.1:11434/v1`. If the server has one model, it is used; otherwise pass `-m`.
+
+## Graphical interface
+
+`llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, text file attachments and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.
+
+- Tools work in the folder you start it in.
+- It holds one conversation, kept in memory only. Reloading the page keeps it, unless a reply is being written: that reply is stopped. Quitting with Ctrl+C in the terminal ends it.
+- Certificates and the server address are shown but not edited here. Change them in the configuration file and restart.
+- The page is served by `llmc` on `127.0.0.1` only and loads nothing from the internet. The address contains a random key, new at every start, that gives access to the conversation and tools, so do not share it.
+- `--no-browser` prints the address without opening it. `--port` sets a fixed port.
+
+## Tools
+
+Tools are off unless you pass `--tools` or set `use_tools = true`. They work in the folder you start `llmc` in. The model must support tool calling.
+
+| Tool | Asks first? |
+|---|---|
+| `read_file` | Only for likely secrets, such as `.env` and key files |
+| `list_files`, `search_files`, `load_skill` | No |
+| `write_file`, `edit_file` | Yes, and shows the change |
+| `run_command` (PowerShell on Windows, `sh` elsewhere) | Yes, every time |
+| Your own tools | Yes, unless `ask = false` |
+
+- When nobody can answer, for example in a script or with piped input, those actions are denied. `--allow write_file` lets one tool run without asking.
+- File tools cannot leave the working folder. **An approved command can**: it runs with your full rights, so read it first. `--allow run_command` removes that check completely.
+- The model can be misled by text inside files it reads. The approval prompt is your protection against that.
+- Tool definitions and file contents use up context. If a local model forgets things or ignores tools, raise its context length (in Ollama, `num_ctx`).
+- MCP servers are not supported.
+
+Add your own tools in the configuration file. The program gets the arguments as JSON on its standard input and prints its result:
+
+```toml
+[tools.lookup_ticket]
+description = "Get the status of a support ticket"
+command = ["python", 'C:\tools\ticket.py']
+ask = false    # only for tools that change nothing
+
+[tools.lookup_ticket.parameters]
+id = "Ticket number, such as ABC-123"
+```
+
+## Skills
+
+A skill is a folder with a `SKILL.md` that tells the model how to do a kind of task:
+
+```
+---
+name: release-notes
+description: Write release notes in our house style. Use for changelogs and release notes.
+---
+Group changes under Added, Changed and Fixed. One line each, for customers...
+```
+
+Put it in one of these places. If names clash, the later one wins:
+
+1. `.llmc/skills/release-notes/` in the working folder
+2. `~/.llmc/skills/release-notes/`
+3. `C:\ProgramData\llmc\skills\` or `/etc/llmc/skills/`, for skills deployed by IT
+
+Use one with `llmc ask --skill release-notes` or `/release-notes` in chat. With tools on, the model also sees the names and descriptions and loads a skill by itself when it fits. `llmc skills` lists them. Skills steer the model, so review those that come with a project you downloaded.
 
 ## Certificates
 
@@ -65,9 +128,10 @@ ca_bundle = 'C:\ProgramData\llmc\corp-root.pem'
 
 [policy]
 allowed_hosts = ["llm.corp.example", "127.0.0.1"]
+disabled_tools = ["run_command"]
 ```
 
-Make that folder writable by administrators only; Windows does not do this by default. `allowed_hosts` prevents mistakes, but a determined user can bypass any client-side check, so enforce access on the network too.
+Make that folder writable by administrators only; Windows does not do this by default. Tools defined in this file replace user tools of the same name. `[policy]` prevents mistakes, but a determined user can bypass any client-side check, so enforce access on the network too.
 
 ## Security behaviour
 
@@ -75,6 +139,7 @@ Make that folder writable by administrators only; Windows does not do this by de
 - Plain `http://` is refused except to this computer, unless `allow_plain_http = true`.
 - Redirects and proxy variables are ignored: prompts go only to the configured host.
 - API keys are read from the environment only. Prompts and replies are not saved or logged by llmc.
+- Commands and custom tools do not get the API key or key password variables.
 - A `.pfx` key is briefly written to a temporary file, encrypted with a random one-time passphrase, because Python can only load keys from files.
 
 ## Exit codes

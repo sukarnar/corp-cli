@@ -1,0 +1,432 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+
+// The token arrives after "#". Keep it for reloads, and take it out of the address bar.
+if (location.hash.length > 1) {
+  sessionStorage.setItem("token", location.hash.slice(1));
+  history.replaceState(null, "", location.pathname);
+}
+const token = sessionStorage.getItem("token") || "";
+
+let skill = null;
+let files = [];
+let busy = false;
+
+async function api(path, body) {
+  let response;
+  try {
+    response = await fetch(`/api/${path}`, {
+      method: body ? "POST" : "GET",
+      headers: { "X-Llmc-Token": token },
+      body: body && JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("llmc is not running any more. Start it again in the terminal.");
+  }
+  if (!response.ok) {
+    const problem = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(problem.error || response.statusText), { hint: problem.hint });
+  }
+  return response;
+}
+const get = async (path) => (await api(path)).json();
+const attempt = (action) => async (...args) => {
+  try {
+    await action(...args);
+  } catch (error) {
+    show({ type: "error", text: error.message, hint: error.hint });
+  }
+};
+
+// --- Markdown. Built from DOM nodes, never HTML strings: replies are untrusted. ---
+
+function inline(text) {
+  const out = [];
+  const rule = /(`+)([\s\S]+?)\1|\*\*([\s\S]+?)\*\*|(?<![\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?!\w)|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  let at = 0;
+  for (const m of text.matchAll(rule)) {
+    out.push(text.slice(at, m.index));
+    if (m[1]) out.push(el("code", { textContent: m[2] }));
+    else if (m[3]) out.push(el("strong", {}, ...inline(m[3])));
+    else if (m[4]) out.push(el("em", {}, ...inline(m[4])));
+    // The full address is shown, so a link cannot disguise where it goes.
+    else out.push(m[5] === m[6] ? "" : `${m[5]} `, el("a", { href: m[6], target: "_blank", rel: "noopener noreferrer", textContent: m[6] }));
+    at = m.index + m[0].length;
+  }
+  out.push(text.slice(at));
+  return out;
+}
+
+function codeBlock(text) {
+  const copy = el("button", { type: "button", textContent: "Copy" });
+  copy.onclick = async () => {
+    await navigator.clipboard.writeText(text);
+    copy.textContent = "Copied";
+    setTimeout(() => (copy.textContent = "Copy"), 1500);
+  };
+  return el("div", { className: "code" }, el("pre", {}, el("code", { textContent: text })), copy);
+}
+
+function list(lines) {
+  const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  const root = [];
+  const stack = [];
+  for (const line of lines) {
+    const m = line.match(item);
+    if (!m) {
+      stack.at(-1).node.lastChild.append("\n", ...inline(line.trim()));
+      continue;
+    }
+    const indent = m[1].length;
+    while (stack.length > 1 && indent < stack.at(-1).indent) stack.pop();
+    if (!stack.length || indent > stack.at(-1).indent + 1) {
+      const ordered = /\d/.test(m[2]);
+      const node = el(ordered ? "ol" : "ul");
+      if (ordered) node.start = parseInt(m[2], 10);
+      if (stack.length) stack.at(-1).node.lastChild.append(node);
+      else root.push(node);
+      stack.push({ indent, node });
+    }
+    stack.at(-1).node.append(el("li", {}, ...inline(m[3])));
+  }
+  return root;
+}
+
+function table(lines) {
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim().replaceAll("\\|", "|"));
+  const row = (line, tag) => el("tr", {}, ...cells(line).map((c) => el(tag, {}, ...inline(c))));
+  return el("div", { className: "table" }, el("table", {},
+    el("thead", {}, row(lines[0], "th")),
+    el("tbody", {}, ...lines.slice(2).map((l) => row(l, "td")))));
+}
+
+function markdown(text) {
+  const lines = text.replaceAll("\r\n", "\n").split("\n");
+  const out = [];
+  const isItem = (l) => /^\s*([-*+]|\d+[.)])\s+/.test(l);
+  const isTable = (i) => lines[i]?.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] || "") && lines[i + 1].includes("|");
+  const special = (i) => /^\s*(```|~~~)/.test(lines[i]) || /^#{1,6}\s/.test(lines[i]) || /^>/.test(lines[i]) || isItem(lines[i]) || isTable(i);
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = line.match(/^(\s*)(`{3,}|~{3,})/);
+    if (fence) {
+      const body = [];
+      for (i++; i < lines.length && !lines[i].trim().startsWith(fence[2]); i++) {
+        body.push(lines[i].startsWith(fence[1]) ? lines[i].slice(fence[1].length) : lines[i]);
+      }
+      i++;
+      out.push(codeBlock(body.join("\n")));
+    } else if (/^#{1,6}\s/.test(line)) {
+      out.push(el("h3", {}, ...inline(line.replace(/^#+\s+/, ""))));
+      i++;
+    } else if (/^>/.test(line)) {
+      const body = [];
+      while (i < lines.length && /^>/.test(lines[i])) body.push(lines[i++].replace(/^>\s?/, ""));
+      out.push(el("blockquote", {}, ...markdown(body.join("\n"))));
+    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      out.push(el("hr"));
+      i++;
+    } else if (isTable(i)) {
+      const body = [];
+      while (i < lines.length && lines[i].includes("|")) body.push(lines[i++]);
+      out.push(table(body));
+    } else if (isItem(line)) {
+      const body = [];
+      while (i < lines.length && (isItem(lines[i]) || /^\s+\S/.test(lines[i]) && !/^\s*(```|~~~)/.test(lines[i]))) body.push(lines[i++]);
+      out.push(...list(body));
+    } else if (line.trim()) {
+      const body = [line];
+      for (i++; i < lines.length && lines[i].trim() && !special(i); i++) body.push(lines[i]);
+      out.push(el("p", {}, ...inline(body.join("\n"))));
+    } else i++;
+  }
+  return out;
+}
+
+// --- The conversation ---
+
+let last = null; // the entry that streamed text is added to
+let lastTool = null;
+let drawing = false;
+
+function follow(change) {
+  const box = $("scroll");
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  change();
+  if (atEnd) box.scrollTop = box.scrollHeight;
+}
+
+function draw() {
+  drawing = false;
+  const entry = last;
+  if (!entry) return;
+  follow(() => {
+    if (entry.type === "text") entry.node.replaceChildren(...markdown(entry.text));
+    else entry.node.lastChild.textContent = entry.text;
+  });
+}
+
+function fold(title, text) {
+  return el("details", { className: "fold" }, el("summary", { textContent: title }), el("pre", { textContent: text }));
+}
+
+function approval(event) {
+  const code = el("pre");
+  for (const line of event.details.split("\n")) {
+    const kind = /^\+(?!\+\+)/.test(line) ? "add" : /^-(?!--)/.test(line) ? "del" : "";
+    code.append(el("span", { className: kind, textContent: `${line}\n` }));
+  }
+  const heading = el("h3", { textContent: `${event.tool} needs your approval`, tabIndex: -1 });
+  const buttons = el("div", { className: "buttons" });
+  const node = el("div", { className: "approval", role: "group" }, heading, code, buttons);
+  const settle = (answer) => {
+    const text = { yes: "You allowed this.", always: `You allowed ${event.tool} until llmc is closed.`, no: "Not allowed." }[answer];
+    buttons.replaceWith(el("p", { className: "answer", textContent: text }));
+  };
+  node.settle = () => buttons.isConnected && settle("no");
+  if (event.answer) settle(event.answer);
+  else {
+    const choices = [["yes", "Allow once"], ["no", "Do not allow"]];
+    if (event.repeatable) choices.push(["always", `Always allow ${event.tool}`]);
+    for (const [answer, label] of choices) {
+      buttons.append(el("button", { type: "button", textContent: label, onclick: attempt(async () => {
+        for (const b of buttons.children) b.disabled = true;
+        await api("answer", { id: event.id, answer });
+        settle(answer);
+        status("Working…");
+      }) }));
+    }
+    // Focus the heading, not a button, so a stray Enter cannot approve anything.
+    if (busy) setTimeout(() => {
+      heading.focus();
+      node.scrollIntoView({ block: "nearest" });
+    });
+  }
+  return node;
+}
+
+function show(event) {
+  if (event.type === "text" || event.type === "thinking") {
+    if (last?.type !== event.type) {
+      if (drawing) draw();
+      const node = event.type === "text" ? el("div", { className: "reply" }) : fold("Thinking", "");
+      follow(() => $("log").append(node));
+      last = { type: event.type, node, text: "" };
+    }
+    last.text += event.text;
+    if (!drawing) {
+      drawing = true;
+      requestAnimationFrame(draw);
+    }
+    return;
+  }
+  if (event.type === "waiting" || event.type === "ping") return;
+  if (drawing) draw();
+  last = null;
+  if (event.type === "tool_done") {
+    if (event.status !== "ok") {
+      lastTool.firstChild.prepend(el("span", { className: "bad", textContent: `${event.status}: ` }));
+    }
+    lastTool.lastChild.textContent += `\n\n${event.text}`;
+    return;
+  }
+  let node;
+  if (event.type === "user") {
+    const extra = [event.skill && `Skill: ${event.skill}`, ...event.files.map((f) => `File: ${f}`)].filter(Boolean);
+    node = el("div", { className: "user" }, el("p", { textContent: event.text }), ...extra.map((t) => el("small", { textContent: t })));
+  } else if (event.type === "tool") {
+    node = lastTool = fold(`${event.name} ${event.arguments}`, event.arguments);
+  } else if (event.type === "approval") {
+    node = approval(event);
+  } else if (event.type === "error") {
+    node = el("div", { className: "error", role: "alert" }, el("strong", { textContent: event.text }));
+    if (event.hint) node.append(el("p", { textContent: event.hint }));
+  } else {
+    node = el("p", { className: "note", textContent: event.text });
+  }
+  follow(() => $("log").append(node));
+}
+
+// --- Sending ---
+
+const status = (text) => ($("status").textContent = text);
+
+function setBusy(value) {
+  busy = value;
+  $("send").hidden = value;
+  $("stop").hidden = !value;
+  $("stop").disabled = false;
+  $("clear").disabled = value;
+  status(value ? "Working…" : "");
+}
+
+async function send(event) {
+  event?.preventDefault();
+  const text = $("text").value;
+  if (busy || !(text.trim() || files.length || skill)) return;
+  setBusy(true);
+  $("scroll").scrollTop = $("scroll").scrollHeight;
+  try {
+    const response = await api("chat", { text, files, skill });
+    $("text").value = "";
+    grow();
+    files = [];
+    choose(null);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const lines = (rest + value).split("\n");
+      rest = lines.pop();
+      for (const line of lines) {
+        const item = JSON.parse(line);
+        if (item.type === "thinking") status("Thinking…");
+        else if (item.type === "approval") status("Waiting for your approval");
+        else if (item.type !== "ping") status("Working…");
+        show(item);
+      }
+    }
+  } catch (error) {
+    show({ type: "error", text: error.message, hint: error.hint });
+  } finally {
+    for (const node of document.querySelectorAll(".approval")) node.settle();
+    const hadFocus = document.activeElement === document.body || document.activeElement === $("stop");
+    setBusy(false);
+    if (hadFocus) $("text").focus();
+  }
+}
+
+function grow() {
+  const box = $("text");
+  box.style.height = "auto";
+  box.style.height = `${box.scrollHeight + 2}px`;
+}
+
+function chips() {
+  const remove = (label, action) => el("button", { type: "button", title: "Remove", ariaLabel: `Remove ${label}`, textContent: `${label} ✕`, onclick: action });
+  $("chips").replaceChildren(
+    ...(skill ? [remove(`Skill: ${skill}`, () => choose(null))] : []),
+    ...files.map((f) => remove(f.name, () => { files = files.filter((x) => x !== f); chips(); })),
+  );
+}
+
+function choose(name) {
+  skill = name;
+  for (const b of $("skills").querySelectorAll("button")) b.ariaPressed = String(b.dataset.name === name);
+  chips();
+}
+
+const attach = attempt(async (chosen) => {
+  for (const file of chosen) {
+    if (file.size > 2_000_000) throw new Error(`${file.name} is larger than 2 MB.`);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const wide = { "255,254": "utf-16le", "254,255": "utf-16be" }[bytes.slice(0, 2).join()];
+    try {
+      files.push({ name: file.name, text: new TextDecoder(wide || "utf-8", { fatal: true }).decode(bytes) });
+    } catch {
+      throw new Error(`${file.name} is not a text file.`);
+    } finally {
+      chips();
+    }
+  }
+});
+
+// --- Side panel ---
+
+const loadModels = attempt(async () => {
+  const box = $("model");
+  try {
+    const { models, model } = await get("models");
+    const names = model && !models.includes(model) ? [model, ...models] : models;
+    box.replaceChildren(...names.map((n) => new Option(n, n, false, n === model)));
+    if (!model) {
+      box.prepend(new Option(names.length ? "Choose a model" : "No models on this server", ""));
+      box.value = "";
+    }
+  } catch (error) {
+    box.replaceChildren(new Option("Not available", ""));
+    throw error;
+  }
+});
+
+const check = attempt(async () => {
+  $("check").disabled = true;
+  $("check").textContent = "Checking…";
+  try {
+    const { lines, error } = await get("check");
+    const body = $("report-body");
+    body.replaceChildren(el("dl", {}, ...lines.flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })])));
+    if (error) body.append(el("div", { className: "error" }, el("strong", { textContent: error.text }), el("p", { textContent: error.hint || "" })));
+    $("report-title").textContent = error ? "There is a connection problem" : "Connection works";
+    $("report").showModal();
+    if (!error && !$("model").value) await loadModels();
+  } finally {
+    $("check").disabled = false;
+    $("check").textContent = "Check connection";
+  }
+});
+
+const start = attempt(async () => {
+  const state = await get("state");
+  $("folder").textContent = state.folder;
+  $("server").textContent = state.server;
+  $("tools").checked = state.use_tools;
+  $("tool-list").replaceChildren(...state.tools.flatMap((t) => [el("dt", { textContent: t.name }), el("dd", { textContent: t.about })]));
+  $("skills").replaceChildren(...state.skills.map((s) => {
+    const b = el("button", { type: "button", ariaPressed: "false", onclick: () => { choose(skill === s.name ? null : s.name); $("text").focus(); } },
+      el("strong", { textContent: s.name }), s.about);
+    b.dataset.name = s.name;
+    return b;
+  }));
+  if (!state.skills.length) $("skills").textContent = "None found. The README explains how to add one.";
+  $("log").replaceChildren();
+  last = null;
+  state.log.forEach(show);
+  if (state.busy) {
+    setBusy(true);
+    status("A reply is being written in another window");
+  } else setBusy(false);
+  await loadModels();
+});
+
+$("composer").onsubmit = send;
+$("text").oninput = grow;
+$("text").onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) send(e);
+};
+$("stop").onclick = attempt(async () => {
+  const other = $("status").textContent.includes("another window");
+  $("stop").disabled = true;
+  status("Stopping…");
+  await api("stop", {});
+  if (other) setTimeout(start, 1000);
+});
+$("clear").onclick = attempt(async () => {
+  await api("clear", {});
+  $("log").replaceChildren();
+  last = null;
+  $("text").focus();
+});
+$("model").onchange = attempt((e) => api("settings", { model: e.target.value }));
+$("tools").onchange = attempt((e) => api("settings", { use_tools: e.target.checked }));
+$("check").onclick = check;
+$("attach").onclick = () => $("files").click();
+$("files").onchange = async (e) => {
+  await attach([...e.target.files]);
+  e.target.value = "";
+};
+document.ondragover = (e) => e.preventDefault();
+document.ondrop = (e) => {
+  e.preventDefault();
+  attach([...e.dataTransfer.files]);
+};
+start();
+$("text").focus();

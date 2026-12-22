@@ -1,0 +1,263 @@
+"""The GUI server, driven over HTTP the way the page does it."""
+
+import http.client
+import json
+import sys
+import threading
+import time
+
+import pytest
+from test_llmc import Server as LlmServer
+from test_llmc import isolated, pki, serve  # noqa: F401 (fixtures)
+from test_tools import Scripted, add_skill, work  # noqa: F401
+
+from llmc import config, gui, skills
+
+
+class Slow(Scripted):
+    """Sends a first piece of text, then nothing until the client goes away."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(b'data: {"choices":[{"delta":{"content":"start"}}]}\n\n')
+        self.wfile.flush()
+        self.connection.settimeout(10)
+        if self.rfile.read(1) == b"":
+            self.server.hung_up.set()
+
+
+class Page:
+    def __init__(self, server):
+        self.server, self.port = server, server.server_port
+
+    def raw(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        headers = {"X-Llmc-Token": self.server.token} if headers is None else headers
+        conn.request(method, path, None if body is None else json.dumps(body), headers)
+        return conn.getresponse()
+
+    def get(self, path):
+        return json.loads(self.raw("GET", path).read())
+
+    def post(self, path, body):
+        r = self.raw("POST", path, body)
+        return r.status, json.loads(r.read())
+
+    def chat(self, on_event=lambda e: None, **body):
+        events = []
+        for line in self.raw("POST", "/api/chat", body):
+            event = json.loads(line)
+            if event["type"] not in ("ping", "waiting"):
+                events.append(event)
+                on_event(event)
+        return events
+
+    def answering(self, answer):
+        def on_event(e):
+            if e["type"] == "approval":
+                assert self.post("/api/answer", {"id": e["id"], "answer": answer})[0] == 200
+
+        return on_event
+
+
+@pytest.fixture
+def start(work):  # noqa: F811
+    running = []
+
+    def go(*script, handler=Scripted, flags=None, allow=()):
+        llm = LlmServer(("127.0.0.1", 0), handler)
+        llm.seen, llm.mode, llm.script, llm.hung_up = [], "", list(script), threading.Event()
+        flags = {"base_url": f"http://127.0.0.1:{llm.server_port}/v1", "model": "m"} | (flags or {})
+        server = gui.Server(gui.Session(config.load(flags), skills.discover()[0], allow, {}))
+        for s in (llm, server):
+            threading.Thread(target=s.serve_forever, args=(0.02,), daemon=True).start()
+            running.append(s)
+        page = Page(server)
+        page.llm = llm
+        return page
+
+    yield go
+    for s in running:
+        s.shutdown()
+        s.server_close()
+
+
+def kinds(events):
+    return [e["type"] for e in events]
+
+
+def wait_idle(page):
+    end = time.monotonic() + 8
+    while page.server.session.busy.locked():
+        assert time.monotonic() < end, "the turn did not end"
+        time.sleep(0.02)
+
+
+def test_page_is_served_with_strict_policy(start):
+    page = start()
+    for path in ("/", "/app.js", "/style.css"):
+        r = page.raw("GET", path, headers={})
+        assert r.status == 200 and "default-src 'none'" in r.getheader("Content-Security-Policy")
+        assert page.server.token.encode() not in r.read()
+
+
+@pytest.mark.parametrize("path", ["/api/state", "/api/models", "/api/check", "/other", "/../gui.py"])
+def test_get_needs_token(start, path):
+    page = start()
+    assert page.raw("GET", path, headers={}).status == 401
+    assert page.raw("GET", path, headers={"X-Llmc-Token": "é"}).status == 401
+
+
+@pytest.mark.parametrize("path", ["chat", "answer", "settings", "stop", "clear"])
+def test_post_needs_token(start, path):
+    page = start("x")
+    assert page.raw("POST", f"/api/{path}", {"text": "x"}, headers={}).status == 401
+    assert page.llm.seen == []
+
+
+def test_foreign_host_is_refused(start):
+    page = start()
+    for path in ("/", "/api/state"):
+        headers = {"X-Llmc-Token": page.server.token, "Host": "evil.test"}
+        assert page.raw("GET", path, headers=headers).status == 403
+
+
+def test_only_listens_on_loopback(start):
+    assert start().server.server_address[0] == "127.0.0.1"
+
+
+def test_chat_history_and_reload(start):
+    page = start("one", "two")
+    assert kinds(page.chat(text="a", files=[{"name": "f.txt", "text": "body"}])) == ["user", "text"]
+    page.chat(text="b")
+    sent = [m["content"] for m in page.llm.seen[1]["messages"]]
+    assert sent == ["a\n\nFile f.txt:\n\nbody", "one", "b"]
+    log = page.get("/api/state")["log"]
+    assert [e["text"] for e in log] == ["a", "one", "b", "two"]
+    assert page.post("/api/clear", {})[0] == 200
+    assert page.get("/api/state")["log"] == [] and page.server.session.messages == []
+
+
+@pytest.mark.parametrize("answer,written", [("yes", True), ("no", False)])
+def test_approval(start, work, answer, written):  # noqa: F811
+    page = start([("write_file", {"path": "n.txt", "content": "x"})], "done")
+    page.post("/api/settings", {"use_tools": True})
+    events = page.chat(page.answering(answer), text="go")
+    assert kinds(events) == ["user", "tool", "approval", "tool_done", "text"]
+    assert (work / "n.txt").exists() is written
+    assert page.get("/api/state")["log"][2]["answer"] == answer
+
+
+def test_always_lasts_for_the_session(start, work):  # noqa: F811
+    write = [("write_file", {"path": "n.txt", "content": "x"})]
+    page = start(write, "ok", write, "ok", flags={"use_tools": True})
+    assert "approval" in kinds(page.chat(page.answering("always"), text="go"))
+    assert "approval" not in kinds(page.chat(text="again"))
+
+
+def test_wrong_or_old_answers_are_refused(start, work):  # noqa: F811
+    page = start([("write_file", {"path": "n.txt", "content": "x"})], "ok", flags={"use_tools": True})
+    codes = []
+
+    def on_event(e):
+        if e["type"] == "approval":
+            codes.append(page.post("/api/answer", {"id": "bad", "answer": "yes"})[0])
+            codes.append(page.post("/api/answer", {"id": e["id"], "answer": "maybe"})[0])
+            page.post("/api/answer", {"id": e["id"], "answer": "no"})
+
+    page.chat(on_event, text="go")
+    assert codes == [400, 400] and not (work / "n.txt").exists()
+
+
+def test_closing_the_page_denies_a_pending_action(start, work):  # noqa: F811
+    page = start([("write_file", {"path": "n.txt", "content": "x"})], "ok", flags={"use_tools": True})
+    r = page.raw("POST", "/api/chat", {"text": "go"})
+    while json.loads(r.readline())["type"] != "approval":
+        pass
+    r.close()
+    wait_idle(page)
+    assert not (work / "n.txt").exists() and page.server.session.messages == []
+
+
+def test_stop_during_approval(start, work):  # noqa: F811
+    page = start([("write_file", {"path": "n.txt", "content": "x"})], "ok", flags={"use_tools": True})
+    events = page.chat(lambda e: e["type"] == "approval" and page.post("/api/stop", {}), text="go")
+    assert events[-1]["type"] == "note" and "Stopped" in events[-1]["text"]
+    assert not (work / "n.txt").exists()
+
+
+def test_stop_a_silent_model_then_continue(start):
+    page = start(handler=Slow)
+    began = time.monotonic()
+    events = page.chat(lambda e: e["type"] == "text" and page.post("/api/stop", {}), text="go")
+    assert time.monotonic() - began < 5 and "Stopped" in events[-1]["text"]
+    assert page.llm.hung_up.wait(2)  # so the server stops generating
+    assert page.server.session.messages == [] and not page.server.session.busy.locked()
+
+
+def test_closing_the_page_stops_a_silent_model(start):
+    page = start(handler=Slow)
+    r = page.raw("POST", "/api/chat", {"text": "go"})
+    while json.loads(r.readline())["type"] != "text":
+        pass
+    r.close()
+    assert page.llm.hung_up.wait(6)
+    wait_idle(page)
+
+
+def test_stop_kills_running_command(start, work):  # noqa: F811
+    (work / "slow.py").write_text("import time,pathlib\ntime.sleep(4)\npathlib.Path('late').touch()")
+    call = "& " if sys.platform == "win32" else ""
+    command = {"command": f"{call}'{sys.executable}' slow.py"}
+    page = start([("run_command", command)], "ok", flags={"use_tools": True}, allow=("run_command",))
+
+    def on_event(e):
+        if e["type"] == "tool":
+            time.sleep(1.5)
+            page.post("/api/stop", {})
+
+    began = time.monotonic()
+    assert "Stopped" in page.chat(on_event, text="go")[-1]["text"]
+    assert time.monotonic() - began < 4
+    time.sleep(3)
+    assert not (work / "late").exists()
+
+
+def test_second_message_while_busy(start):
+    page = start(handler=Slow)
+    codes = []
+
+    def on_event(e):
+        if e["type"] == "text":
+            codes.append(page.post("/api/chat", {"text": "x"})[0])
+            codes.append(page.post("/api/clear", {})[0])
+            page.post("/api/stop", {})
+
+    page.chat(on_event, text="go")
+    assert codes == [409, 400]
+
+
+def test_bad_requests(start):
+    page = start()
+    assert page.post("/api/chat", {})[0] == 400
+    assert page.post("/api/chat", {"text": "x", "skill": "nope"})[0] == 400
+    assert page.post("/api/chat", {"files": ["x"]})[0] == 400
+    assert not page.server.session.busy.locked()
+
+
+def test_skill(start, tmp_path):
+    add_skill(tmp_path / ".llmc")
+    page = start("ahoy")
+    page.chat(text="Bob", skill="greet")
+    assert "Say ahoy." in page.llm.seen[0]["messages"][-1]["content"]
+
+
+def test_errors_and_check(start, serve):  # noqa: F811
+    page = start(flags={"base_url": serve().url})  # a CA this computer does not trust
+    events = page.chat(text="x")
+    assert events[-1]["type"] == "error" and "certificate" in events[-1]["text"]
+    assert "ca_bundle" in page.get("/api/check")["error"]["hint"]
+    assert page.raw("GET", "/api/models").status == 502

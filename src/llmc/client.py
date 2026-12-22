@@ -6,11 +6,15 @@ variables, so prompts go to the configured host and nowhere else.
 
 from __future__ import annotations
 
+import copy
 import http.client
 import json
+import queue
 import socket
 import ssl
+import threading
 from collections.abc import Iterator
+from typing import Any
 from urllib.parse import urlsplit
 
 from . import __version__, tls
@@ -25,6 +29,27 @@ class Client:
         self.url = urlsplit(cfg.base_url)
         self.context = tls.build_context(cfg) if cfg.is_tls else None
         self.tls_info: dict | None = None
+        self._sock: socket.socket | None = None
+        self._aborted = False
+        self._worker: Client | None = None
+
+    def fresh(self) -> Client:
+        """A copy for another request. Reuses the loaded certificates and key."""
+        other = copy.copy(self)
+        other.tls_info, other._sock, other._aborted, other._worker = None, None, False, None
+        return other
+
+    def abort(self) -> None:
+        """Stop the current chat request, from any thread, and hang up on the server."""
+        self._aborted = True
+        if self._worker:
+            self._worker.abort()
+        if self._sock:
+            try:
+                # The plain socket method: SSLSocket's own is not safe during a read.
+                socket.socket.shutdown(self._sock, socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def _connect(self) -> http.client.HTTPConnection:
         host, port, timeout = self.url.hostname, self.url.port, self.cfg.connect_timeout
@@ -34,6 +59,10 @@ class Client:
             conn = http.client.HTTPConnection(host, port, timeout=timeout)
         conn.connect()
         conn.sock.settimeout(self.cfg.read_timeout)
+        self._sock = conn.sock
+        if self._aborted:
+            conn.close()
+            raise ConnectionAbortedError("stopped")
         if self.context:
             self.tls_info = {"version": conn.sock.version(), "cert": conn.sock.getpeercert()}
         return conn
@@ -91,6 +120,8 @@ class Client:
             return AuthError(message, f"Check the API key in {self.cfg.api_key_env}.")
         if 300 <= resp.status < 400:
             return LlmcError(message, f"Redirects are not followed ({resp.getheader('Location')}).")
+        if resp.status == 400 and "tool" in detail.lower():
+            return LlmcError(message, "This model or server may not support tools: use --no-tools.")
         if resp.status == 404:
             return LlmcError(message, "Check the model name, and that base_url ends in /v1.")
         return LlmcError(message)
@@ -116,8 +147,49 @@ class Client:
             return models[0]
         raise LlmcError("no model selected", f"Use -m with one of: {', '.join(models) or '(none)'}")
 
-    def chat(self, model: str, messages: list[dict], **options) -> Iterator[tuple[str, str]]:
-        """Yield (kind, text) pieces, where kind is "text" or "thinking"."""
+    def chat(self, model: str, messages: list[dict], **options) -> Iterator[tuple[str, Any]]:
+        """Yield (kind, value) pieces.
+
+        "text" and "thinking" carry text, "truncated" nothing, and "tool_calls",
+        sent once at the end, the complete list of calls. "idle" comes about once
+        a second while the server is silent.
+
+        The network is read in another thread: on Windows a blocked read cannot be
+        interrupted, neither by Ctrl+C nor by shutting down the socket.
+        """
+        pieces: queue.SimpleQueue = queue.SimpleQueue()
+        self._worker = worker = self.fresh()
+
+        def read() -> None:
+            try:
+                for piece in worker._chat(model, messages, **options):
+                    pieces.put(piece)
+                pieces.put(None)
+            except BaseException as e:
+                pieces.put(e)
+
+        threading.Thread(target=read, daemon=True).start()
+        quiet = 0
+        try:
+            while True:
+                if self._aborted:
+                    raise ConnectError("stopped")
+                try:
+                    piece = pieces.get(timeout=0.1)
+                except queue.Empty:
+                    quiet += 1
+                    if quiet % 10 == 0:
+                        yield "idle", None
+                    continue
+                if piece is None:
+                    return
+                if isinstance(piece, BaseException):
+                    raise piece
+                yield piece
+        finally:
+            worker.abort()
+
+    def _chat(self, model: str, messages: list[dict], **options) -> Iterator[tuple[str, Any]]:
         body = {"model": model, "messages": messages, "stream": True}
         body |= {k: v for k, v in options.items() if v is not None}
         try:
@@ -126,7 +198,9 @@ class Client:
                 if "text/event-stream" in (resp.getheader("Content-Type") or ""):
                     yield from self._stream(resp)
                 else:  # some gateways ignore "stream"
-                    yield from _pieces(json.loads(resp.read()), "message")
+                    calls = ToolCalls()
+                    yield from _pieces(json.loads(resp.read()), "message", calls)
+                    yield from calls.done()
             finally:
                 conn.close()
         except (OSError, http.client.HTTPException) as e:
@@ -135,30 +209,63 @@ class Client:
             raise LlmcError("the server sent a reply llmc could not understand") from None
 
     @staticmethod
-    def _stream(resp: http.client.HTTPResponse) -> Iterator[tuple[str, str]]:
+    def _stream(resp: http.client.HTTPResponse) -> Iterator[tuple[str, Any]]:
         finished = False
+        calls = ToolCalls()
         for line in resp:
             if not line.startswith(b"data:"):
                 continue
             data = line[5:].strip()
             if data == b"[DONE]":
-                return
+                finished = True
+                break
             event = json.loads(data)
             if event.get("error"):
                 err = event["error"]
                 raise LlmcError(f"server error: {err.get('message') if isinstance(err, dict) else err}")
             finished = finished or any(c.get("finish_reason") for c in event.get("choices") or [])
-            yield from _pieces(event, "delta")
+            yield from _pieces(event, "delta", calls)
         if not finished:
             raise ConnectError("the server closed the connection before the reply was complete")
+        yield from calls.done()
 
 
-def _pieces(event: dict, field: str) -> Iterator[tuple[str, str]]:
+class ToolCalls:
+    """Puts together tool calls that arrive in fragments."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.by_index: dict[int, dict] = {}
+
+    def add(self, parts: list[dict]) -> None:
+        for position, part in enumerate(parts):
+            index = part.get("index", position)
+            call = self.by_index.get(index)
+            # Some servers send every call with the same index but a new id.
+            if call is None or (part.get("id") and call["id"] and part["id"] != call["id"]):
+                call = {"id": "", "name": "", "arguments": ""}
+                self.by_index[index] = call
+                self.calls.append(call)
+            function = part.get("function") or {}
+            arguments = function.get("arguments") or ""
+            call["id"] = call["id"] or part.get("id") or ""
+            call["name"] = call["name"] or function.get("name") or ""
+            call["arguments"] += arguments if isinstance(arguments, str) else json.dumps(arguments)
+
+    def done(self) -> Iterator[tuple[str, list[dict]]]:
+        if self.calls:
+            for number, call in enumerate(self.calls):
+                call["id"] = call["id"] or f"call_{number}"
+            yield "tool_calls", self.calls
+
+
+def _pieces(event: dict, field: str, calls: ToolCalls) -> Iterator[tuple[str, str]]:
     for choice in event.get("choices") or []:
         part = choice.get(field) or {}
         if thinking := part.get("reasoning") or part.get("reasoning_content"):
             yield "thinking", thinking
         if text := part.get("content"):
             yield "text", text
+        calls.add(part.get("tool_calls") or [])
         if choice.get("finish_reason") == "length":
             yield "truncated", ""

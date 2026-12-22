@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field
@@ -24,6 +25,7 @@ SETTINGS = {
     "system": str,
     "api_key_env": str,
     "allow_plain_http": bool,
+    "use_tools": bool,
     "connect_timeout": (int, float),
     "read_timeout": (int, float),
 }
@@ -34,6 +36,7 @@ TLS_SETTINGS = {
     "client_key": str,
     "strict_x509": bool,
 }
+CUSTOM_TOOL = {"description": str, "command": list, "parameters": dict, "ask": bool}
 PATHS = ("ca_bundle", "client_cert", "client_key")
 
 TEMPLATE = """\
@@ -47,6 +50,9 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # Name of the environment variable that holds the API key. Never put the key here.
 # api_key_env = "LLMC_API_KEY"
+
+# Let the model use tools (same as --tools). See "llmc tools" for the list.
+# use_tools = false
 
 # connect_timeout = 10
 # read_timeout = 300
@@ -67,6 +73,15 @@ base_url = "http://127.0.0.1:11434/v1"
 # model = "llama-3.3-70b"
 # [profiles.gpu.tls]
 # client_cert = 'C:\\certs\\me.pfx'
+
+# Your own tools. The program gets the arguments as a JSON object on its standard
+# input and prints the result. All parameters are required text values.
+# [tools.lookup_ticket]
+# description = "Get the status of a support ticket"
+# command = ["python", 'C:\\tools\\ticket.py']
+# ask = true    # false: run without asking; only for tools that change nothing
+# [tools.lookup_ticket.parameters]
+# id = "Ticket number, such as ABC-123"
 """
 
 
@@ -89,6 +104,7 @@ class Config:
     system: str | None = None
     api_key_env: str = "LLMC_API_KEY"
     allow_plain_http: bool = False
+    use_tools: bool = False
     connect_timeout: float = 10
     read_timeout: float = 300
     ca_bundle: str | None = None
@@ -98,6 +114,8 @@ class Config:
     strict_x509: bool = False
     profile: str | None = None
     allowed_hosts: list[str] | None = None
+    disabled_tools: list[str] = field(default_factory=list)
+    custom_tools: dict[str, dict] = field(default_factory=dict)
     sources: list[str] = field(default_factory=list)
 
     @property
@@ -179,6 +197,35 @@ def _flatten(table: dict, where: str, base: Path) -> dict:
     return out
 
 
+def _policy(policy: object, path: Path) -> dict:
+    if not isinstance(policy, dict) or not policy.keys() <= {"allowed_hosts", "disabled_tools"}:
+        raise ConfigError(f"{path}: [policy] may contain only allowed_hosts and disabled_tools")
+    for key, value in policy.items():
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ConfigError(f"{path}: [policy] {key} must be a list of names")
+    return policy
+
+
+def _custom_tools(table: object, path: Path) -> dict[str, dict]:
+    if not isinstance(table, dict):
+        raise ConfigError(f"{path}: tools must be a table")
+    out = {}
+    for name, spec in table.items():
+        where = f"{path} [tools.{name}]"
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name) or not isinstance(spec, dict):
+            raise ConfigError(f"{where}: must be a table named with letters, digits, _ or -")
+        spec = {"parameters": {}, "ask": True} | _check(spec, CUSTOM_TOOL, where)
+        command = spec.get("command")
+        if not command or not all(isinstance(part, str) for part in command):
+            raise ConfigError(f"{where}: command must be a list of texts")
+        if not spec.get("description"):
+            raise ConfigError(f"{where}: description is missing")
+        if not all(isinstance(d, str) for d in spec["parameters"].values()):
+            raise ConfigError(f"{where}: each parameter must be a description text")
+        out[name] = spec
+    return out
+
+
 def _merge(into: dict, layer: dict) -> None:
     # A key belongs to its certificate: never pair a new cert with an inherited key.
     if "client_cert" in layer and "client_key" not in layer:
@@ -190,7 +237,8 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
     merged: dict = {}
     profiles: list[tuple[str, dict]] = []
     sources: list[str] = []
-    allowed_hosts = None
+    rules: dict = {}
+    custom_tools: dict[str, dict] = {}
     chosen = None
 
     for path, managed in ((managed_path(), True), (user_path(), False)):
@@ -204,14 +252,9 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
         if policy is not None:
             if not managed:
                 raise ConfigError(f"{path}: [policy] is only valid in {managed_path()}")
-            hosts = policy.get("allowed_hosts") if isinstance(policy, dict) else None
-            if (
-                not isinstance(hosts, list)
-                or set(policy) != {"allowed_hosts"}
-                or not all(isinstance(h, str) for h in hosts)
-            ):
-                raise ConfigError(f"{path}: [policy] must contain only a list, allowed_hosts")
-            allowed_hosts = hosts
+            rules = _policy(policy, path)
+        # The managed file is read first, and its tools win over the user's.
+        custom_tools = _custom_tools(data.pop("tools", {}), path) | custom_tools
         chosen = data.pop("profile", chosen)
         file_profiles = data.pop("profiles", {})
         if not isinstance(file_profiles, dict):
@@ -241,4 +284,6 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
     _merge(merged, env)
     _merge(merged, {k: v for k, v in (flags or {}).items() if v is not None})
 
-    return Config(**merged, profile=chosen, allowed_hosts=allowed_hosts, sources=sources)
+    return Config(
+        **merged, **rules, profile=chosen, custom_tools=custom_tools, sources=sources
+    )
