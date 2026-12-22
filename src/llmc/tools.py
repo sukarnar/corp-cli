@@ -11,7 +11,6 @@ import difflib
 import fnmatch
 import json
 import os
-import signal
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -21,11 +20,13 @@ from typing import TYPE_CHECKING
 
 from .config import Config
 from .errors import ConfigError, LlmcError
+from .process import environment, kill_tree
 from .skills import Skill
 from .text import read_text, visible
 
 if TYPE_CHECKING:
     from .agents import Agent
+    from .mcp import Hub, Server
 
 MAX_OUTPUT = 20_000  # characters returned to the model per call
 MAX_FILE = 2_000_000
@@ -54,8 +55,12 @@ class Tool:
     # Returns what the user must approve, or None if no approval is needed.
     review: Callable[..., str | None]
     repeatable: bool = True  # may be approved once for the whole session
+    raw_schema: dict | None = None  # of an MCP tool, whose server checks the arguments
 
     def schema(self) -> dict:
+        if self.raw_schema is not None:
+            function = {"name": self.name, "description": self.description}
+            return {"type": "function", "function": function | {"parameters": self.raw_schema}}
         kinds = {str: "string", int: "integer"}
         return {
             "type": "function",
@@ -94,12 +99,14 @@ class Toolbox:
         only: tuple[str, ...] | None = None,
         crew: dict[str, Agent] | None = None,
         label: str | None = None,
+        hub: Hub | None = None,
     ):
         """only: limit to these tools. crew: agents that may be given work.
         label: name of the helper agent this toolbox is for, shown in approvals."""
         self.allow = allow
         self.crew = crew or {}
         self.label = label
+        self.hub = hub
         self.helpers: dict[str, Toolbox] = {}
         self.cfg = cfg
         self.ask = ask  # None: ask at the terminal
@@ -108,16 +115,20 @@ class Toolbox:
         self.root = Path.cwd().resolve()
         self.skills = skills
         tools = self._builtin() + [self._custom(n, spec) for n, spec in cfg.custom_tools.items()]
+        tools += [self._mcp(*found) for found in hub.offered()] if hub else []
         self.tools: dict[str, Tool] = {}
         for tool in tools:
             if tool.name in self.tools:
-                raise ConfigError(f"tool name {tool.name!r} is already used by a built-in tool")
+                raise ConfigError(f"tool name {tool.name!r} is used twice")
             self.tools[tool.name] = tool
+        # Tools of an MCP server that is not running are missing, not misspelled.
+        absent = [s for s in cfg.mcp_servers if not hub or s in hub.failed]
+        known = lambda name: name in self.tools or any(name.startswith(f"{s}_") for s in absent)  # noqa: E731
         for name in cfg.disabled_tools:
-            if name not in self.tools:
+            if not known(name):
                 raise ConfigError(f"policy disables an unknown tool: {name!r}")
         for name in only or ():
-            if name not in self.tools:
+            if not known(name):
                 raise ConfigError(f"the agent lists an unknown tool: {name!r}")
         for name in cfg.disabled_tools:
             self.tools.pop(name, None)
@@ -181,6 +192,7 @@ class Toolbox:
                 self.ask,
                 only=tuple(t for t in agent.tools if t != "run_agent"),
                 label=agent.name,
+                hub=self.hub,
             )
         return agent, args["task"], self.helpers[agent.name]
 
@@ -217,13 +229,17 @@ class Toolbox:
         """Stop a running command, and start nothing new, from another thread."""
         self.cancelled = True
         if self._proc:
-            _kill_tree(self._proc)
+            kill_tree(self._proc)
+        if self.hub:
+            self.hub.cancel()
         for box in list(self.helpers.values()):
             box.cancel()
 
     def reset(self) -> None:
         """Allow work again after cancel."""
         self.cancelled = False
+        if self.hub:
+            self.hub.reset()
         for box in self.helpers.values():
             box.reset()
 
@@ -236,6 +252,8 @@ class Toolbox:
         if not isinstance(args, dict):
             raise ToolError("the arguments must be a JSON object")
         args = {k: v for k, v in args.items() if v is not None}
+        if tool.raw_schema is not None:
+            return args
         for key, value in args.items():
             if key not in tool.params:
                 raise ToolError(f"unknown argument {key!r}; use {', '.join(tool.params)}")
@@ -484,11 +502,10 @@ class Toolbox:
         return f"exit code {code}\n{output}"
 
     def _process(self, argv: list[str], stdin: bytes | None) -> tuple[int, str]:
-        hidden = {self.cfg.api_key_env.upper(), "LLMC_API_KEY", "LLMC_KEY_PASSWORD"}
         proc = subprocess.Popen(
             argv,
             cwd=self.root,
-            env={k: v for k, v in os.environ.items() if k.upper() not in hidden},
+            env=environment({self.cfg.api_key_env.upper()}),
             stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -500,14 +517,27 @@ class Toolbox:
                 raise ToolError("stopped by the user")
             out, _ = proc.communicate(stdin, timeout=COMMAND_TIMEOUT)
         except subprocess.TimeoutExpired:
-            _kill_tree(proc)
+            kill_tree(proc)
             raise ToolError(f"stopped after {COMMAND_TIMEOUT} seconds") from None
         except BaseException:  # Ctrl+C must not leave the command running
-            _kill_tree(proc)
+            kill_tree(proc)
             raise
         finally:
             self._proc = None
         return proc.returncode, out.decode("utf-8", "replace").replace("\r\n", "\n").strip()
+
+    @staticmethod
+    def _mcp(name: str, server: Server, tool: dict) -> Tool:
+        return Tool(
+            name,
+            server.describe(tool),
+            {},
+            (),
+            lambda **args: server.call(tool, server.prepare(tool, args)),
+            lambda **args: server.review(tool, args),
+            server.repeatable(tool),
+            server.schema(tool),
+        )
 
     def _custom(self, name: str, spec: dict) -> Tool:
         argv = [os.path.expandvars(part) for part in spec["command"]]
@@ -526,15 +556,3 @@ class Toolbox:
 
         params = {k: (str, d) for k, d in spec["parameters"].items()}
         return Tool(name, spec["description"], params, tuple(params), run, review)
-
-
-def _kill_tree(proc: subprocess.Popen) -> None:
-    if sys.platform == "win32":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
-    else:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    proc.kill()
-    proc.wait()

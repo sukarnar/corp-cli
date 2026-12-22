@@ -18,6 +18,7 @@ pip install ".[pfx]"    # also read .pfx / .p12 client certificates
 ```
 llmc doctor                                   # check config, certificates, connection
 llmc models
+llmc mcp                                      # check MCP servers
 llmc ask "Explain mutual TLS in two sentences"
 llmc ask "Review this" -f app.py
 git diff | llmc ask "Write a commit message"
@@ -56,7 +57,7 @@ Tools are off unless you pass `--tools` or set `use_tools = true`. They work in 
 - File tools cannot leave the working folder. **An approved command can**: it runs with your full rights, so read it first. `--allow run_command` removes that check completely.
 - The model can be misled by text inside files it reads. The approval prompt is your protection against that.
 - Tool definitions and file contents use up context. If a local model forgets things or ignores tools, raise its context length (in Ollama, `num_ctx`).
-- MCP servers are not supported.
+- More tools can come from MCP servers; see below.
 
 Add your own tools in the configuration file. The program gets the arguments as JSON on its standard input and prints its result:
 
@@ -69,6 +70,89 @@ ask = false    # only for tools that change nothing
 [tools.lookup_ticket.parameters]
 id = "Ticket number, such as ABC-123"
 ```
+
+## MCP servers
+
+An MCP server is a program that offers tools, for example for a database. `llmc` starts it on this computer when tools are on, and stops it at the end. Add servers to your own configuration file; a project folder cannot add any.
+
+```toml
+[mcp.NAME]
+command = ["program", "argument"]
+```
+
+| Setting | Meaning |
+|---|---|
+| `command` | Program and arguments |
+| `env` | Extra environment variables, such as `{ TNS_ADMIN = 'C:\oracle\network' }` |
+| `read_only` | For Oracle SQLcl: allow only queries (see below) |
+| `connections` | Database connections the model may use; default: all |
+| `tools` | Offer only these tools; default: all |
+| `trust` | Tools that run without asking; default: none |
+| `timeout` | Seconds to wait for a tool; default: 120 |
+
+The tools appear as `NAME_tool`, for example `oracle_run-sql`, also in agent files and for `--allow`. `llmc mcp` starts the servers and shows what they offer. Stopping a reply or reaching the timeout ends the server's session, so that nothing keeps running.
+
+Only local servers that use the `initialize` handshake (protocol 2025-11-25 or older) are supported. Network servers and sign-in are not.
+
+### Oracle Database, read-only
+
+This uses the MCP server in Oracle SQLcl (25.2 or later, with Java 17 or 21).
+
+**1. Ask your DBA for an account that can only read.** This is the protection that counts:
+
+```sql
+CREATE USER llm_ro IDENTIFIED BY "a-strong-password";
+GRANT CREATE SESSION TO llm_ro;
+GRANT READ ON sales.orders TO llm_ro;
+GRANT READ ON sales.customers TO llm_ro;
+```
+
+Use `READ`, not `SELECT`, which also allows locking rows. Do not grant roles, `ANY` privileges or `EXECUTE`.
+
+**2. Save the connection in SQLcl.** Start `sql /nolog` and enter this. SQLcl should ask for the password; Oracle's own example puts it in the command instead, as `llm_ro/password@//...`, which leaves it on screen. It is stored in `.dbtools` in your home folder:
+
+```
+conn -save reporting_ro -savepwd llm_ro@//dbserver:1521/service
+```
+
+**3. Add it to `config.toml`:**
+
+```toml
+[mcp.oracle]
+command = ['C:\sqlcl\bin\sql.exe', "-mcp"]
+read_only = true
+connections = ["reporting_ro"]
+trust = ["list-connections", "connect"]
+```
+
+**4. Check it, then use it:**
+
+```
+llmc mcp
+llmc ask "Connect to reporting_ro. How many orders came in last month?" --tools
+```
+
+For everyday use, an agent that has only the database tools is safer than all tools. Save this as `~/.llmc/agents/oracle.md`:
+
+```
+---
+description: Answers questions from the Oracle database. Can only read.
+tools: oracle_list-connections, oracle_connect, oracle_run-sql
+---
+Connect to reporting_ro first. Look up table and column names in all_tables and
+all_tab_columns before you query them; never guess names. Limit results with
+FETCH FIRST 50 ROWS ONLY. Show the query you used with your answer.
+```
+
+**What `read_only = true` does**
+
+- Offers only `list-connections`, `connect`, `disconnect` and `run-sql`. `run-sqlcl` and tools `llmc` does not know stay hidden.
+- Lets `run-sql` send only a single `SELECT` or `WITH` query. It refuses changes, PL/SQL, several statements, `FOR UPDATE`, sequences and Oracle's `DBMS_` and `UTL_` packages, apart from a few harmless functions.
+- Removes comments, including optimizer hints, and sends the query on one line. The approval shows exactly what is sent.
+
+**What it cannot do:** see what a stored function or view does. A query that calls your own function is allowed, and that function may change data. Only the account's rights prevent this.
+
+Query results are sent to your LLM server. Give the account access only to data that may go there.
 
 ## Skills
 
@@ -185,6 +269,8 @@ ca_bundle = 'C:\ProgramData\llmc\corp-root.pem'
 [policy]
 allowed_hosts = ["llm.corp.example", "127.0.0.1"]
 disabled_tools = ["run_command"]
+mcp = "managed"        # only MCP servers from this file; "off" for none
+mcp_read_only = true   # force read_only on every MCP server
 ```
 
 Make that folder writable by administrators only; Windows does not do this by default. Tools defined in this file replace user tools of the same name. `[policy]` prevents mistakes, but a determined user can bypass any client-side check, so enforce access on the network too.

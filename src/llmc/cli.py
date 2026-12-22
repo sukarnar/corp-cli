@@ -7,6 +7,7 @@ from pathlib import Path
 from . import __version__, agent, agents, config, doctor, skills
 from .client import Client
 from .errors import ConfigError, LlmcError
+from .mcp import Hub
 from .text import clean, read_text
 from .tools import Toolbox
 
@@ -72,6 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     gui.set_defaults(run=cmd_gui)
     sub.add_parser("models", parents=[conn], help="list models").set_defaults(run=cmd_models)
     sub.add_parser("tools", parents=[conn], help="list tools").set_defaults(run=cmd_tools)
+    sub.add_parser("mcp", parents=[conn], help="check MCP servers").set_defaults(run=cmd_mcp)
     sub.add_parser("agents", parents=[conn], help="list agents").set_defaults(run=cmd_agents)
     sub.add_parser("skills", parents=[conn], help="list skills").set_defaults(run=cmd_skills)
     sub.add_parser(
@@ -106,13 +108,35 @@ def find_agents() -> dict[str, agents.Agent]:
     return found
 
 
+_hub: Hub | None = None  # started when first needed, closed at the end of main
+
+
+def get_hub(cfg: config.Config, persona: agents.Agent | None = None) -> Hub | None:
+    """Start the MCP servers, unless the agent has no use for them."""
+    global _hub
+    if not cfg.mcp_servers:
+        return None
+    if persona and "run_agent" not in persona.tools:
+        prefixes = tuple(f"{name}_" for name in cfg.mcp_servers)
+        if not any(t.startswith(prefixes) for t in persona.tools):
+            return None
+    if not _hub:
+        if sys.stderr.isatty():
+            note(f"Starting MCP servers: {', '.join(cfg.mcp_servers)}")
+        _hub = Hub(cfg)
+        _hub.start()
+        for e in _hub.failed.values():
+            note(clean(f"warning: {e}" + (f" ({e.hint})" if e.hint else "")))
+    return _hub
+
+
 def make_toolbox(cfg: config.Config, found: dict, args, crew: dict, persona=None) -> Toolbox | None:
     if persona:  # an agent cannot hand work to itself
         crew = {name: a for name, a in crew.items() if name != persona.name}
     if persona and args.use_tools is not False:  # an agent brings its own tools
-        return Toolbox(cfg, found, tuple(args.allow), only=persona.tools, crew=crew)
+        return Toolbox(cfg, found, tuple(args.allow), only=persona.tools, crew=crew, hub=get_hub(cfg, persona))
     if not persona and cfg.use_tools:
-        return Toolbox(cfg, found, tuple(args.allow), crew=crew)
+        return Toolbox(cfg, found, tuple(args.allow), crew=crew, hub=get_hub(cfg))
     if args.allow:
         raise ConfigError("--allow has no effect without --tools")
     return None
@@ -321,8 +345,28 @@ def cmd_agents(args) -> int:
 
 
 def cmd_tools(args) -> int:
-    list_tools(Toolbox(load_config(args), find_skills(), crew=find_agents()))
+    cfg = load_config(args)
+    list_tools(Toolbox(cfg, find_skills(), crew=find_agents(), hub=get_hub(cfg)))
     return 0
+
+
+def cmd_mcp(args) -> int:
+    cfg = load_config(args)
+    if cfg.mcp:
+        print(f"Your organization's policy for MCP servers: {cfg.mcp}")
+    hub = get_hub(cfg)
+    if not hub:
+        note("No MCP servers. Add one as [mcp.NAME] in the configuration file; see the README.")
+        return 0
+    for name, server in hub.servers.items():
+        limits = "read-only" if server.spec["read_only"] else "NOT read-only"
+        if server.spec["connections"] is not None:
+            limits += f", connections: {', '.join(server.spec['connections']) or 'none'}"
+        print(clean(f"{name}: {'failed' if name in hub.failed else 'running'}, {limits}"))
+    for shown, server, tool in hub.offered():
+        asks = "runs without asking" if tool["name"] in server.spec["trust"] else "asks first"
+        print(clean(f"  {shown:<28} {asks}"))
+    return 3 if hub.failed else 0
 
 
 def cmd_skills(args) -> int:
@@ -350,6 +394,8 @@ def cmd_config(args) -> int:
         print(f"Created {path}")
     else:
         cfg = load_config(args)
+        for spec in cfg.mcp_servers.values():
+            spec["env"] = dict.fromkeys(spec["env"], "(hidden)")
         for key, value in vars(cfg).items():
             print(f"{key} = {value!r}")
         print(f"api_key = {'(set)' if cfg.api_key else '(not set)'}")
@@ -381,6 +427,7 @@ def cmd_gui(args) -> int:
         find_agents(),
         args.agent,
         args.model,
+        get_hub(cfg),
     )
 
 
@@ -404,6 +451,11 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         note("\ninterrupted")
         return 130
+    finally:
+        global _hub
+        if _hub:
+            _hub.close()
+            _hub = None
 
 
 if __name__ == "__main__":

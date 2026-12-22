@@ -1,0 +1,364 @@
+"""Local MCP servers: programs that offer tools over standard input and output.
+
+Servers come only from the user's or IT's configuration, never from a project.
+They are started with the "initialize" handshake (protocol 2025-11-25 and older).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+from . import __version__
+from .errors import LlmcError
+from .process import environment, kill_tree
+from .sqlguard import NotReadOnly, read_only
+
+PROTOCOL = "2025-06-18"
+START_TIMEOUT = 60  # SQLcl starts a Java runtime
+STOP_TIMEOUT = 3
+
+# What read_only allows: the tools of Oracle SQLcl that only look, by their exact
+# names, and run-sql with a checked query. Anything unknown stays hidden.
+SQL_TOOLS = {"run-sql"}
+RUNS_ANYTHING = {"run-sql", "run-sqlcl"}
+READ_TOOLS = {"list-connections", "connect", "disconnect"} | SQL_TOOLS
+
+
+class McpError(LlmcError):
+    pass
+
+
+class Refused(McpError):
+    """The server answered with an error, so it is still in good order."""
+
+
+class Server:
+    def __init__(self, name: str, spec: dict, hidden: set[str]):
+        self.name = name
+        self.spec = spec
+        self.hidden = hidden
+        self.tools: list[dict] = []
+        self.cancelled = False
+        self._proc: subprocess.Popen | None = None
+        self._replies: queue.SimpleQueue = queue.SimpleQueue()
+        self._errors: deque[str] = deque(maxlen=5)
+        self._next = 0
+        self._writing = threading.Lock()
+
+    # --- process and protocol ---
+
+    def start(self) -> None:
+        command = [os.path.expandvars(part) for part in self.spec["command"]]
+        program = shutil.which(command[0])
+        if not program:
+            raise McpError(f"MCP server {self.name}: cannot find {command[0]}")
+        extra = {k: os.path.expandvars(v) for k, v in self.spec["env"].items()}
+        self._replies = queue.SimpleQueue()
+        self._errors.clear()
+        try:
+            # Not in the working folder: SQLcl, for one, runs a login.sql it finds there.
+            proc = subprocess.Popen(
+                [program, *command[1:]],
+                cwd=Path.home(),
+                env=environment(self.hidden) | extra,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=sys.platform != "win32",
+            )
+        except OSError as e:
+            raise McpError(f"MCP server {self.name}: cannot start {program}: {e}") from None
+        self._proc = proc
+        threading.Thread(target=self._read, args=(proc, self._replies), daemon=True).start()
+        threading.Thread(target=self._read_errors, args=(proc,), daemon=True).start()
+        try:
+            self._request(
+                "initialize",
+                {
+                    "protocolVersion": PROTOCOL,
+                    "capabilities": {},
+                    "clientInfo": {"name": "llmc", "version": __version__},
+                },
+                START_TIMEOUT,
+            )
+            self._send({"method": "notifications/initialized"})
+            tools: list[dict] = []
+            cursor = None
+            for _ in range(50):
+                page = self._request("tools/list", {"cursor": cursor} if cursor else {}, START_TIMEOUT)
+                tools += page.get("tools") or []
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+            self.tools = [t for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)]
+        except BaseException:
+            self.stop()
+            raise
+
+    def stop(self, now: bool = False) -> None:
+        proc, self._proc = self._proc, None
+        if not proc:
+            return
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(0 if now else STOP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            pass
+        kill_tree(proc)
+
+    def _read(self, proc: subprocess.Popen, replies: queue.SimpleQueue) -> None:
+        for line in proc.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue  # a banner or log line
+            if not isinstance(message, dict):
+                continue
+            if "method" in message:
+                if "id" in message:  # the server asks us; we offer nothing but ping
+                    answer: dict = {"id": message["id"]}
+                    if message["method"] == "ping":
+                        answer["result"] = {}
+                    else:
+                        answer["error"] = {"code": -32601, "message": "not supported"}
+                    try:
+                        self._send(answer)
+                    except McpError:
+                        break
+            else:
+                replies.put(message)
+        replies.put(None)
+
+    def _read_errors(self, proc: subprocess.Popen) -> None:
+        for line in proc.stderr:
+            if text := line.decode("utf-8", "replace").strip():
+                self._errors.append(text[:300])
+
+    def _send(self, message: dict) -> None:
+        proc = self._proc
+        data = json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n"
+        try:
+            with self._writing:
+                proc.stdin.write(data)
+                proc.stdin.flush()
+        except (OSError, ValueError, AttributeError):
+            raise self._gone() from None
+
+    def _gone(self) -> McpError:
+        time.sleep(0.1)  # let the last error lines arrive
+        said = " | ".join(self._errors)
+        return McpError(f"MCP server {self.name} stopped" + (f": {said}" if said else ""))
+
+    def _request(self, method: str, params: dict, timeout: float) -> dict:
+        self._next += 1
+        number = self._next
+        self._send({"id": number, "method": method, "params": params})
+        end = time.monotonic() + timeout
+        while True:
+            if self.cancelled:
+                raise McpError("stopped by the user")
+            if time.monotonic() > end:
+                raise McpError(f"MCP server {self.name} did not answer within {timeout:g} seconds")
+            try:
+                reply = self._replies.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if reply is None:
+                raise self._gone()
+            if reply.get("id") != number:
+                continue
+            if error := reply.get("error"):
+                text = error.get("message") if isinstance(error, dict) else error
+                raise Refused(f"MCP server {self.name}: {text}")
+            result = reply.get("result")
+            return result if isinstance(result, dict) else {}
+
+    # --- tools ---
+
+    def offered(self) -> list[dict]:
+        """The tools the model may see, after read_only and the tools list."""
+        names = {t["name"] for t in self.tools}
+        wanted = self.spec["tools"]
+        for name in [*(wanted or ()), *self.spec["trust"]]:
+            if name not in names:
+                have = ", ".join(sorted(names)) or "(none)"
+                raise McpError(f"MCP server {self.name} has no tool {name!r}", f"It has: {have}")
+        out = [t for t in self.tools if wanted is None or t["name"] in wanted]
+        if self.spec["read_only"]:
+            out = [t for t in out if t["name"] in READ_TOOLS]
+            if not out:
+                raise McpError(
+                    f"MCP server {self.name}: read_only leaves no tools",
+                    "read_only knows only the tools of Oracle SQLcl.",
+                )
+        return out
+
+    def schema(self, tool: dict) -> dict:
+        given = tool.get("inputSchema")
+        given = given if isinstance(given, dict) else {}
+        properties = given.get("properties")
+        # SQLcl 25.4.0 puts a "oneOf" list among the properties, which servers reject.
+        properties = {
+            k: v
+            for k, v in (properties if isinstance(properties, dict) else {}).items()
+            if isinstance(v, dict)
+        }
+        if self.spec["read_only"] and tool["name"] in SQL_TOOLS:
+            properties = {k: v for k, v in properties.items() if self._harmless(k, v)}
+        required = given.get("required")
+        required = [k for k in required if k in properties] if isinstance(required, list) else []
+        out = {"type": "object", "properties": properties, "required": required}
+        if isinstance(given.get("$defs"), dict):
+            out["$defs"] = given["$defs"]
+        return out
+
+    @staticmethod
+    def _harmless(name: str, schema: dict) -> bool:
+        """Whether an argument of a SQL tool cannot carry another statement."""
+        if name in ("sql", "mcp_client", "model") or "connection" in name.lower():
+            return True
+        return "enum" in schema or schema.get("type") in ("integer", "number", "boolean")
+
+    def describe(self, tool: dict) -> str:
+        text = str(tool.get("description") or tool["name"])[:1500]
+        if self.spec["read_only"] and tool["name"] in SQL_TOOLS:
+            text += (
+                " READ-ONLY: send exactly one SELECT or WITH query. Look up tables in "
+                "all_tables and columns in all_tab_columns. Limit rows with FETCH FIRST n ROWS ONLY."
+            )
+        if self.spec["connections"] is not None and tool["name"] == "connect":
+            text += f" Allowed connections: {', '.join(self.spec['connections'])}."
+        return text
+
+    def review(self, tool: dict, args: dict) -> str | None:
+        args = self.prepare(tool, args)
+        if tool["name"] in self.spec["trust"]:
+            return None
+        sql = args.pop("sql", None)
+        lines = [f"MCP server {self.name}, {tool['name']}"]
+        if sql is not None:
+            lines.append(str(sql))
+        if args:
+            lines.append(json.dumps(args, indent=2, ensure_ascii=False))
+        return "\n".join(lines)
+
+    def repeatable(self, tool: dict) -> bool:
+        """"Always allow" is not offered for SQL that could change data."""
+        return self.spec["read_only"] or tool["name"] not in RUNS_ANYTHING
+
+    def prepare(self, tool: dict, args: dict) -> dict:
+        """Apply the limits to a call. Returns the arguments to send."""
+        known = self.schema(tool)["properties"]
+        args = dict(args)
+        allowed = self.spec["connections"]
+        for key, value in args.items():
+            if key not in known and (known or self.spec["read_only"]):
+                raise McpError(f"argument {key!r} is not allowed; use {', '.join(known) or 'none'}")
+            if allowed is not None and "connection" in key.lower() and isinstance(value, str):
+                if value not in allowed:
+                    raise McpError(
+                        f"connection {value!r} is not allowed; use {', '.join(allowed) or '(none)'}"
+                    )
+        if allowed is not None and tool["name"] == "connect":
+            if not any("connection" in k.lower() and isinstance(v, str) for k, v in args.items()):
+                raise McpError(f"name one of these connections: {', '.join(allowed) or '(none)'}")
+        if self.spec["read_only"] and tool["name"] in SQL_TOOLS:
+            if not isinstance(args.get("sql"), str):
+                raise McpError("the sql argument is missing")
+            try:
+                args["sql"] = read_only(args["sql"])
+            except NotReadOnly as e:
+                raise McpError(f"refused, this server is read-only: {e}") from None
+        return args
+
+    def call(self, tool: dict, args: dict) -> str:
+        if not self._proc:  # stopped by the user or crashed: begin a new session
+            self.start()
+        try:
+            result = self._request(
+                "tools/call", {"name": tool["name"], "arguments": args}, self.spec["timeout"]
+            )
+        except Refused:
+            raise
+        except McpError as e:
+            # Ending the process is the one sure way to end a running query.
+            self.stop(now=True)
+            raise McpError(f"{e}. Its session has ended; connect again if needed") from None
+        except BaseException:
+            self.stop(now=True)
+            raise
+        parts = []
+        for item in result.get("content") or []:
+            if isinstance(item, dict):
+                kind = item.get("type")
+                parts.append(str(item.get("text", "")) if kind == "text" else f"[{kind} not shown]")
+        text = "\n".join(parts)
+        if not text and "structuredContent" in result:
+            text = json.dumps(result["structuredContent"])
+        if result.get("isError"):
+            raise McpError(text or "the tool failed")
+        return text
+
+
+class Hub:
+    """All configured servers, shared by every agent in one run."""
+
+    def __init__(self, cfg):
+        hidden = {cfg.api_key_env.upper()}
+        self.servers = {n: Server(n, spec, hidden) for n, spec in cfg.mcp_servers.items()}
+        self.failed: dict[str, LlmcError] = {}
+
+    def start(self) -> None:
+        """Start all servers side by side. A broken one does not stop the others."""
+
+        def begin(server: Server) -> None:
+            try:
+                server.start()
+                server.offered()
+            except LlmcError as e:
+                self.failed[server.name] = e
+                server.stop()
+
+        threads = [threading.Thread(target=begin, args=(s,)) for s in self.servers.values()]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+    def offered(self) -> list[tuple[str, Server, dict]]:
+        """(name for the model, server, tool) of every usable tool."""
+        out = []
+        for server in self.servers.values():
+            if server.name not in self.failed:
+                for tool in server.offered():
+                    safe = re.sub(r"[^A-Za-z0-9_-]", "_", tool["name"])
+                    out.append((f"{server.name}_{safe}"[:64], server, tool))
+        return out
+
+    def cancel(self) -> None:
+        for server in self.servers.values():
+            server.cancelled = True
+
+    def reset(self) -> None:
+        for server in self.servers.values():
+            server.cancelled = False
+
+    def close(self) -> None:
+        threads = [threading.Thread(target=s.stop) for s in self.servers.values()]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()

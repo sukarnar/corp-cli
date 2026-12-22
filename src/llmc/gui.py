@@ -21,6 +21,7 @@ from . import __version__, agent, agents, doctor
 from .client import Client
 from .config import Config
 from .errors import LlmcError
+from .mcp import Hub
 from .skills import Skill, get
 from .tools import Toolbox
 
@@ -57,7 +58,9 @@ class Session:
         crew: dict[str, agents.Agent] | None = None,
         start_agent: str | None = None,
         start_model: str | None = None,
+        hub: Hub | None = None,
     ):
+        self.hub = hub
         self.cfg = cfg
         self.skills = skills
         self.options = options
@@ -66,7 +69,7 @@ class Session:
         self.crew = crew or {}
         self.allow = allow
         self.agent: agents.Agent | None = None
-        self.boxes = {None: Toolbox(cfg, skills, allow, ask=self._ask, crew=self.crew)}
+        self.boxes = {None: Toolbox(cfg, skills, allow, ask=self._ask, crew=self.crew, hub=hub)}
         self.box = self.boxes[None]
         self.model = cfg.model
         self.use_tools = cfg.use_tools
@@ -134,6 +137,7 @@ class Session:
                 ask=self._ask,
                 only=chosen.tools,
                 crew=others,
+                hub=self.hub,
             )
         self.agent, self.box = chosen, self.boxes[key]
         if chosen and chosen.model:
@@ -435,9 +439,10 @@ def serve(
     crew: dict[str, agents.Agent],
     start_agent: str | None,
     start_model: str | None,
+    hub: Hub | None,
 ) -> int:
     try:
-        session = Session(cfg, skills, allow, options, crew, start_agent, start_model)
+        session = Session(cfg, skills, allow, options, crew, start_agent, start_model, hub)
         server = Server(session, port)
     except OSError as e:
         raise LlmcError(f"cannot use port {port}: {e.strerror or e}") from None
