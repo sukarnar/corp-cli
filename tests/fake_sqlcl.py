@@ -28,20 +28,22 @@ TOOLS = [
     tool("connect", connection_name=text, model=text),
     tool("disconnect"),
     # Like SQLcl 25.4.0: "oneOf" wrongly among the properties, and a second free text.
-    tool("run-sql", sql=text, command=text, execution_type={"enum": ["SYNCHRONOUS"]}, oneOf=[{}]),
+    tool("run-sql", sql=text, model=text, mcp_client=text, command=text, execution_type={"enum": ["SYNCHRONOUS"]}, oneOf=[{}]),
     tool("run-sqlcl", sqlcl=text),
 ]
 if mode == "26.3":
     names = {"list-connections": "connections_list", "run-sql": "sql_run", "run-sqlcl": "sqlcl_run"}
     for t in TOOLS:
         t["name"] = names.get(t["name"], t["name"])
-    TOOLS[1] = tool("connect", name=text)
+    TOOLS[1] = tool("connect", name=text, model=text)
     TOOLS += [tool(n, sql=text) for n in ("annotation_generate", "schema_information", "skills_sync")]
 print("SQLcl: Release 0.0 banner that is not JSON", flush=True)
 print("starting", file=sys.stderr, flush=True)
 log.write(json.dumps({"start": os.getcwd(), "argv": sys.argv[3:], "key": os.environ.get("LLMC_API_KEY"),
                       "tns": os.environ.get("TNS_ADMIN")}) + "\n")  # fmt: skip
 log.flush()
+if mode == "other":  # not SQLcl: here "model" is about cars
+    TOOLS[:] = [tool("find-car", model=text)]
 if mode == "die":
     print("no Java found", file=sys.stderr, flush=True)
     sys.exit(1)

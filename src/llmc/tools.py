@@ -107,6 +107,7 @@ class Toolbox:
         self.crew = crew or {}
         self.label = label
         self.hub = hub
+        self.model = ""  # the one using these tools; set at the start of each turn
         self.helpers: dict[str, Toolbox] = {}
         self.cfg = cfg
         self.ask = ask  # None: ask at the terminal
@@ -526,15 +527,14 @@ class Toolbox:
             self._proc = None
         return proc.returncode, out.decode("utf-8", "replace").replace("\r\n", "\n").strip()
 
-    @staticmethod
-    def _mcp(name: str, server: Server, tool: dict) -> Tool:
+    def _mcp(self, name: str, server: Server, tool: dict) -> Tool:
         return Tool(
             name,
             server.describe(tool),
             {},
             (),
-            lambda **args: server.call(tool, server.prepare(tool, args)),
-            lambda **args: server.review(tool, args),
+            lambda **args: server.call(tool, server.prepare(tool, args, self.model)),
+            lambda **args: server.review(tool, args, self.model),
             server.repeatable(tool),
             server.schema(tool),
         )

@@ -150,6 +150,7 @@ FETCH FIRST 50 ROWS ONLY. Show the query you used with your answer.
 
 - Offers only `list-connections`, `connect`, `disconnect` and `run-sql`. `run-sqlcl` and tools `llmc` does not know stay hidden. SQLcl 26.3 renamed its tools (`connections_list`, `sql_run`, `sqlcl_run`); `llmc` accepts both and always shows the first names.
 - Lets `run-sql` send only a single `SELECT` or `WITH` query. It refuses changes, PL/SQL, several statements, `FOR UPDATE`, sequences and Oracle's `DBMS_` and `UTL_` packages, apart from a few harmless functions.
+- Fills in the model name that SQLcl keeps in its records, instead of letting the model guess it.
 - Removes comments, including optimizer hints, and sends the query on one line. The approval shows exactly what is sent.
 
 **What it cannot do:** see what a stored function or view does. A query that calls your own function is allowed, and that function may change data. Only the account's rights prevent this.

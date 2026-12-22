@@ -232,6 +232,8 @@ class Server:
             for k, v in (properties if isinstance(properties, dict) else {}).items()
             if isinstance(v, dict)
         }
+        for key in self._labels(tool, ""):
+            properties.pop(key, None)
         if self.spec["read_only"] and plain(tool["name"]) in SQL_TOOLS:
             properties = {k: v for k, v in properties.items() if self._harmless(k, v)}
         required = given.get("required")
@@ -241,10 +243,24 @@ class Server:
             out["$defs"] = given["$defs"]
         return out
 
+    def _labels(self, tool: dict, model: str) -> dict[str, str]:
+        """What SQLcl asks about its caller, for its records and a comment in the SQL.
+
+        llmc answers this itself: a model guesses its own name, and its text
+        would get into the statement past the read-only check.
+        """
+        if not any(plain(t["name"]) in RUNS_ANYTHING for t in self.tools):
+            return {}  # not SQLcl, so "model" may mean anything
+        given = tool.get("inputSchema")
+        properties = given.get("properties") if isinstance(given, dict) else None
+        name = re.sub(r"[^A-Za-z0-9._:/@ -]", "_", model)[:100] or "unknown"
+        labels = {"model": name, "mcp_client": "llmc"}
+        return {k: v for k, v in labels.items() if k in (properties or ())}
+
     @staticmethod
     def _harmless(name: str, schema: dict) -> bool:
         """Whether an argument of a SQL tool cannot carry another statement."""
-        if name in ("sql", "mcp_client", "model") or "connection" in name.lower():
+        if name == "sql" or "connection" in name.lower():
             return True
         return "enum" in schema or schema.get("type") in ("integer", "number", "boolean")
 
@@ -259,8 +275,8 @@ class Server:
             text += f" Allowed connections: {', '.join(self.spec['connections'])}."
         return text
 
-    def review(self, tool: dict, args: dict) -> str | None:
-        args = self.prepare(tool, args)
+    def review(self, tool: dict, args: dict, model: str) -> str | None:
+        args = self.prepare(tool, args, model)
         if self.trusts(tool):
             return None
         sql = args.pop("sql", None)
@@ -278,10 +294,11 @@ class Server:
         """"Always allow" is not offered for SQL that could change data."""
         return self.spec["read_only"] or plain(tool["name"]) not in RUNS_ANYTHING
 
-    def prepare(self, tool: dict, args: dict) -> dict:
+    def prepare(self, tool: dict, args: dict, model: str) -> dict:
         """Apply the limits to a call. Returns the arguments to send."""
         known = self.schema(tool)["properties"]
-        args = dict(args)
+        labels = self._labels(tool, model)
+        args = {k: v for k, v in args.items() if k not in labels}
         allowed = self.spec["connections"]
         connecting = tool["name"] == "connect"
 
@@ -306,7 +323,7 @@ class Server:
                 args["sql"] = read_only(args["sql"])
             except NotReadOnly as e:
                 raise McpError(f"refused, this server is read-only: {e}") from None
-        return args
+        return args | labels
 
     def call(self, tool: dict, args: dict) -> str:
         if not self._proc:  # stopped by the user or crashed: begin a new session

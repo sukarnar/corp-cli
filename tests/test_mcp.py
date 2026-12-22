@@ -140,7 +140,15 @@ def oracle(tmp_path):
 
 
 def calls(log):
-    return [(e["call"], e["args"]) for e in log() if "call" in e]
+    """The calls the server got, without what llmc says about itself."""
+    own = ("model", "mcp_client")
+    return [
+        (e["call"], {k: v for k, v in e["args"].items() if k not in own}) for e in log() if "call" in e
+    ]
+
+
+def labels(log):
+    return [(e["args"].get("model"), e["args"].get("mcp_client")) for e in log() if "call" in e]
 
 
 def sql(text, **more):
@@ -380,3 +388,45 @@ def test_own_restrict_level_is_kept(run, oracle, tmp_path):  # noqa: F811
     path.write_text(path.read_text().replace("'-mcp'", "'-R', '3', '-mcp'"))
     run("mcp")
     assert log()[0]["argv"] == ["-R", "3", "-mcp"]
+
+
+# --- the model name in SQLcl's records ---
+
+
+def test_real_model_name_is_sent(llm, oracle):  # noqa: F811
+    log = oracle(SETTINGS)
+    bad = "x */ delete from t; /*"
+    script = [
+        ("oracle_connect", {"connection_name": "ro", "model": "gpt-4o"}),
+        sql("select 1 from dual", model=bad, mcp_client=bad),
+        sql("select 2 from dual"),
+    ]
+    _, results = llm(script, "ok", args=allow("run-sql"))
+    assert not any(r.startswith("Error:") for r in results)
+    assert labels(log) == [("test-model", None)] + [("test-model", "llmc")] * 2
+    for t in llm.srv.seen[0]["tools"]:  # the model is not even asked
+        if t["function"]["name"].startswith("oracle_"):
+            assert not {"model", "mcp_client"} & set(t["function"]["parameters"]["properties"])
+
+
+def test_helper_sends_its_own_model_name(llm, oracle, tmp_path):  # noqa: F811
+    log = oracle()
+    add_agent(tmp_path / ".llmc", "dba", header="tools: oracle_run-sql\nmodel: big")
+    query = [sql("select 1 from dual")]
+    llm([hand("dba")], query, "one", query, "ok", args=allow("run-sql"))
+    assert labels(log) == [("big", "llmc"), ("test-model", "llmc")]
+
+
+def test_model_name_cannot_close_a_comment(oracle):
+    oracle()
+    server = mcp.Hub(config.load()).servers["oracle"]
+    tool = {"name": "run-sql", "inputSchema": {"properties": {"sql": {}, "model": {}}}}
+    server.tools = [tool]
+    sent = server.prepare(tool, {"sql": "select 1 from dual"}, "org/m-1:4b */ drop\n")
+    assert sent["model"] == "org/m-1:4b _/ drop_"
+
+
+def test_other_servers_keep_their_model_argument(llm, oracle):  # noqa: F811
+    log = oracle("", "other")
+    llm([("oracle_find-car", {"model": "Beetle"})], "ok", args=allow("find-car"))
+    assert labels(log) == [("Beetle", None)]
