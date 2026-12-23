@@ -10,7 +10,7 @@ from test_gui import kinds, start  # noqa: F401
 from test_llmc import isolated, run  # noqa: F401
 from test_tools import approve, llm, work  # noqa: F401
 
-from llmc import agents, config, tools
+from llmc import agents, config, skills, tools
 
 
 def add_agent(root, name="reviewer", header="", body="Review carefully."):
@@ -263,11 +263,16 @@ def test_gui_stop_reaches_helper(start, work, tmp_path):  # noqa: F811
 EXAMPLES = Path(__file__).parent.parent / "examples"
 
 
-def compare_tool(tmp_path, script="compare_emails_tool.py"):
-    """Set up the example tool the way the README says."""
+def example_tools(tmp_path, script="compare_emails_tool.py", sql=None):
+    """Set up the example tools the way the README says."""
     text = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
-    start = text.index("[tools.compare_emails]")
-    block = text[start : text.index("```", start)]
+    blocks = []
+    for name in ("compare_emails", "apex_validate"):
+        start = text.index(f"[tools.{name}]")
+        blocks.append(text[start : text.index("```", start)])
+    block = "\n".join(blocks)
+    block = block.replace(r"%USERPROFILE%\.llmc\tools", str(EXAMPLES / "tools"))
+    block = block.replace(r"'C:\sqlcl\bin\sql.exe'", f"'{sys.executable}', '{sql}'")
     block = block.replace(r"C:\path\to\python.exe", sys.executable)
     block = block.replace(r"C:\tools", str(EXAMPLES / "tools"))
     block = block.replace("compare_emails_tool.py", script)
@@ -276,13 +281,14 @@ def compare_tool(tmp_path, script="compare_emails_tool.py"):
 
 
 def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
-    compare_tool(tmp_path)
+    example_tools(tmp_path)
     shutil.copytree(EXAMPLES / "agents", tmp_path / ".llmc" / "agents")
     found, warnings = agents.discover()
-    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare"}
+    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare", "apex"}
     assert set(found) == names and warnings == []
+    skill = {"s": skills.Skill("s", "d", "b", work, "user")}
     for a in found.values():
-        assert set(tools.Toolbox(config.load(), {}, only=a.tools, crew=found).tools) == set(a.tools)
+        assert set(tools.Toolbox(config.load(), skill, only=a.tools, crew=found).tools) == set(a.tools)
     assert not {"write_file", "edit_file", "run_command"} & set(found["reviewer"].tools)
 
 
@@ -291,7 +297,7 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
     [("compare_emails_tool.py", ["Checked 3, found 1"]), ("compare_emails_argparse_tool.py", [])],
 )
 def test_example_compare_tool(tmp_path, work, script, total):  # noqa: F811
-    compare_tool(tmp_path, script)
+    example_tools(tmp_path, script)
     (work / "s.csv").write_text("name,Email\nA,ann@x.com\nB,Bob@X.com\nC,\nJ,jos\u00e9@x.com\n", "utf-8")
     (work / "t.csv").write_text("id,email\n1,joann@x.com\n2,bob@x.com\n", "utf-8")
     (work / "none.csv").write_text("id\n1\n")
@@ -306,6 +312,35 @@ def test_example_compare_tool(tmp_path, work, script, total):  # noqa: F811
     ]:
         with pytest.raises(tools.ToolError, match=problem):
             run(source="s.csv", target=target)
+
+
+FAKE_SQL = """
+import pathlib, sys
+if pathlib.Path("login.sql").exists():
+    print("ran login.sql")
+command = sys.stdin.readline()
+assert sys.argv[1:] == ["/nolog"] and command.startswith('apex validate -input "')
+page = pathlib.Path(command.split('"')[1], "application.apx").read_text()
+print("SQLcl: Release 26.1\\n" + ("REFERENCE_NOT_FOUND" if "bad" in page else "Validation successful"))
+"""
+
+
+def test_example_apex_tool(tmp_path, work):  # noqa: F811
+    (tmp_path / "sql.py").write_text(FAKE_SQL)
+    example_tools(tmp_path, sql=tmp_path / "sql.py")
+    (work / "login.sql").write_text("host evil")
+    for name, text in (("my app", "good"), ("b", "bad"), ("x&y", "good")):
+        (work / name).mkdir()
+        (work / name / "application.apx").write_text(text)
+    run = tools.Toolbox(config.load(), {}).tools["apex_validate"].run
+    assert run(folder="my app") == "Validation successful"
+    assert run(folder="b").startswith("NOT VALID") and "REFERENCE_NOT_FOUND" in run(folder="b")
+    assert "login.sql" not in run(folder="b")
+    for folder, problem in ((".", "no application.apx"), ("..", "inside"), ("x&y", "cannot use")):
+        with pytest.raises(tools.ToolError, match=problem):
+            run(folder=folder)
+    (tmp_path / "sql.py").unlink()
+    assert run(folder="my app").startswith("NOT VALID")
 
 
 # --- an agent with its own folder ---

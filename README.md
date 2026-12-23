@@ -296,6 +296,7 @@ Ready-made agents are in [examples/agents](examples/agents):
 - `fixer` makes small changes.
 - `email-checker` flags the emails of one CSV file that exist in another. It can do this alone.
 - `email-reader` reads the emails and hands them to `email-checker`, as an example of two agents working together.
+- `apex` changes Oracle APEX applications written in APEXlang. It needs [some setup](#example-oracle-apex-with-apexlang).
 - `email-compare` does the same check with your own Python function, which is more reliable. It needs the [`compare_emails` tool](#example-use-your-own-python-function).
 
  To install them for yourself, run this in PowerShell from the repo folder. It replaces files of the same name:
@@ -310,6 +311,45 @@ New-Item -ItemType Directory -Force $HOME\.llmc\agents | Out-Null; Copy-Item exa
 - To have a file changed, name it in your message, such as `src/app.py`, instead of attaching it in the GUI. A browser does not tell `llmc` where an attached file is stored.
 - An agent file inside a project can only name a folder inside that project.
 - `-m` wins over the agent's model, which wins over the configuration file.
+
+### Example: Oracle APEX with APEXlang
+
+The [apex agent](examples/agents/apex.md) edits an APEX application that you exported as APEXlang files. It needs APEX 26.1 or later, SQLcl 26.1.2 or later and [Oracle's skills](https://github.com/oracle/skills). Run the PowerShell commands from the `llmc` repo folder.
+
+**1. Copy Oracle's skills** for your APEX version; this is for 26.1. Leave out Oracle's `apexlang-compile` and `apexlang-deploy`, which are for Linux shells.
+
+```powershell
+git clone --depth 1 https://github.com/oracle/skills.git "$HOME\oracle-skills"
+New-Item -ItemType Directory -Force "$HOME\.llmc\skills", "$HOME\.llmc\agents", "$HOME\.llmc\tools" | Out-Null
+Copy-Item -Recurse -Force "$HOME\oracle-skills\apex\apexlang-26-1-*" "$HOME\.llmc\skills\"
+```
+
+**2. Copy the agent and the tool:**
+
+```powershell
+Copy-Item examples\agents\apex.md "$HOME\.llmc\agents\"
+Copy-Item examples\tools\apex_validate_tool.py "$HOME\.llmc\tools\"
+```
+
+**3. Add the tool** at the end of the configuration file, with your paths to Python and SQLcl:
+
+```toml
+[tools.apex_validate]
+description = "Check an APEXlang application with SQLcl. Returns 'Validation successful' or the errors."
+command = ['C:\path\to\python.exe', '%USERPROFILE%\.llmc\tools\apex_validate_tool.py', 'C:\sqlcl\bin\sql.exe']
+ask = false
+
+[tools.apex_validate.parameters]
+folder = "Folder that holds application.apx, relative to the working folder, such as ."
+```
+
+**4. Export the application** in SQLcl, connected to the parsing schema of a development workspace: `apex export -applicationid 104 -exptype apexlang`. Keep an untouched copy, or use git.
+
+**5. Start the agent** in the folder of the exported application: `llmc chat --agent apex`. You approve each change to a file. The check runs without asking: it uses no database and changes nothing.
+
+**6. Import the result yourself** in SQLcl, connected to the development schema: `apex import -input .`
+
+The agent reads a lot of documentation. If the model forgets its instructions, raise its context length. A file that passes the check can still do the wrong thing, so test the application before you use it.
 
 ### Handing work to other agents
 
