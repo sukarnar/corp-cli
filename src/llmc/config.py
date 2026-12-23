@@ -58,6 +58,8 @@ TEMPLATE = """\
 
 # Any OpenAI-compatible endpoint, including the /v1 part.
 base_url = "http://127.0.0.1:11434/v1"
+# If each model has its own address, put {model} where its name goes, and list the models below:
+# base_url = "https://llm.corp.example/{model}/v1"
 # model = "qwen3.5:4b"
 # Models to choose from, instead of all that the server has. Without "model", the first is used.
 # models = ["qwen3.5:4b", "gemma-4-31B"]
@@ -158,6 +160,11 @@ class Config:
     def is_tls(self) -> bool:
         return urlsplit(self.base_url).scheme == "https"
 
+    @property
+    def per_model(self) -> bool:
+        """Whether each model has its own address."""
+        return "{model}" in self.base_url
+
     def key_header(self) -> dict[str, str]:
         """The request header that carries the API key, or nothing without a key."""
         name, key = self.api_key_header, self.api_key
@@ -180,6 +187,12 @@ class Config:
             raise ConfigError(f"base_url must be an http:// or https:// URL, got {self.base_url!r}")
         if url.username or url.password:
             raise ConfigError("base_url must not contain credentials", "Use an API key variable.")
+        # Agent files can name a model, so a name must never decide the host.
+        if any(c in url.netloc + url.path.replace("{model}", "") for c in "{}"):
+            raise ConfigError(
+                f"base_url has a wrong placeholder: {self.base_url!r}",
+                "Only {model} is known, and only after the host name.",
+            )
         if url.query or url.fragment:
             raise ConfigError("base_url must not contain a query string or fragment")
         if self.allowed_hosts is not None and host not in [h.lower() for h in self.allowed_hosts]:

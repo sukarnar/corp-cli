@@ -48,6 +48,25 @@ model = "gemma-4-31B"    # the default; without this line, the first in the list
 - `llmc doctor` reports models in the list that the server does not have.
 - A profile can have its own list. A profile with another `base_url` does not take over the list of the main server.
 
+### One address per model
+
+If the model name is part of the address, such as `https://llm.corp.example/gemma-4-31B/v1`, write `{model}` in its place and list the models:
+
+```toml
+base_url = "https://llm.corp.example/{model}/v1"
+models = ["gemma-4-31B", "qwen3.5-4b"]
+```
+
+`llmc` fills in the model you choose. It cannot find out which models exist, so the list is needed. `llmc doctor` checks the address of every model in it.
+
+The name in the address must also be the name the server expects in requests. If `llmc doctor` says that the server uses another name, give that model a profile with the full address and the server's name:
+
+```toml
+[profiles.gemma]
+base_url = "https://llm.corp.example/gemma/v1"
+model = "google/gemma-4-31B-it"
+```
+
 ## Graphical interface
 
 `llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, text file attachments and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.

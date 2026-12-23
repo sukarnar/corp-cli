@@ -359,6 +359,41 @@ def test_models_list(tmp_path, run, serve):
     assert config.load({"model": "other"}).model == "other"  # choices, not a restriction
 
 
+def test_address_per_model(tmp_path, run, serve):
+    srv = serve(tls=False)
+    base = srv.url.replace("/v1", "/{model}/v1")
+    write_user(tmp_path, f'base_url = "{base}"\nmodels = ["test-model", "b"]\n')
+    assert run("models")[1].split() == ["test-model", "b"] and srv.seen == []
+    assert run("ask", "hi")[0] == 0
+    assert run("ask", "hi", "-m", "b")[0] == 0
+    assert [(p, b["model"]) for p, _, b in srv.seen] == [
+        ("/test-model/v1/chat/completions", "test-model"),
+        ("/b/v1/chat/completions", "b"),
+    ]
+    run("ask", "hi", "-m", "../x?y#z")  # stays one part of the path
+    assert srv.seen[-1][0] == "/..%2Fx%3Fy%23z/v1/chat/completions"
+    before = len(srv.seen)
+    assert run("ask", "hi", "-m", "..")[0] == 2 and len(srv.seen) == before
+    code, out, err = run("doctor")
+    assert [p for p, _, _ in srv.seen[before:]] == ["/test-model/v1/models", "/b/v1/models"]
+    assert code == 1 and "calls itself test-model" in out and "another name than b" in err
+
+
+def test_address_per_model_needs_a_list(tmp_path, run, serve):
+    base = serve(tls=False).url.replace("/v1", "/{model}/v1")
+    code, _, err = run("ask", "hi", "--base-url", base)
+    assert code == 2 and "models = " in err
+    assert run("ask", "hi", "--base-url", base, "-m", "a")[0] == 0
+
+
+@pytest.mark.parametrize(
+    "url", ["https://{model}/v1", "https://{model}.corp.test/v1", "https://a.test/{name}/v1", "https://a.test/{/v1"]
+)
+def test_bad_placeholder_is_refused(run, url):
+    code, _, err = run("ask", "x", "-m", "evil.test", "--base-url", url)
+    assert code == 2 and "placeholder" in err
+
+
 def test_models_list_belongs_to_its_layer_and_server(tmp_path):
     write_user(
         tmp_path,

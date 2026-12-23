@@ -31,8 +31,20 @@ def connection(client: Client) -> Iterator[tuple[str, str]]:
     """Connect and describe the result. Raises LlmcError after the last useful line."""
     failure = None
     models: list[str] = []
+    wanted = list(dict.fromkeys(filter(None, [client.cfg.model, *client.cfg.models])))
+    each: list[tuple[str, str]] = []
     try:
-        models = client.models()
+        if client.cfg.per_model and wanted:
+            for name in wanted:
+                try:
+                    found = client.models_at(name)
+                    calls = "" if name in found else f", but calls itself {', '.join(found) or '(nothing)'}"
+                    each.append((name, f"answers{calls}"))
+                except LlmcError as e:
+                    each.append((name, f"failed: {e}"))
+                    failure = failure or e
+        else:
+            models = client.models()
     except LlmcError as e:
         failure = e
     if info := client.tls_info:
@@ -44,9 +56,16 @@ def connection(client: Client) -> Iterator[tuple[str, str]]:
         yield "Expires", f"{cert['notAfter']} ({days} days){soon}"
     elif not client.cfg.is_tls:
         yield "TLS", "not used (plain http)"
+    yield from each
     if failure:
         raise failure
+    if each:
+        if other := [name for name, result in each if result != "answers"]:
+            raise LlmcError(
+                f"the server uses another name than {', '.join(other)}",
+                "It may refuse requests under your name. See \"One address per model\" in the README.",
+            )
+        return
     yield "Models", ", ".join(models) or "(none)"
-    wanted = dict.fromkeys([client.cfg.model, *client.cfg.models] if client.cfg.model else [])
     if missing := [name for name in wanted if name not in models]:
         raise LlmcError(f"configured model {', '.join(map(repr, missing))} is not on this server")

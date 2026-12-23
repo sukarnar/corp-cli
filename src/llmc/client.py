@@ -15,11 +15,11 @@ import ssl
 import threading
 from collections.abc import Iterator
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from . import __version__, tls
 from .config import Config
-from .errors import AuthError, ConnectError, LlmcError
+from .errors import AuthError, ConfigError, ConnectError, LlmcError
 
 
 class Client:
@@ -83,25 +83,34 @@ class Client:
             hint = "The server may require a client certificate: set tls.client_cert (or --cert)."
         return ConnectError(f"connection to {where} failed: {e or type(e).__name__}", hint)
 
-    def _request(self, method: str, path: str, body: dict | None = None):
+    def _path(self, model: str | None) -> str:
+        base = self.url.path.rstrip("/")
+        if self.cfg.per_model:
+            if not model or model in (".", ".."):
+                raise ConfigError(f"{model!r} cannot be used as {{model}} in base_url")
+            base = base.replace("{model}", quote(model, safe=""))
+        return base
+
+    def _request(self, method: str, path: str, body: dict | None = None, model: str | None = None):
         headers = {"Accept": "application/json", "User-Agent": f"llmc/{__version__}"}
         headers |= self.cfg.key_header()
+        path = self._path(model) + path
         data = None
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         conn = self._connect()
         try:
-            conn.request(method, self.url.path.rstrip("/") + path, data, headers)
+            conn.request(method, path, data, headers)
             resp = conn.getresponse()
             if resp.status != 200:
-                raise self._http_error(resp)
+                raise self._http_error(resp, path)
         except BaseException:
             conn.close()
             raise
         return conn, resp
 
-    def _http_error(self, resp: http.client.HTTPResponse) -> LlmcError:
+    def _http_error(self, resp: http.client.HTTPResponse, path: str) -> LlmcError:
         raw = resp.read(65536).decode("utf-8", "replace")
         detail = raw.strip()
         try:
@@ -126,13 +135,28 @@ class Client:
             return LlmcError(message, f"Redirects are not followed ({resp.getheader('Location')}).")
         if resp.status == 400 and "tool" in detail.lower():
             return LlmcError(message, "This model or server may not support tools: use --no-tools.")
+        if resp.status == 404 and self.cfg.per_model:
+            address = f"{self.url.scheme}://{self.url.netloc}{path}"
+            return LlmcError(message, f"Check the model name. The address was {address}")
         if resp.status == 404:
             return LlmcError(message, "Check the model name, and that base_url ends in /v1.")
         return LlmcError(message)
 
     def models(self) -> list[str]:
+        if not self.cfg.per_model:
+            return self.models_at(None)
+        names = self.cfg.models or [self.cfg.model]
+        if not names[0]:
+            raise ConfigError(
+                "each model has its own address, so llmc cannot ask which models there are",
+                'List them in the configuration file: models = ["NAME", "NAME"]',
+            )
+        return sorted({found for name in names for found in self.models_at(name)})
+
+    def models_at(self, model: str | None) -> list[str]:
+        """What the server offers, at the address of this model if each has its own."""
         try:
-            conn, resp = self._request("GET", "/models")
+            conn, resp = self._request("GET", "/models", model=model)
             try:
                 payload = json.loads(resp.read())
             finally:
@@ -145,6 +169,8 @@ class Client:
 
     def choices(self) -> list[str]:
         """The models in the configuration, or else all that the server has."""
+        if self.cfg.per_model and self.cfg.model:
+            return self.cfg.models or [self.cfg.model]
         return self.cfg.models or self.models()
 
     def pick_model(self) -> str:
@@ -201,7 +227,7 @@ class Client:
         body = {"model": model, "messages": messages, "stream": True}
         body |= {k: v for k, v in options.items() if v is not None}
         try:
-            conn, resp = self._request("POST", "/chat/completions", body)
+            conn, resp = self._request("POST", "/chat/completions", body, model)
             try:
                 if "text/event-stream" in (resp.getheader("Content-Type") or ""):
                     yield from self._stream(resp)
