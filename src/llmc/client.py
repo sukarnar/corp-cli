@@ -378,12 +378,23 @@ class ToolCalls:
             yield "tool_calls", self.calls
 
 
+def _text(content: Any) -> str:
+    """The text of a reply. Some servers send a list of parts instead of a string."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(map(_text, content))
+    if isinstance(content, dict):
+        return _text(content.get("text") or content.get("value"))
+    return ""
+
+
 def _pieces(event: dict, field: str, calls: ToolCalls) -> Iterator[tuple[str, str]]:
     for choice in event.get("choices") or []:
         part = choice.get(field) or {}
-        if thinking := part.get("reasoning") or part.get("reasoning_content"):
+        if thinking := _text(part.get("reasoning")) or _text(part.get("reasoning_content")):
             yield "thinking", thinking
-        if text := part.get("content"):
+        if text := _text(part.get("content")):
             yield "text", text
         calls.add(part.get("tool_calls") or [])
         if choice.get("finish_reason") == "length":

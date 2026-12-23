@@ -355,3 +355,30 @@ def test_stop_a_picture(start):
     events = page.chat(text="slow", picture=True)
     assert events[-1] == {"type": "note", "text": "Stopped."}
     assert page.llm.hung_up.wait(5)
+
+
+# --- replies in parts -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "deltas,answer",
+    [
+        ([{"content": [{"type": "text", "text": "Hel"}]}, {"content": [{"type": "text", "text": "lo"}]}], "Hello"),
+        ([{"content": [{"type": "text", "text": "a"}, "b", {"type": "text", "text": {"value": "c"}}]}], "abc"),
+        ([{"content": {"type": "text", "text": "one"}}], "one"),
+        ([{"reasoning_content": [{"text": "hmm"}]}, {"content": []}, {"content": "plain"}], "plain"),
+        ([{"content": [{"type": "refusal", "refusal": "no"}, {"type": "text", "text": None}]}, {"content": "x"}], "x"),
+    ],
+)
+def test_reply_in_parts(start, deltas, answer):
+    class Parts(Scripted):
+        def do_POST(self):
+            self.server.seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            lines = [json.dumps({"choices": [{"delta": d}]}) for d in deltas] + ["[DONE]"]
+            self.reply(200, "text/event-stream", "".join(f"data: {x}\n\n" for x in lines).encode())
+
+    page = start(handler=Parts)
+    events = page.chat(text="hi")
+    assert "".join(e["text"] for e in events if e["type"] == "text") == answer
+    wait_idle(page)
+    assert page.server.session.messages[-1] == {"role": "assistant", "content": answer}
