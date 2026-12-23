@@ -18,6 +18,8 @@ let skill = null;
 let files = [];
 let sounds = []; // recordings to turn into text
 let busy = false;
+let recorder = null; // while the microphone is on
+let voice = false; // the speech model is needed for speaking
 let picture = false; // the next message describes a picture
 
 async function api(path, body) {
@@ -297,12 +299,14 @@ function setBusy(value) {
   $("clear").disabled = value;
   $("agent").disabled = value;
   $("chats").disabled = value;
+  $("speak").disabled = value;
   status(value ? "Working…" : "");
 }
 
 async function send(event) {
   event?.preventDefault();
   const text = $("text").value;
+  if (recorder) return; // choose Done first
   if (busy || !(text.trim() || (!picture && (files.length || sounds.length || skill)))) return;
   const [maker, missing] = picture ? ["image-model", "Choose a picture model first"] : ["audio-model", "Choose a speech model first"];
   if ((picture || sounds.length) && !$(maker).value) {
@@ -361,7 +365,11 @@ function chips() {
     ...files.map((f) => remove(f.name, () => { files = files.filter((x) => x !== f); chips(); })),
     ...sounds.map((f) => remove(f.name, () => { sounds = sounds.filter((x) => x !== f); chips(); })),
   );
-  $("audio-box").hidden = picture || !sounds.length;
+  showSpeechModel();
+}
+
+function showSpeechModel() {
+  $("audio-box").hidden = !voice && (picture || !sounds.length);
 }
 
 function setPicture(on) {
@@ -369,7 +377,7 @@ function setPicture(on) {
   $("picture").ariaPressed = String(on);
   $("picture-box").hidden = !on;
   $("chips").hidden = on;
-  $("audio-box").hidden = on || !sounds.length;
+  showSpeechModel();
   $("text").placeholder = on ? "Describe the picture" : "Message";
   if (!busy) status("");
 }
@@ -410,6 +418,112 @@ const attach = attempt(async (chosen) => {
     } finally {
       chips();
     }
+  }
+});
+
+// --- Speaking ---
+
+// Every speech server reads WAV, but not every one reads what browsers record.
+async function toWav(blob) {
+  const rate = 16000;
+  const sound = await new OfflineAudioContext(1, 1, rate).decodeAudioData(await blob.arrayBuffer());
+  const tracks = Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i));
+  const view = new DataView(new ArrayBuffer(44 + sound.length * 2));
+  const word = (at, text) => [...text].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  word(0, "RIFF");
+  view.setUint32(4, 36 + sound.length * 2, true);
+  word(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  word(36, "data");
+  view.setUint32(40, sound.length * 2, true);
+  for (let i = 0; i < sound.length; i++) {
+    const level = tracks.reduce((sum, t) => sum + t[i], 0) / tracks.length;
+    view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, level)) * 32767, true);
+  }
+  return new File([view], "speech.wav");
+}
+
+async function record() {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    const reason = { NotAllowedError: "The browser may not use the microphone. Allow it for this page, or ask IT if it is blocked.", NotFoundError: "No microphone was found." }[error.name];
+    throw new Error(reason || `The microphone cannot be used: ${error.message}`);
+  }
+  try {
+    const parts = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (e) => parts.push(e.data);
+    const ended = new Promise((done) => (recorder.onstop = done));
+    recorder.start();
+    const began = Date.now();
+    const tick = () => {
+      const seconds = Math.floor((Date.now() - began) / 1000);
+      status(`Listening… ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
+      if (seconds >= 600 && recorder.state === "recording") recorder.stop();
+    };
+    tick();
+    const timer = setInterval(tick, 500);
+    await ended;
+    clearInterval(timer);
+    return new Blob(parts, { type: recorder.mimeType });
+  } finally {
+    for (const track of stream.getTracks()) track.stop(); // turns the microphone off
+    recorder = null;
+  }
+}
+
+function insert(text) {
+  const box = $("text");
+  const before = box.value.slice(0, box.selectionStart);
+  box.setRangeText((/\S$/.test(before) ? " " : "") + text, box.selectionStart, box.selectionEnd, "end");
+  grow();
+  box.focus();
+}
+
+const speak = attempt(async () => {
+  const button = $("speak");
+  if (recorder) {
+    if (recorder.state === "recording") recorder.stop();
+    return;
+  }
+  if (!$("audio-model").value) {
+    voice = true;
+    showSpeechModel();
+    $("audio-model").focus();
+    status("Choose a speech model first");
+    return;
+  }
+  let problem = "";
+  try {
+    button.disabled = true; // until the browser allows the microphone
+    const recording = record();
+    const ready = setInterval(() => {
+      if (!recorder) return;
+      clearInterval(ready);
+      button.disabled = false;
+      button.textContent = "Done";
+      button.ariaPressed = "true";
+    }, 50);
+    const blob = await recording.finally(() => clearInterval(ready));
+    button.disabled = true;
+    button.textContent = "Speak";
+    button.ariaPressed = "false";
+    status("Turning speech into text…");
+    const file = await toWav(blob);
+    const { text } = await (await api("dictate", { name: file.name, data: await readSound(file) })).json();
+    if (text) insert(text);
+    else problem = "No speech was heard";
+  } finally {
+    button.disabled = busy;
+    if (!busy) status(problem);
   }
 });
 
@@ -582,6 +696,7 @@ $("audio-model").onchange = attempt(async (e) => {
   await api("settings", { audio_model: e.target.value });
   if (!busy) status("");
 });
+$("speak").onclick = speak;
 $("picture").onclick = () => {
   setPicture(!picture);
   $("text").focus();

@@ -447,3 +447,16 @@ def test_stop_a_transcription(start):
     page.llm.hung_up.set()
     wait_idle(page)
     assert page.server.session.messages == []
+
+
+def test_dictation_returns_text_and_keeps_nothing(start):
+    page = start(handler=Listener)
+    status, reply = page.post("/api/dictate", recording(name="speech.wav"))
+    assert status == 502 and "speech model" in reply["error"]
+    page.post("/api/settings", {"audio_model": "whisper"})
+    assert page.post("/api/dictate", recording(name="speech.wav")) == (200, {"text": "We ship on Monday."})
+    assert b"whisper" in page.llm.seen[-1] and b"speech.wav" in page.llm.seen[-1]
+    assert page.get("/api/state")["log"] == [] and page.get("/api/library")["chats"] == []
+    for bad in ({}, {"name": "a"}, recording(b"")):
+        assert page.post("/api/dictate", bad)[0] == 400
+    assert page.raw("POST", "/api/dictate", recording(), headers={}).status == 401

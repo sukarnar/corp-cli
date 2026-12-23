@@ -111,6 +111,8 @@ llmc ask "List the decisions and action items" -f meeting.txt
 
 In the GUI, attach the recording like any file and pick the speech model. Send it alone to get the text, or with a question, such as "Summarize this", to have the chat model answer it. The text is saved with the chat; the recording is not. Recordings can be 100 MB together, if your server accepts that.
 
+To talk instead of typing, choose **Speak**, say your message and choose **Done**. The text appears in the message box, where you can correct it, choose a model and send it. Nothing is sent to the chat model before that, and the sound is not saved. With `audio_model` set, you never have to pick the speech model. The browser asks for permission to use the microphone, and can remember it only if the address stays the same: start with `llmc gui --port 8765`. One message can be ten minutes long.
+
 ## Graphical interface
 
 `llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, [pictures](#pictures), [recordings](#recordings), text file attachments and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.

@@ -394,6 +394,14 @@ class Session:
             raise BadRequest("the recording is empty")
         return found
 
+    def dictate(self, body: dict) -> dict:
+        """The text of something spoken, for the message box. Nothing is saved."""
+        [(name, data)] = self._recordings({"audio": [body]})
+        if not self.audio_model:
+            raise LlmcError("no speech model selected", "Choose a speech model first.")
+        pieces = self.client.fresh().transcribe(self.audio_model, name, data)
+        return {"text": "".join(value for kind, value in pieces if kind == "text")}
+
     def _transcribe(self, client: Client, recordings: list[tuple[str, bytes]]) -> list[dict]:
         """The text of each recording, in the form of attached files."""
         if not self.audio_model:
@@ -556,6 +564,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/clear": session.clear,
             "/api/stop": session.stop,
             "/api/answer": session.answer,
+            "/api/dictate": session.dictate,
             "/api/open": session.open,
             "/api/forget": session.forget,
             "/api/save-prompt": session.save_prompt,
