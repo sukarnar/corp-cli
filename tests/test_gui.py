@@ -121,6 +121,11 @@ def test_post_needs_token(start, path):
     assert page.llm.seen == []
 
 
+def test_models_come_from_the_configuration(start):
+    page = start(flags={"models": ["m", "n"]})
+    assert page.get("/api/models") == {"models": ["m", "n"], "model": "m"}
+
+
 def test_foreign_host_is_refused(start):
     page = start()
     for path in ("/", "/api/state"):

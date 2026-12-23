@@ -34,6 +34,20 @@ llmc gui                                      # graphical interface in your brow
 
 With no configuration it talks to Ollama at `http://127.0.0.1:11434/v1`. If the server has one model, it is used; otherwise pass `-m`.
 
+### Several models
+
+List the models you want to choose from in the configuration file, above the first `[section]`:
+
+```toml
+models = ["gemma-4-31B", "qwen3.5:4b"]
+model = "gemma-4-31B"    # the default; without this line, the first in the list
+```
+
+- The GUI, `llmc models` and `/model` in chat then show this list instead of everything the server has. `llmc models --all` still asks the server.
+- It is a list of choices, not a restriction: `-m`, `/model NAME` and agents can name any model.
+- `llmc doctor` reports models in the list that the server does not have.
+- A profile can have its own list. A profile with another `base_url` does not take over the list of the main server.
+
 ## Graphical interface
 
 `llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, text file attachments and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.

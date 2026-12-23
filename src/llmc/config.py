@@ -22,6 +22,7 @@ DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"  # Ollama
 SETTINGS = {
     "base_url": str,
     "model": str,
+    "models": list,
     "system": str,
     "api_key_env": str,
     "api_key_header": str,
@@ -58,6 +59,8 @@ TEMPLATE = """\
 # Any OpenAI-compatible endpoint, including the /v1 part.
 base_url = "http://127.0.0.1:11434/v1"
 # model = "qwen3.5:4b"
+# Models to choose from, instead of all that the server has. Without "model", the first is used.
+# models = ["qwen3.5:4b", "gemma-4-31B"]
 # system = "You are a concise assistant."
 
 # Name of the environment variable that holds the API key. Never put the key here.
@@ -124,6 +127,7 @@ def user_path() -> Path:
 class Config:
     base_url: str = DEFAULT_BASE_URL
     model: str | None = None
+    models: list[str] = field(default_factory=list)  # to choose from; empty: ask the server
     system: str | None = None
     api_key_env: str = "LLMC_API_KEY"
     api_key_header: str = "Authorization"
@@ -229,6 +233,9 @@ def _flatten(table: dict, where: str, base: Path) -> dict:
     if not isinstance(tls, dict):
         raise ConfigError(f"{where}: tls must be a table")
     out = _check(table, SETTINGS, where) | _check(tls, TLS_SETTINGS, f"{where} [tls]")
+    names = out.get("models", [])
+    if not all(isinstance(name, str) and name for name in names):
+        raise ConfigError(f"{where}: models must be a list of names")
     for key in PATHS:
         if out.get(key):
             # Relative paths are relative to the config file, not the shell's folder.
@@ -299,6 +306,11 @@ def _merge(into: dict, layer: dict) -> None:
     # A key belongs to its certificate: never pair a new cert with an inherited key.
     if "client_cert" in layer and "client_key" not in layer:
         into.pop("client_key", None)
+    # A list of models belongs to its server, and brings its own default.
+    if "models" not in layer and layer.get("base_url", into.get("base_url")) != into.get("base_url"):
+        into.pop("models", None)
+    if layer.get("models") and "model" not in layer:
+        into.pop("model", None)
     into.update(layer)
 
 
@@ -357,6 +369,8 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
     _merge(merged, env)
     _merge(merged, {k: v for k, v in (flags or {}).items() if v is not None})
 
+    if merged.get("models") and not merged.get("model"):
+        merged["model"] = merged["models"][0]
     if "history" in rules:
         merged["history"] = rules.pop("history")
     if rules.get("mcp") == "off":

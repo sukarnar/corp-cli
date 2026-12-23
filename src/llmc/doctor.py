@@ -47,5 +47,6 @@ def connection(client: Client) -> Iterator[tuple[str, str]]:
     if failure:
         raise failure
     yield "Models", ", ".join(models) or "(none)"
-    if client.cfg.model and client.cfg.model not in models:
-        raise LlmcError(f"configured model {client.cfg.model!r} is not on this server")
+    wanted = dict.fromkeys([client.cfg.model, *client.cfg.models] if client.cfg.model else [])
+    if missing := [name for name in wanted if name not in models]:
+        raise LlmcError(f"configured model {', '.join(map(repr, missing))} is not on this server")

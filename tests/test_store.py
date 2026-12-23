@@ -76,6 +76,11 @@ def test_resume_takes_the_latest(talk, llm):  # noqa: F811
     assert sent(llm)[0] == ("user", "a")
 
 
+def test_model_command_lists_and_switches(talk, llm):  # noqa: F811
+    _, out, _ = talk("/model", "/model b", "x", script=["ok"])
+    assert "test-model" in out and llm.srv.seen[-1]["model"] == "b"
+
+
 def test_failed_turn_keeps_the_prompt_but_not_for_the_model(talk):
     talk("long prompt", script=[""])
     chat = only()

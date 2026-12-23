@@ -126,7 +126,7 @@ class Session:
         }
 
     def models(self) -> dict:
-        names = self.client.fresh().models()
+        names = self.client.fresh().choices()
         if not self.model and len(names) == 1:
             self.model = names[0]
         return {"models": names, "model": self.model}

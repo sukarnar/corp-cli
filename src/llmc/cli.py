@@ -23,7 +23,7 @@ CHAT_HELP = """\
 /save NAME     save your last message as a prompt
 /prompts       list saved prompts
 /prompt NAME [TEXT]  send a saved prompt, followed by TEXT
-/model NAME    switch model
+/model [NAME]  switch model; without NAME list the models
 /tools         list tools
 /skills        list skills
 /agents        list agents
@@ -89,7 +89,9 @@ def build_parser() -> argparse.ArgumentParser:
     gui.add_argument("--port", type=int, default=0, help="port on this computer; default: any free one")
     gui.add_argument("--no-browser", action="store_true", help="print the address, do not open it")
     gui.set_defaults(run=cmd_gui)
-    sub.add_parser("models", parents=[conn], help="list models").set_defaults(run=cmd_models)
+    models = sub.add_parser("models", parents=[conn], help="list models")
+    models.add_argument("--all", action="store_true", help="ask the server, even if you configured a list")
+    models.set_defaults(run=cmd_models)
     sub.add_parser("tools", parents=[conn], help="list tools").set_defaults(run=cmd_tools)
     sub.add_parser("mcp", parents=[conn], help="check MCP servers").set_defaults(run=cmd_mcp)
     sub.add_parser("agents", parents=[conn], help="list agents").set_defaults(run=cmd_agents)
@@ -494,6 +496,12 @@ def cmd_chat(args) -> int:
             elif command == "/model" and arg.strip():
                 model = arg.strip()
                 note(f"Now using {model}.")
+            elif command == "/model":
+                try:
+                    for name in client.choices():
+                        print(clean(f"{'*' if name == model else ' '} {name}"))
+                except LlmcError as e:
+                    show_error(e)
             elif command == "/tools":
                 list_tools(box) if box else note("Tools are off. Start with --tools.")
             elif command == "/agents":
@@ -605,7 +613,8 @@ def cmd_skills(args) -> int:
 
 
 def cmd_models(args) -> int:
-    for name in Client(load_config(args)).models():
+    client = Client(load_config(args))
+    for name in client.models() if args.all else client.choices():
         print(name)
     return 0
 

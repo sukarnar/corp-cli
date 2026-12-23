@@ -143,6 +143,10 @@ class Client:
         except (ValueError, KeyError, TypeError, AttributeError):
             raise LlmcError("unexpected reply to /models", "Is base_url OpenAI-compatible?") from None
 
+    def choices(self) -> list[str]:
+        """The models in the configuration, or else all that the server has."""
+        return self.cfg.models or self.models()
+
     def pick_model(self) -> str:
         if self.cfg.model:
             return self.cfg.model

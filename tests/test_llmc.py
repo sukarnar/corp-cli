@@ -345,13 +345,41 @@ def test_precedence(tmp_path, monkeypatch):
     assert config.load({"model": "f"}).model == "f"
 
 
+def test_models_list(tmp_path, run, serve):
+    srv = serve(tls=False)
+    text = f'base_url = "{srv.url}"\nmodels = ["test-model", "b"]\n'
+    write_user(tmp_path, text)
+    assert config.load().model == "test-model"
+    assert run("models")[1].split() == ["test-model", "b"] and srv.seen == []
+    assert run("models", "--all")[1].split() == ["test-model"]
+    code, out, err = run("doctor")
+    assert code == 1 and "'b' is not on" in err and "'test-model'" not in err
+    write_user(tmp_path, text + 'model = "b"\n')
+    assert config.load().model == "b"
+    assert config.load({"model": "other"}).model == "other"  # choices, not a restriction
+
+
+def test_models_list_belongs_to_its_layer_and_server(tmp_path):
+    write_user(
+        tmp_path,
+        'model = "x"\nmodels = ["a", "x"]\n'
+        '[profiles.list]\nmodels = ["c", "d"]\n'
+        '[profiles.server]\nbase_url = "https://other.test/v1"\nmodel = "y"\n'
+        '[profiles.model]\nmodel = "a"\n',
+    )
+    seen = {p: config.load(profile=p) for p in ("list", "server", "model")}
+    assert (seen["list"].model, seen["list"].models) == ("c", ["c", "d"])
+    assert (seen["server"].model, seen["server"].models) == ("y", [])
+    assert (seen["model"].model, seen["model"].models) == ("a", ["a", "x"])
+
+
 def test_new_cert_does_not_inherit_old_key(tmp_path):
     write_user(tmp_path, '[tls]\nclient_cert = "a.pem"\nclient_key = "a.key"\n')
     assert config.load({"client_cert": "b.pfx"}).client_key is None
 
 
 @pytest.mark.parametrize(
-    "text", ["modle = 'x'", "[tls]\nverify = false", "[policy]\nallowed_hosts = []", "model = 3"]
+    "text", ["modle = 'x'", "[tls]\nverify = false", "[policy]\nallowed_hosts = []", "model = 3", "models = 'a'", "models = [3]"]
 )
 def test_bad_config_is_rejected(tmp_path, run, text):
     write_user(tmp_path, text)
