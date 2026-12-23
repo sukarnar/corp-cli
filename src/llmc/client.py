@@ -201,7 +201,7 @@ class Client:
         return self._pump(lambda worker: worker._chat(model, messages, **options))
 
     def images(self, model: str, prompt: str, **options) -> Iterator[tuple[str, Any]]:
-        """Yield ("image", bytes) for each picture, and "idle" while waiting."""
+        """Yield ("image", (type, bytes)) for each picture, and "idle" while waiting."""
         return self._pump(lambda worker: worker._images(model, prompt, **options))
 
     def _pump(self, work: Callable[[Client], Iterator[tuple[str, Any]]]) -> Iterator[tuple[str, Any]]:
@@ -274,10 +274,12 @@ class Client:
             if not reply["data"]:
                 raise LlmcError("the server returned no image")
             for item in reply["data"]:
-                if encoded := item.get("b64_json"):
-                    yield "image", _decode(encoded)
-                else:
-                    yield "image", self._download(item["url"])
+                encoded = item.get("b64_json")
+                data = _decode(encoded) if encoded else self._download(item["url"])
+                kind = _image_type(data)
+                if not kind:
+                    raise LlmcError("the server sent something that is not a PNG, JPEG, WebP or GIF picture")
+                yield "image", (kind, data)
         except (OSError, http.client.HTTPException) as e:
             raise self._errors(e) from None
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -333,6 +335,18 @@ class Client:
 
 def _decode(text: str) -> bytes:
     return base64.b64decode(text.partition(",")[2] if text.startswith("data:") else text)
+
+
+def _image_type(data: bytes) -> str | None:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
 
 
 class ToolCalls:

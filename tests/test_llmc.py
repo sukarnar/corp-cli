@@ -565,3 +565,17 @@ def test_image_uses_the_alias(serve, run, tmp_path, monkeypatch):
     code, _, err = run("image", "x", "-m", "pics")
     assert code == 0, err
     assert srv.seen[-1][0] == "/pics/v1/images/generations" and srv.seen[-1][2]["model"] == "/genai/flux"
+
+
+def test_image_model_from_the_configuration(serve, run, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    srv = serve(tls=False)
+    code, _, err = run("image", "x", "--base-url", srv.url)
+    assert code == 2 and "image_model" in err
+    write_user(tmp_path, f'base_url = "{srv.url}"\nimage_model = "flux"\n')
+    code, _, err = run("image", "x")
+    assert code == 0, err
+    assert srv.seen[-1][2]["model"] == "flux"
+    assert run("image", "x", "-m", "other", "-o", "o.png")[0] == 0
+    assert srv.seen[-1][2]["model"] == "other"
+    assert config.load({"base_url": "https://other.test/v1"}).image_model is None

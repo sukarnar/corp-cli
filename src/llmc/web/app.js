@@ -17,6 +17,7 @@ const token = sessionStorage.getItem("token") || "";
 let skill = null;
 let files = [];
 let busy = false;
+let picture = false; // the next message describes a picture
 
 async function api(path, body) {
   let response;
@@ -212,6 +213,22 @@ function approval(event) {
   return node;
 }
 
+function drawn(event) {
+  const type = `image/${event.kind}`;
+  const box = $("scroll");
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  const image = el("img", { alt: event.about, src: `data:${type};base64,${event.data}` });
+  image.onload = () => { if (atEnd) box.scrollTop = box.scrollHeight; };
+  const save = el("button", { type: "button", textContent: "Download", onclick: () => {
+    const bytes = Uint8Array.from(atob(event.data), (c) => c.charCodeAt(0));
+    const href = URL.createObjectURL(new Blob([bytes], { type }));
+    const name = `picture-${new Date().toISOString().slice(0, 19).replace(/\D/g, "")}`;
+    el("a", { href, download: `${name}.${event.kind.replace("jpeg", "jpg")}` }).click();
+    setTimeout(() => URL.revokeObjectURL(href), 60000);
+  } });
+  return el("div", { className: "picture" }, image, save);
+}
+
 function show(event) {
   if (event.type === "text" || event.type === "thinking") {
     if (last?.type !== event.type) {
@@ -241,7 +258,7 @@ function show(event) {
   let node;
   if (event.type === "user") {
     openTools = [];
-    const extra = [event.skill && `Skill: ${event.skill}`, ...event.files.map((f) => `File: ${f}`)].filter(Boolean);
+    const extra = [event.skill && `Skill: ${event.skill}`, event.picture && `Picture by ${event.picture}`, ...event.files.map((f) => `File: ${f}`)].filter(Boolean);
     node = el("div", { className: "user" }, el("p", { textContent: event.text }), ...extra.map((t) => el("small", { textContent: t })));
     if (event.text.trim()) {
       node.append(el("div", { className: "reuse" },
@@ -254,6 +271,8 @@ function show(event) {
     openTools.push(node);
   } else if (event.type === "approval") {
     node = approval(event);
+  } else if (event.type === "image") {
+    node = drawn(event);
   } else if (event.type === "error") {
     node = el("div", { className: "error", role: "alert" }, el("strong", { textContent: event.text }));
     if (event.hint) node.append(el("p", { textContent: event.hint }));
@@ -281,11 +300,18 @@ function setBusy(value) {
 async function send(event) {
   event?.preventDefault();
   const text = $("text").value;
-  if (busy || !(text.trim() || files.length || skill)) return;
+  if (busy || !(text.trim() || (!picture && (files.length || skill)))) return;
+  if (picture && !$("image-model").value) {
+    $("image-model").focus();
+    status("Choose a picture model first");
+    return;
+  }
+  const making = picture ? "Making the picture… this can take minutes" : "Working…";
   setBusy(true);
+  status(making);
   $("scroll").scrollTop = $("scroll").scrollHeight;
   try {
-    const response = await api("chat", { text, files, skill });
+    const response = await api("chat", picture ? { text, picture } : { text, files, skill });
     $("text").value = "";
     grow();
     files = [];
@@ -301,7 +327,7 @@ async function send(event) {
         const item = JSON.parse(line);
         if (item.type === "thinking") status("Thinking…");
         else if (item.type === "approval") status("Waiting for your approval");
-        else if (item.type !== "ping") status("Working…");
+        else if (item.type !== "ping") status(making);
         show(item);
       }
     }
@@ -330,13 +356,24 @@ function chips() {
   );
 }
 
+function setPicture(on) {
+  picture = on;
+  $("picture").ariaPressed = String(on);
+  $("picture-box").hidden = !on;
+  $("chips").hidden = on;
+  $("text").placeholder = on ? "Describe the picture" : "Message";
+  if (!busy) status("");
+}
+
 function choose(name) {
   skill = name;
+  if (name) setPicture(false); // a picture is made from text only
   for (const b of $("skills").querySelectorAll("button")) b.ariaPressed = String(b.dataset.name === name);
   chips();
 }
 
 const attach = attempt(async (chosen) => {
+  if (chosen.length) setPicture(false);
   for (const file of chosen) {
     if (file.size > 2_000_000) throw new Error(`${file.name} is larger than 2 MB.`);
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -407,12 +444,18 @@ const loadLibrary = attempt(async () => {
 const loadModels = attempt(async () => {
   const box = $("model");
   try {
-    const { models, model } = await get("models");
+    const { models, model, image_model: maker } = await get("models");
     const names = model && !models.includes(model) ? [model, ...models] : models;
     box.replaceChildren(...names.map((n) => new Option(n, n, false, n === model)));
     if (!model) {
       box.prepend(new Option(names.length ? "Choose a model" : "No models on this server", ""));
       box.value = "";
+    }
+    const makers = maker && !models.includes(maker) ? [maker, ...models] : models;
+    $("image-model").replaceChildren(...makers.map((n) => new Option(n, n, false, n === maker)));
+    if (!maker) {
+      $("image-model").prepend(new Option("Choose a model", ""));
+      $("image-model").value = "";
     }
   } catch (error) {
     box.replaceChildren(new Option("Not available", ""));
@@ -504,6 +547,14 @@ $("naming-form").onsubmit = async (e) => {
   await loadLibrary();
 };
 $("model").onchange = attempt((e) => api("settings", { model: e.target.value }));
+$("image-model").onchange = attempt(async (e) => {
+  await api("settings", { image_model: e.target.value });
+  if (!busy) status("");
+});
+$("picture").onclick = () => {
+  setPicture(!picture);
+  $("text").focus();
+};
 $("tools").onchange = attempt((e) => api("settings", { use_tools: e.target.checked }));
 $("agent").onchange = attempt(async (e) => {
   try {

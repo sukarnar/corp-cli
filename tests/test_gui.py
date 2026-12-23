@@ -1,5 +1,6 @@
 """The GUI server, driven over HTTP the way the page does it."""
 
+import base64
 import http.client
 import json
 import sys
@@ -7,11 +8,11 @@ import threading
 import time
 
 import pytest
-from test_llmc import Server as LlmServer
+from test_llmc import PNG, Server as LlmServer
 from test_llmc import isolated, pki, serve  # noqa: F401 (fixtures)
 from test_tools import Scripted, add_skill, work  # noqa: F401
 
-from llmc import agents, config, gui, skills
+from llmc import agents, cli, config, gui, skills
 
 
 class Slow(Scripted):
@@ -123,7 +124,7 @@ def test_post_needs_token(start, path):
 
 def test_models_come_from_the_configuration(start):
     page = start(flags={"models": ["m", "n"]})
-    assert page.get("/api/models") == {"models": ["m", "n"], "model": "m"}
+    assert page.get("/api/models") == {"models": ["m", "n"], "model": "m", "image_model": None}
 
 
 def test_foreign_host_is_refused(start):
@@ -290,3 +291,67 @@ def test_skipped_agents_are_reported(start, tmp_path):
     (folder / "bad.md").write_text("---\ndescription: x\nfoldr: y\n---\nbody\n")
     state = start().get("/api/state")
     assert state["agents"] == [] and "unknown setting foldr" in state["warnings"][0]
+
+
+# --- pictures ---------------------------------------------------------------
+
+
+class Painter(Slow):
+    """Makes pictures; goes silent when asked for "slow"."""
+
+    def do_POST(self):
+        length = int(self.headers["Content-Length"])
+        body = json.loads(self.rfile.peek(length)[:length])
+        self.server.seen.append((self.path, body))
+        if body["prompt"] == "slow":
+            return super().do_POST()
+        self.rfile.read(length)
+        if body["prompt"] == "bad":
+            return self.reply(400, "application/json", b'{"error":"not allowed"}')
+        data = {"data": [{"b64_json": base64.b64encode(PNG).decode()}]}
+        self.reply(200, "application/json", json.dumps(data).encode())
+
+
+def test_picture_is_shown_saved_and_not_sent_to_the_chat_model(start):
+    page = start(handler=Painter, flags={"image_model": "flux"})
+    assert page.get("/api/models")["image_model"] == "flux"
+    events = page.chat(text="a bike", picture=True)
+    assert kinds(events) == ["user", "image"] and events[0]["picture"] == "flux"
+    assert events[1]["kind"] == "png" and base64.b64decode(events[1]["data"]) == PNG
+    path, body = page.llm.seen[-1]
+    assert path == "/v1/images/generations" and (body["model"], body["prompt"]) == ("flux", "a bike")
+    wait_idle(page)
+    assert page.server.session.messages == []
+
+    chat = page.get("/api/library")["current"]
+    page.post("/api/clear", {})
+    assert page.post("/api/open", {"id": chat})[0] == 200
+    assert page.get("/api/state")["log"] == events
+    assert cli.main(["history", "show", chat]) == 0
+
+
+def test_picture_model_must_be_chosen(start):
+    page = start(handler=Painter)
+    events = page.chat(text="x", picture=True)
+    assert kinds(events) == ["user", "error"] and "picture model" in events[1]["text"]
+    assert page.llm.seen == []
+    wait_idle(page)
+    page.post("/api/settings", {"image_model": "flux"})
+    assert kinds(page.chat(text="x", picture=True)) == ["user", "image"]
+
+
+def test_picture_errors(start):
+    page = start(handler=Painter, flags={"image_model": "flux"})
+    events = page.chat(text="bad", picture=True)
+    assert kinds(events) == ["user", "error"] and "not allowed" in events[1]["text"]
+    wait_idle(page)
+    for extra in ({"files": [{"name": "a", "text": "b"}]}, {"skill": "greet"}):
+        assert page.post("/api/chat", {"text": "x", "picture": True} | extra)[0] == 400
+
+
+def test_stop_a_picture(start):
+    page = start(handler=Painter, flags={"image_model": "flux"})
+    threading.Timer(0.5, page.post, ("/api/stop", {})).start()
+    events = page.chat(text="slow", picture=True)
+    assert events[-1] == {"type": "note", "text": "Stopped."}
+    assert page.llm.hung_up.wait(5)

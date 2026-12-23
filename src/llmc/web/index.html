@@ -60,10 +60,15 @@
   </div>
   <form id="composer">
     <div id="chips"></div>
+    <div id="picture-box" hidden>
+      <label for="image-model">Picture model</label>
+      <select id="image-model"></select>
+    </div>
     <label for="text" class="hidden">Message</label>
     <textarea id="text" rows="1" placeholder="Message"></textarea>
     <div class="actions">
       <button id="attach" type="button">Attach files</button>
+      <button id="picture" type="button" aria-pressed="false">Make a picture</button>
       <input id="files" type="file" multiple hidden>
       <span id="status" role="status"></span>
       <button id="stop" type="button" hidden>Stop</button>

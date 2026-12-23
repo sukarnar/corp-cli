@@ -79,6 +79,8 @@ main { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; mi
 .reuse { display: flex; gap: 12px; margin-top: 4px; }
 .reuse button { min-height: 24px; padding: 0; border: 0; background: none; font-size: 12px; color: var(--soft); text-decoration: underline; }
 .reuse button:hover { color: var(--accent); }
+.picture { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.picture img { max-width: 100%; max-height: 70vh; border: 1px solid var(--line); border-radius: 8px; }
 .reply { overflow-wrap: anywhere; }
 .reply > * + * { margin-top: 10px; }
 .reply h3 { font-size: 17px; margin: 18px 0 0; }
@@ -115,6 +117,9 @@ pre code { font: inherit; background: none; padding: 0; }
   width: 100%; resize: none; max-height: 40vh; padding: 10px 12px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--field);
 }
+#picture-box { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--soft); }
+#picture-box select { min-width: 0; color: var(--text); }
+#picture[aria-pressed=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .actions { display: flex; gap: 8px; align-items: center; }
 #status { flex: 1; font-size: 13px; color: var(--soft); text-align: right; }
 #chips { display: flex; flex-wrap: wrap; gap: 6px; }

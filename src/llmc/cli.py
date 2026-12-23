@@ -91,7 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
     gui.set_defaults(run=cmd_gui)
     image = sub.add_parser("image", parents=[conn], help="make a picture with an image model")
     image.add_argument("prompt", nargs="*", help="what to draw; or pipe the text in")
-    image.add_argument("-m", "--model", required=True, help="the image model")
+    image.add_argument("-m", "--image-model", "--model", help="default: image_model in the configuration")
     image.add_argument("-o", "--output", metavar="FILE", help="default: image-DATE-TIME in this folder")
     image.add_argument("-n", "--count", type=int, default=1, help="number of pictures; default: 1")
     image.add_argument("--size", metavar="WxH", help="for example 1024x1024; default: the server's")
@@ -128,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
 def load_config(args: argparse.Namespace) -> config.Config:
     keys = (
         "base_url", "ca_bundle", "ca_only", "client_cert", "client_key", "model", "system",
-        "use_tools", "api_key_header", "history",
+        "use_tools", "api_key_header", "history", "image_model",
     )  # fmt: skip
     return config.load({k: getattr(args, k, None) for k in keys}, args.profile)
 
@@ -338,19 +338,6 @@ def cmd_ask(args) -> int:
     return 0 if done else 1
 
 
-def image_type(data: bytes) -> str | None:
-    """The file extension that fits the content."""
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return ".png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return ".jpg"
-    if data.startswith((b"GIF87a", b"GIF89a")):
-        return ".gif"
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return ".webp"
-    return None
-
-
 def cmd_image(args) -> int:
     cfg = load_config(args)
     text = " ".join(args.prompt)
@@ -358,6 +345,11 @@ def cmd_image(args) -> int:
         text = read_text(sys.stdin.buffer.read(), "piped input").strip()
     if not text:
         raise ConfigError("nothing to draw", 'Try: llmc image "a red bicycle" -m MODEL')
+    if not cfg.image_model:
+        raise ConfigError(
+            "which image model?",
+            'Name it with -m, or set image_model = "NAME" in the configuration file.',
+        )
     if args.count < 1:
         raise ConfigError("--count must be at least 1")
     base = Path(args.output or time.strftime("image-%Y%m%d-%H%M%S"))
@@ -379,13 +371,12 @@ def cmd_image(args) -> int:
     if sys.stderr.isatty():
         note("Making the picture. This can take minutes; Ctrl+C stops waiting.")
     number = 0
-    for kind, data in Client(cfg).images(args.model, text, n=args.count, size=args.size):
+    for kind, value in Client(cfg).images(cfg.image_model, text, n=args.count, size=args.size):
         if kind != "image":
             continue
         number += 1
-        found = image_type(data)
-        if not found:
-            raise LlmcError("the server sent something that is not a PNG, JPEG, WebP or GIF picture")
+        found, data = value
+        found = "." + found.replace("jpeg", "jpg")
         path = target(number, found)
         try:
             with path.open("wb" if args.replace else "xb") as f:
@@ -423,12 +414,16 @@ def print_log(log: list[dict]) -> None:
             extra = [f"[file: {name}]" for name in e.get("files") or []]
             if e.get("skill"):
                 extra.append(f"[skill: {e['skill']}]")
+            if e.get("picture"):
+                extra.append(f"[picture by {e['picture']}]")
             text = " ".join([e["text"], *extra]).strip()
             print(clean("\n> " + text.replace("\n", "\n  ")))
         elif e["type"] == "text":
             print(clean(f"\n{e['text'].strip()}"))
         elif e["type"] == "tool":
             print(clean(f"[{e['name']} {' '.join(e['arguments'].split())[:100]}]"))
+        elif e["type"] == "image":
+            print("[a picture: open this chat in llmc gui to see it]")
         elif e["type"] in ("error", "note"):
             print(clean(f"[{e['text']}]"))
 

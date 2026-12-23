@@ -7,6 +7,7 @@ header, and every API call needs a random token that only the opened page has.
 
 from __future__ import annotations
 
+import base64
 import hmac
 import json
 import secrets
@@ -33,7 +34,7 @@ PAGES = {
 }
 MAX_BODY = 8_000_000
 CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
@@ -82,6 +83,7 @@ class Session:
         self.boxes = {None: Toolbox(cfg, skills, allow, ask=self._ask, crew=self.crew, hub=hub)}
         self.box = self.boxes[None]
         self.model = cfg.model
+        self.image_model = cfg.image_model
         self.use_tools = cfg.use_tools
         self.saved = store.Chat()
         self.saving = cfg.history
@@ -129,7 +131,7 @@ class Session:
         names = self.client.fresh().choices()
         if not self.model and len(names) == 1:
             self.model = names[0]
-        return {"models": names, "model": self.model}
+        return {"models": names, "model": self.model, "image_model": self.image_model}
 
     def check(self) -> dict:
         lines = list(doctor.settings(self.cfg))
@@ -176,6 +178,8 @@ class Session:
             self.use_tools = bool(body["use_tools"])
         if model := body.get("model"):
             self.model = str(model)
+        if model := body.get("image_model"):
+            self.image_model = str(model)
         return {}
 
     def clear(self, _: dict) -> dict:
@@ -299,10 +303,18 @@ class Session:
         self.active = client = self.client.fresh()
         before = len(self.messages)
         box = self.box if self.agent or self.use_tools else None
+        picture = bool(body.get("picture"))
+        if picture and (body.get("files") or body.get("skill")):
+            raise BadRequest("a picture is made from text only")
         text, shown = self._request_text(body, bool(box and box.tools))
+        if picture:
+            shown["picture"] = self.image_model
         self._show({"type": "user", **shown})
         self._save()  # now, so the prompt is kept even if the reply never comes
         try:
+            if picture:
+                self._picture(client, text)
+                return
             if not self.model:
                 raise LlmcError("no model selected", "Choose a model first.")
             system = agent.system_messages(self.cfg, box, self.agent)
@@ -335,13 +347,29 @@ class Session:
         except (Stopped, LlmcError) as e:
             del self.messages[before:]
             if self.stopping.is_set():
-                note = "Stopped. The model will not remember this turn. Finished actions stay done."
+                note = "Stopped." if picture else (
+                    "Stopped. The model will not remember this turn. Finished actions stay done."
+                )
                 self._show({"type": "note", "text": note})
             else:
                 self._show({"type": "error", "text": str(e), "hint": getattr(e, "hint", None)})
         finally:
             self.active = None
             self._save()
+
+    def _picture(self, client: Client, prompt: str) -> None:
+        """Pictures are kept in the log only: the chat model does not get them."""
+        if not self.image_model:
+            raise LlmcError("no picture model selected", "Choose a picture model first.")
+        for kind, value in client.images(self.image_model, prompt):
+            if self.stopping.is_set():
+                raise Stopped
+            if kind == "image":
+                form, data = value
+                encoded = base64.b64encode(data).decode()
+                self._show({"type": "image", "kind": form, "data": encoded, "about": prompt})
+            else:
+                self._emit({"type": "ping"})  # notices when the page has been closed
 
     def _show_tool(self, kind: str, value, helper: str | None = None) -> None:
         self._show(store.tool_event(kind, value, helper))

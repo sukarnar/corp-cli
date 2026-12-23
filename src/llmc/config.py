@@ -23,6 +23,7 @@ SETTINGS = {
     "base_url": str,
     "model": str,
     "models": (list, dict),
+    "image_model": str,
     "system": str,
     "api_key_env": str,
     "api_key_header": str,
@@ -64,6 +65,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # model = "qwen3.5:4b"
 # Models to choose from, instead of all that the server has. Without "model", the first is used.
 # models = ["qwen3.5:4b", "gemma-4-31B"]
+# The model that makes pictures, for "llmc image" and the GUI.
+# image_model = "flux"
 # system = "You are a concise assistant."
 
 # Name of the environment variable that holds the API key. Never put the key here.
@@ -132,6 +135,7 @@ class Config:
     model: str | None = None
     models: list[str] = field(default_factory=list)  # to choose from; empty: ask the server
     model_names: dict[str, str] = field(default_factory=dict)  # what the server calls them
+    image_model: str | None = None  # makes pictures
     system: str | None = None
     api_key_env: str = "LLMC_API_KEY"
     api_key_header: str = "Authorization"
@@ -328,9 +332,11 @@ def _merge(into: dict, layer: dict) -> None:
     if "client_cert" in layer and "client_key" not in layer:
         into.pop("client_key", None)
     # A list of models belongs to its server, and brings its own default.
-    if "models" not in layer and layer.get("base_url", into.get("base_url")) != into.get("base_url"):
-        into.pop("models", None)
-        into.pop("model_names", None)
+    if layer.get("base_url", into.get("base_url")) != into.get("base_url"):
+        into.pop("image_model", None)
+        if "models" not in layer:
+            into.pop("models", None)
+            into.pop("model_names", None)
     if layer.get("models") and "model" not in layer:
         into.pop("model", None)
     into.update(layer)

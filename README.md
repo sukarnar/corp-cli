@@ -83,16 +83,21 @@ llmc image "a red bicycle" -m flux -n 2 --size 1024x1024
 ```
 
 - The server must support the OpenAI-style address `/v1/images/generations`. Chat models cannot be used here, even if they can read pictures.
-- Always name the model with `-m`. If your models have aliases, add the image model to the `[models]` table, below your chat model: `flux = "/genai/flux"`.
+- Name the model with `-m`, or set `image_model = "flux"` in the configuration file, above the first `[section]`. If your models have aliases, add the image model to the `[models]` table, below your chat model: `flux = "/genai/flux"`.
 - Without `-o`, the picture is saved in the current folder as `image-DATE-TIME`. Existing files are kept unless you add `--replace`.
 - Some servers send an address instead of the picture. `llmc` fetches it from your configured server only; for any other server it shows the address and stops.
 - If it takes longer than five minutes, raise `read_timeout` (in seconds) in the configuration file.
 
-The GUI and chat cannot make pictures.
+In the GUI, choose **Make a picture** below the message box, pick the picture model and describe the picture. `image_model` is chosen for you if you set it.
+
+- Each picture is made from your text alone. The image model does not see the chat or earlier pictures, and the chat model does not see the pictures.
+- Pictures are saved with the chat, unencrypted, and deleted with it. **Download** saves one as a file.
+
+`llmc chat` in the terminal cannot make pictures.
 
 ## Graphical interface
 
-`llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, text file attachments and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.
+`llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, [pictures](#pictures), text file attachments and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.
 
 - Tools work in the folder you start it in.
 - Chats are saved and listed on the left; click one to continue it. Under each of your messages, **Use again** puts it back in the message box and **Save prompt** keeps it under a name. See [Saved chats and prompts](#saved-chats-and-prompts).
