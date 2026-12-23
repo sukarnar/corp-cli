@@ -2,18 +2,27 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
-from . import __version__, agent, agents, config, doctor, skills
+from . import __version__, agent, agents, config, doctor, skills, store
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
 from .text import clean, read_text
 from .tools import Toolbox
 
-CHAT_COMMANDS = ("/exit", "/quit", "/clear", "/model", "/tools", "/skills", "/agents", "/agent", "/help")
+CHAT_COMMANDS = (
+    "/exit", "/quit", "/clear", "/model", "/tools", "/skills", "/agents", "/agent", "/help", "/history",
+    "/resume", "/prompts", "/prompt", "/save",
+)  # fmt: skip
 CHAT_HELP = """\
-/clear         forget the conversation
+/clear         start a new chat
+/history       list saved chats; "/history TEXT" searches them
+/resume [ID]   continue a saved chat; without ID the latest
+/save NAME     save your last message as a prompt
+/prompts       list saved prompts
+/prompt NAME [TEXT]  send a saved prompt, followed by TEXT
 /model NAME    switch model
 /tools         list tools
 /skills        list skills
@@ -55,6 +64,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow", action="append", default=[], metavar="TOOL",
         help="let this tool run without asking (repeatable)",
     )  # fmt: skip
+    gen.add_argument(
+        "--no-history", dest="history", action="store_false", default=None,
+        help="do not save this chat",
+    )  # fmt: skip
 
     p = argparse.ArgumentParser(prog="llmc", description="CLI for local and self-hosted LLMs.")
     p.add_argument("--version", action="version", version=f"llmc {__version__}")
@@ -64,9 +77,14 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument("prompt", nargs="*")
     ask.add_argument("-f", "--file", action="append", default=[], help="attach a text file")
     ask.add_argument("--skill", help="use a skill")
+    ask.add_argument("--prompt", dest="saved_prompt", metavar="NAME", help="start with a saved prompt")
     ask.set_defaults(run=cmd_ask)
 
-    sub.add_parser("chat", parents=[conn, gen], help="interactive chat").set_defaults(run=cmd_chat)
+    chat = sub.add_parser("chat", parents=[conn, gen], help="interactive chat")
+    chat.add_argument(
+        "--resume", nargs="?", const="", metavar="ID", help="continue a saved chat; default: the latest"
+    )
+    chat.set_defaults(run=cmd_chat)
     gui = sub.add_parser("gui", parents=[conn, gen], help="open the graphical interface")
     gui.add_argument("--port", type=int, default=0, help="port on this computer; default: any free one")
     gui.add_argument("--no-browser", action="store_true", help="print the address, do not open it")
@@ -76,6 +94,17 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("mcp", parents=[conn], help="check MCP servers").set_defaults(run=cmd_mcp)
     sub.add_parser("agents", parents=[conn], help="list agents").set_defaults(run=cmd_agents)
     sub.add_parser("skills", parents=[conn], help="list skills").set_defaults(run=cmd_skills)
+    past = sub.add_parser("history", help="list, show or delete saved chats")
+    past.add_argument("action", nargs="?", default="list", choices=["list", "show", "delete"])
+    past.add_argument("words", nargs="*", metavar="ID", help="chats; for list: a text to search for")
+    past.add_argument("--all", action="store_true", help="with delete: delete every saved chat")
+    past.set_defaults(run=cmd_history)
+    saved = sub.add_parser("prompts", help="list, show, save or delete saved prompts")
+    saved.add_argument("action", nargs="?", default="list", choices=["list", "show", "save", "delete"])
+    saved.add_argument("name", nargs="?")
+    saved.add_argument("text", nargs="*", help="for save; or pipe the text in")
+    saved.add_argument("--replace", action="store_true", help="with save: replace an existing prompt")
+    saved.set_defaults(run=cmd_prompts)
     sub.add_parser(
         "doctor", parents=[conn], help="check config, certificates and connection"
     ).set_defaults(run=cmd_doctor)
@@ -89,7 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
 def load_config(args: argparse.Namespace) -> config.Config:
     keys = (
         "base_url", "ca_bundle", "ca_only", "client_cert", "client_key", "model", "system",
-        "use_tools", "api_key_header",
+        "use_tools", "api_key_header", "history",
     )  # fmt: skip
     return config.load({k: getattr(args, k, None) for k in keys}, args.profile)
 
@@ -161,7 +190,36 @@ def show_tool(kind: str, value, prefix: str = "") -> None:
             note(clean(f"{prefix}[{outcome}] {result[:300]}"))
 
 
-def respond(client: Client, model: str, messages: list[dict], args, box: Toolbox | None) -> bool:
+class Keeper:
+    """Records the turns of a chat, and saves them unless saving is off."""
+
+    def __init__(self, cfg: config.Config, on: bool, chat: store.Chat | None = None):
+        self.cfg, self.on, self.chat = cfg, on, chat or store.Chat()
+        self.model: str | None = None
+        self.agent: str | None = None
+
+    def begin(self, model: str, agent_name: str | None, text: str, files=(), skill=None) -> None:
+        self.model, self.agent = model, agent_name
+        self.chat.add({"type": "user", "text": text, "files": list(files), "skill": skill})
+        self.save()  # now, so the prompt is kept even if the reply never comes
+
+    def failed(self, e: LlmcError) -> None:
+        self.chat.add({"type": "error", "text": str(e), "hint": e.hint})
+        self.save()
+
+    def save(self) -> None:
+        if not self.on:
+            return
+        try:
+            self.chat.save(self.cfg.base_url, self.model, self.agent)
+        except OSError as e:
+            self.on = False
+            note(clean(f"warning: this chat is not being saved: {e}"))
+
+
+def respond(
+    client: Client, model: str, messages: list[dict], args, box: Toolbox | None, keep: Keeper
+) -> bool:
     """Run one turn and print it. Return whether the model gave an answer."""
     interactive = sys.stdout.isatty() and sys.stderr.isatty()
     status = thinking = answered = False
@@ -200,6 +258,7 @@ def respond(client: Client, model: str, messages: list[dict], args, box: Toolbox
                     note("\n---")
                     thinking = False
                 answered = True
+                keep.chat.add({"type": "text", "text": value})
                 last = value
                 print(clean(value) if sys.stdout.isatty() else value, end="", flush=True)
             elif kind == "truncated":
@@ -207,16 +266,20 @@ def respond(client: Client, model: str, messages: list[dict], args, box: Toolbox
                 note("\n[reply cut off at the token limit]")
             elif kind == "tool":
                 tidy()
+                keep.chat.add(store.tool_event(kind, value))
                 show_tool(kind, value)
             elif kind == "tool_done":
+                keep.chat.add(store.tool_event(kind, value))
                 show_tool(kind, value)
             elif kind == "helper":
                 name, inner, detail = value
+                keep.chat.add(store.tool_event(inner, detail, name))
                 show_tool(inner, detail, f"  {name}: ")
     finally:
         tidy()
     if not answered:
         note("[the model returned no text]")
+        keep.chat.add({"type": "note", "text": "The model returned no text."})
     return answered
 
 
@@ -226,7 +289,10 @@ def cmd_ask(args) -> int:
     persona = agents.get(crew, args.agent) if args.agent else None
     found = find_skills() if args.skill or cfg.use_tools or persona else {}
     skill = skills.get(found, args.skill) if args.skill else None
-    sections = [" ".join(args.prompt)] if args.prompt else []
+    typed = " ".join(args.prompt)
+    if args.saved_prompt:
+        typed = store.prompt(args.saved_prompt, typed)
+    sections = [typed] if typed else []
     for name in args.file:
         try:
             data = Path(name).read_bytes()
@@ -247,7 +313,114 @@ def cmd_ask(args) -> int:
     box = make_toolbox(cfg, found, args, crew, persona)
     messages = agent.system_messages(cfg, box, persona) + [{"role": "user", "content": text}]
     model = args.model or (persona and persona.model) or client.pick_model()
-    return 0 if respond(client, model, messages, args, box) else 1
+    # Scripts would fill the history, so only questions asked by a person are saved.
+    keep = Keeper(cfg, cfg.history and is_person())
+    names = [Path(name).name for name in args.file]
+    keep.begin(model, persona and persona.name, typed, names, args.skill)
+    try:
+        done = respond(client, model, messages, args, box, keep)
+    except LlmcError as e:
+        keep.failed(e)
+        raise
+    if done:
+        keep.chat.messages = [m for m in messages if m["role"] != "system"]
+    keep.save()
+    return 0 if done else 1
+
+
+def is_person() -> bool:
+    return bool(sys.stdin and sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def show_resumed(chat: store.Chat, cfg: config.Config) -> None:
+    note(clean(f"Continuing {chat.info.id}: {chat.info.title}"))
+    if warning := other_server(chat, cfg):
+        note(f"warning: {warning}")
+    start = max((i for i, e in enumerate(chat.log) if e["type"] == "user"), default=0)
+    print_log(chat.log[start:])
+
+
+def other_server(chat: store.Chat, cfg: config.Config) -> str | None:
+    if chat.messages and chat.info.server != cfg.base_url:
+        text = f"this chat was held with {chat.info.server}. Your next message sends all of it to {cfg.base_url}"
+        return clean(text)
+    return None
+
+
+def print_log(log: list[dict]) -> None:
+    for e in log:
+        if e["type"] == "user":
+            extra = [f"[file: {name}]" for name in e.get("files") or []]
+            if e.get("skill"):
+                extra.append(f"[skill: {e['skill']}]")
+            text = " ".join([e["text"], *extra]).strip()
+            print(clean("\n> " + text.replace("\n", "\n  ")))
+        elif e["type"] == "text":
+            print(clean(f"\n{e['text'].strip()}"))
+        elif e["type"] == "tool":
+            print(clean(f"[{e['name']} {' '.join(e['arguments'].split())[:100]}]"))
+        elif e["type"] in ("error", "note"):
+            print(clean(f"[{e['text']}]"))
+
+
+def list_history(search: str = "") -> None:
+    found = store.recent(search)
+    for info in found:
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(info.updated))
+        print(clean(f"{info.id}  {when}  {info.title}" + (f"  [{info.agent}]" if info.agent else "")))
+    if not found:
+        note("No saved chat contains this text." if search else "No saved chats.")
+    elif len(found) == store.SHOWN:
+        note(f"Only the latest {store.SHOWN} are shown. Add a text to search in all of them.")
+
+
+def list_prompts() -> None:
+    found = store.prompts()
+    for name, text in found.items():
+        print(clean(f"{name:<20} {' '.join(text[:200].split())[:80]}"))
+    if not found:
+        note("No saved prompts. Save one with: llmc prompts save NAME TEXT, or /save NAME in chat.")
+
+
+def cmd_history(args) -> int:
+    if args.all and args.action != "delete":
+        raise ConfigError("--all works only with delete")
+    if args.action == "list":
+        list_history(" ".join(args.words))
+    elif args.all:
+        if args.words:
+            raise ConfigError("give either IDs or --all")
+        print(f"Deleted {store.delete_all()} chats")
+    elif not args.words:
+        raise ConfigError("which chat?", f"Try: llmc history {args.action} ID")
+    elif args.action == "show":
+        for chat_id in args.words:
+            print_log(store.load(chat_id).log)
+    else:
+        for chat_id in args.words:
+            store.delete(chat_id)
+            print(f"Deleted {chat_id}")
+    return 0
+
+
+def cmd_prompts(args) -> int:
+    if args.action == "list":
+        list_prompts()
+        return 0
+    if not args.name:
+        raise ConfigError("which prompt?", f"Try: llmc prompts {args.action} NAME")
+    if args.action == "show":
+        print(clean(store.prompt(args.name)))
+    elif args.action == "delete":
+        store.delete_prompt(args.name)
+        print(f"Deleted {args.name}")
+    else:
+        text = " ".join(args.text)
+        if not text and sys.stdin and not sys.stdin.isatty():
+            text = read_text(sys.stdin.buffer.read(), "piped input")
+        store.save_prompt(args.name, text, args.replace)
+        print(f"Saved {args.name}")
+    return 0
 
 
 def cmd_chat(args) -> int:
@@ -255,16 +428,24 @@ def cmd_chat(args) -> int:
     client = Client(cfg)
     found = find_skills()
     crew = find_agents()
-    persona = agents.get(crew, args.agent) if args.agent else None
+    keep = Keeper(cfg, cfg.history, None if args.resume is None else store.load(args.resume))
+    wanted = args.agent or keep.chat.info.agent
+    if wanted and not args.agent and wanted not in crew:
+        note(clean(f"warning: agent {wanted!r} of this chat no longer exists"))
+        wanted = None
+    persona = agents.get(crew, wanted) if wanted else None
     box = make_toolbox(cfg, found, args, crew, persona)
     model = args.model or (persona and persona.model) or client.pick_model()
     start = agent.system_messages(cfg, box, persona)
-    messages = list(start)
-    note(f"{model} at {cfg.base_url}. /help for commands. The conversation is not saved.")
+    messages = start + keep.chat.messages
+    saving = f"Saved in {store.folder('history')}" if keep.on else "This chat is not saved"
+    note(f"{model} at {cfg.base_url}. /help for commands. {saving}.")
     if persona:
         note(describe(persona, box))
     if box:
         note(f"Tools are on, in {box.root}")
+    if args.resume is not None:
+        show_resumed(keep.chat, cfg)
     while True:
         try:
             line = input("\n> ").strip()
@@ -273,13 +454,43 @@ def cmd_chat(args) -> int:
             return 0
         if not line:
             continue
+        typed, skill = line, None
         if line.startswith("/"):
             command, _, arg = line.partition(" ")
             if command in ("/exit", "/quit"):
                 return 0
             if command == "/clear":
                 messages = list(start)
-                note("Conversation cleared.")
+                keep = Keeper(cfg, cfg.history)
+                note("New chat.")
+            elif command == "/history":
+                list_history(arg.strip())
+            elif command == "/resume":
+                try:
+                    keep = Keeper(cfg, cfg.history, store.load(arg.strip()))
+                except LlmcError as e:
+                    show_error(e)
+                    continue
+                messages = start + keep.chat.messages
+                show_resumed(keep.chat, cfg)
+                used = persona and persona.name
+                if keep.chat.info.agent != used:
+                    note(clean(f"This chat used {keep.chat.info.agent or 'no agent'}; now: {used or 'no agent'}."))
+            elif command == "/prompts":
+                list_prompts()
+            elif command == "/save" and arg.strip():
+                try:
+                    store.save_prompt(arg.strip(), keep.chat.last_prompt())
+                    note(f"Saved. Use it with /prompt {arg.strip()}")
+                except LlmcError as e:
+                    show_error(e)
+            elif command == "/prompt" and arg.strip():
+                name, _, more = arg.strip().partition(" ")
+                try:
+                    typed = line = store.prompt(name, more.strip())
+                except LlmcError as e:
+                    show_error(e)
+                    continue
             elif command == "/model" and arg.strip():
                 model = arg.strip()
                 note(f"Now using {model}.")
@@ -303,22 +514,28 @@ def cmd_chat(args) -> int:
             elif command == "/skills":
                 list_skills(found)
             elif command[1:] in found:
-                line = found[command[1:]].prompt(arg.strip())
+                typed, skill = arg.strip(), command[1:]
+                line = found[skill].prompt(typed)
             else:
                 note(CHAT_HELP)
-            if command[1:] not in found or command in CHAT_COMMANDS:
+            if not skill and not (command == "/prompt" and arg.strip()):
                 continue
         before = len(messages)
         messages.append({"role": "user", "content": line})
         done = False
+        keep.begin(model, persona and persona.name, typed, skill=skill)
         try:
-            done = respond(client, model, messages, args, box)
+            done = respond(client, model, messages, args, box, keep)
         except KeyboardInterrupt:
             note("[stopped; this turn was dropped, but finished actions are not undone]")
+            keep.chat.add({"type": "note", "text": "Stopped. The model will not remember this turn."})
         except LlmcError as e:
             show_error(e)
+            keep.failed(e)
         if not done:
             del messages[before:]  # keep user and assistant turns alternating
+        keep.chat.messages = messages[len(start) :]
+        keep.save()
 
 
 def list_tools(box: Toolbox) -> None:

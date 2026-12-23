@@ -243,6 +243,11 @@ function show(event) {
     openTools = [];
     const extra = [event.skill && `Skill: ${event.skill}`, ...event.files.map((f) => `File: ${f}`)].filter(Boolean);
     node = el("div", { className: "user" }, el("p", { textContent: event.text }), ...extra.map((t) => el("small", { textContent: t })));
+    if (event.text.trim()) {
+      node.append(el("div", { className: "reuse" },
+        el("button", { type: "button", textContent: "Use again", onclick: () => compose(event.text) }),
+        el("button", { type: "button", textContent: "Save prompt", onclick: () => namePrompt(event.text) })));
+    }
   } else if (event.type === "tool") {
     node = fold(`${event.agent ? `${event.agent}: ` : ""}${event.name} ${event.arguments}`, event.arguments);
     if (event.agent) node.classList.add("helper");
@@ -269,6 +274,7 @@ function setBusy(value) {
   $("stop").disabled = false;
   $("clear").disabled = value;
   $("agent").disabled = value;
+  $("chats").disabled = value;
   status(value ? "Working…" : "");
 }
 
@@ -306,6 +312,7 @@ async function send(event) {
     const hadFocus = document.activeElement === document.body || document.activeElement === $("stop");
     setBusy(false);
     if (hadFocus) $("text").focus();
+    await loadLibrary();
   }
 }
 
@@ -342,6 +349,57 @@ const attach = attempt(async (chosen) => {
       chips();
     }
   }
+});
+
+// --- Saved chats and prompts ---
+
+function compose(text) {
+  const box = $("text");
+  box.value = box.value.trim() ? `${text}\n\n${box.value}` : text;
+  grow();
+  box.focus();
+}
+
+function namePrompt(text) {
+  $("prompt-name").value = "";
+  $("prompt-text").textContent = text;
+  $("naming-error").textContent = "";
+  $("naming").showModal();
+}
+
+function savedRow(label, detail, open, remove) {
+  const main = el("button", { type: "button", className: "open", title: label, onclick: open },
+    el("span", { textContent: label }), el("small", { textContent: detail }));
+  return el("div", { className: "row" }, main,
+    el("button", { type: "button", className: "remove", title: "Delete", ariaLabel: `Delete ${label}`, textContent: "✕", onclick: remove }));
+}
+
+const loadLibrary = attempt(async () => {
+  const { history: on, current, chats, prompts } = await get("library");
+  $("history-off").hidden = on;
+  $("chats").replaceChildren(...chats.map((c) => {
+    const when = new Date(c.updated * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    const row = savedRow(c.title, c.agent ? `${when}, ${c.agent}` : when, attempt(async () => {
+      const { notes } = await (await api("open", { id: c.id })).json();
+      await start();
+      for (const text of notes) show({ type: "error", text });
+      $("scroll").scrollTop = $("scroll").scrollHeight;
+      $("text").focus();
+    }), attempt(async () => {
+      if (!confirm(`Delete the chat "${c.title}"? This cannot be undone.`)) return;
+      await api("forget", { id: c.id });
+      await (c.id === current ? start() : loadLibrary());
+    }));
+    if (c.id === current) row.firstChild.ariaCurrent = "true";
+    return row;
+  }));
+  if (!chats.length) $("chats").textContent = "None yet.";
+  $("prompts").replaceChildren(...prompts.map((p) => savedRow(p.name, p.text.slice(0, 200), () => compose(p.text), attempt(async () => {
+    if (!confirm(`Delete the prompt "${p.name}"? This cannot be undone.`)) return;
+    await api("delete-prompt", { name: p.name });
+    await loadLibrary();
+  }))));
+  if (!prompts.length) $("prompts").textContent = "None yet. Choose Save prompt under one of your messages.";
 });
 
 // --- Side panel ---
@@ -410,6 +468,7 @@ const start = attempt(async () => {
     setBusy(true);
     status("A reply is being written in another window");
   } else setBusy(false);
+  await loadLibrary();
   await loadModels();
 });
 
@@ -430,7 +489,20 @@ $("clear").onclick = attempt(async () => {
   $("log").replaceChildren();
   last = null;
   $("text").focus();
+  await loadLibrary();
 });
+$("naming-cancel").onclick = () => $("naming").close();
+$("naming-form").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await api("save-prompt", { name: $("prompt-name").value, text: $("prompt-text").textContent });
+  } catch (error) {
+    $("naming-error").textContent = [error.message, error.hint].filter(Boolean).join(". ");
+    return;
+  }
+  $("naming").close();
+  await loadLibrary();
+};
 $("model").onchange = attempt((e) => api("settings", { model: e.target.value }));
 $("tools").onchange = attempt((e) => api("settings", { use_tools: e.target.checked }));
 $("agent").onchange = attempt(async (e) => {

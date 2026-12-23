@@ -23,6 +23,9 @@ llmc ask "Explain mutual TLS in two sentences"
 llmc ask "Review this" -f app.py
 git diff | llmc ask "Write a commit message"
 llmc chat
+llmc chat --resume                            # continue the latest chat
+llmc history                                  # list saved chats
+llmc prompts                                  # list saved prompts
 llmc chat --tools                             # let the model read files, edit, run commands
 llmc ask "Bob" --skill greet                  # use a skill
 llmc ask "Review app.py" --agent reviewer      # use a named agent
@@ -36,10 +39,34 @@ With no configuration it talks to Ollama at `http://127.0.0.1:11434/v1`. If the 
 `llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, text file attachments and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.
 
 - Tools work in the folder you start it in.
-- It holds one conversation, kept in memory only. Reloading the page keeps it, unless a reply is being written: that reply is stopped. Quitting with Ctrl+C in the terminal ends it.
+- Chats are saved and listed on the left; click one to continue it. Under each of your messages, **Use again** puts it back in the message box and **Save prompt** keeps it under a name. See [Saved chats and prompts](#saved-chats-and-prompts).
+- Reloading the page keeps the conversation, unless a reply is being written: that reply is stopped.
 - Certificates and the server address are shown but not edited here. Change them in the configuration file and restart.
 - The page is served by `llmc` on `127.0.0.1` only and loads nothing from the internet. The address contains a random key, new at every start, that gives access to the conversation and tools, so do not share it.
 - `--no-browser` prints the address without opening it. `--port` sets a fixed port.
+
+## Saved chats and prompts
+
+Chats from `llmc chat` and `llmc gui`, and questions you type for `llmc ask`, are saved on this computer. `ask` saves nothing when its input or output is piped or redirected, as in scripts.
+
+| In the terminal | In `llmc chat` | |
+|---|---|---|
+| `llmc history` | `/history` | List the latest 50 chats, with their IDs |
+| `llmc history list invoice` | `/history invoice` | Find chats whose prompts or replies contain a text |
+| `llmc history show ID` | | Print a chat |
+| `llmc chat --resume ID` | `/resume ID` | Continue a chat; without an ID, the latest |
+| `llmc history delete ID` or `--all` | | Delete chats |
+| `llmc prompts` | `/prompts` | List saved prompts |
+| `llmc prompts save NAME "text"` | `/save NAME` | Save a prompt; in chat, your last message |
+| `llmc ask --prompt NAME "more text"` | `/prompt NAME more text` | Use a saved prompt, with your own text after it |
+| `llmc prompts show NAME`, `delete NAME` | | Print or delete a prompt |
+
+- Chats are in `~/.llmc/history`, prompts in `~/.llmc/prompts` as text files you can edit. If `LLMC_CONFIG` is set, both folders are next to that file.
+- **Chats are not encrypted.** They contain your prompts, attached files, replies and everything tools returned, such as file contents and database rows. They stay until you delete them.
+- To save nothing, use `--no-history` for one session or set `history = false` in the configuration file. This does not delete older chats.
+- Continuing a chat sends all of it to the server you use now. `llmc` warns if that is not the server the chat was held with.
+- Continuing a chat uses its agent again, but not its model or tool setting. Approvals are not remembered.
+- If a reply fails or is stopped, your prompt is still saved, but the model does not remember that turn.
 
 ## Tools
 
@@ -311,6 +338,7 @@ allowed_hosts = ["llm.corp.example", "127.0.0.1"]
 disabled_tools = ["run_command"]
 mcp = "managed"        # only MCP servers from this file; "off" for none
 mcp_read_only = true   # force read_only on every MCP server
+history = false        # never save chats
 ```
 
 Make that folder writable by administrators only; Windows does not do this by default. Tools defined in this file replace user tools of the same name. `[policy]` prevents mistakes, but a determined user can bypass any client-side check, so enforce access on the network too.
@@ -320,7 +348,7 @@ Make that folder writable by administrators only; Windows does not do this by de
 - Certificate and host name checks cannot be turned off. The minimum is TLS 1.2.
 - Plain `http://` is refused except to this computer, unless `allow_plain_http = true`.
 - Redirects and proxy variables are ignored: prompts go only to the configured host.
-- API keys are read from the environment only. Prompts and replies are not saved or logged by llmc.
+- API keys are read from the environment only. Chats are saved unencrypted in your own user folder, unless you or IT turn this off.
 - Commands and custom tools do not get the API key or key password variables.
 - A `.pfx` key is briefly written to a temporary file, encrypted with a random one-time passphrase, because Python can only load keys from files.
 

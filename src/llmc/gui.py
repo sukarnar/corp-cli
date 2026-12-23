@@ -17,7 +17,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, agent, agents, doctor
+from . import __version__, agent, agents, doctor, store
 from .client import Client
 from .config import Config
 from .errors import LlmcError
@@ -55,7 +55,7 @@ class BadRequest(Exception):
 
 
 class Session:
-    """The one conversation, and its settings. A page reload shows it again."""
+    """The open conversation, and its settings. A page reload shows it again."""
 
     def __init__(
         self,
@@ -83,8 +83,8 @@ class Session:
         self.box = self.boxes[None]
         self.model = cfg.model
         self.use_tools = cfg.use_tools
-        self.messages: list[dict] = []
-        self.log: list[dict] = []  # what the page shows
+        self.saved = store.Chat()
+        self.saving = cfg.history
         self.busy = threading.Lock()
         self.stopping = threading.Event()
         self.send: Callable[[dict], None] = lambda event: None
@@ -93,6 +93,15 @@ class Session:
         if start_agent:
             self._choose(start_agent)
             self.model = start_model or self.model
+
+    @property
+    def messages(self) -> list[dict]:
+        return self.saved.messages
+
+    @property
+    def log(self) -> list[dict]:
+        """What the page shows."""
+        return self.saved.log
 
     def state(self) -> dict:
         return {
@@ -173,10 +182,66 @@ class Session:
         if not self.busy.acquire(blocking=False):
             raise BadRequest("stop the current reply first")
         try:
-            self.messages, self.log = [], []
+            self.saved = store.Chat()
+            self.saving = self.cfg.history
         finally:
             self.busy.release()
         return {}
+
+    def library(self) -> dict:
+        """The saved chats and prompts."""
+        return {
+            "history": self.cfg.history,
+            "current": self.saved.info.id,
+            "chats": [vars(info) for info in store.recent()],
+            "prompts": [{"name": n, "text": t} for n, t in store.prompts().items()],
+        }
+
+    def open(self, body: dict) -> dict:
+        """Continue a saved chat, with the agent it used."""
+        if not self.busy.acquire(blocking=False):
+            raise BadRequest("stop the current reply first")
+        try:
+            chat = store.load(str(body.get("id") or "-"))
+            notes = []
+            if chat.messages and chat.info.server != self.cfg.base_url:
+                notes.append(
+                    f"This chat was held with {chat.info.server}. "
+                    f"Your next message sends all of it to {self.cfg.base_url}."
+                )
+            if chat.info.agent and chat.info.agent not in self.crew:
+                notes.append(f"The agent {chat.info.agent} of this chat no longer exists.")
+                self._choose(None)
+            else:
+                self._choose(chat.info.agent)
+            self.saved, self.saving = chat, self.cfg.history
+        finally:
+            self.busy.release()
+        return {"notes": notes}
+
+    def forget(self, body: dict) -> dict:
+        chat_id = str(body.get("id") or "-")
+        if chat_id == self.saved.info.id:
+            self.clear({})
+        store.delete(chat_id)
+        return {}
+
+    def save_prompt(self, body: dict) -> dict:
+        store.save_prompt(str(body.get("name") or ""), str(body.get("text") or ""))
+        return {}
+
+    def delete_prompt(self, body: dict) -> dict:
+        store.delete_prompt(str(body.get("name") or ""))
+        return {}
+
+    def _save(self) -> None:
+        if not self.saving:
+            return
+        try:
+            self.saved.save(self.cfg.base_url, self.model, self.agent.name if self.agent else None)
+        except OSError as e:
+            self.saving = False
+            self._show({"type": "error", "text": f"This chat is not being saved: {e}", "hint": None})
 
     def stop(self, _: dict | None = None) -> dict:
         if self.busy.locked():
@@ -223,11 +288,7 @@ class Session:
             self.stop()
 
     def _show(self, event: dict) -> None:
-        last = self.log[-1] if self.log else {}
-        if event["type"] in ("text", "thinking") and last.get("type") == event["type"]:
-            last["text"] += event["text"]
-        else:
-            self.log.append(dict(event) if "text" in event else event)
+        self.saved.add(event)
         self._emit(event)
 
     def chat(self, body: dict, send: Callable[[dict], None]) -> None:
@@ -240,6 +301,7 @@ class Session:
         box = self.box if self.agent or self.use_tools else None
         text, shown = self._request_text(body, bool(box and box.tools))
         self._show({"type": "user", **shown})
+        self._save()  # now, so the prompt is kept even if the reply never comes
         try:
             if not self.model:
                 raise LlmcError("no model selected", "Choose a model first.")
@@ -267,7 +329,7 @@ class Session:
             if self.stopping.is_set():
                 raise Stopped
             if answered:
-                self.messages = messages[len(system) :]
+                self.saved.messages = messages[len(system) :]
             else:
                 self._show({"type": "note", "text": "The model returned no text."})
         except (Stopped, LlmcError) as e:
@@ -279,13 +341,10 @@ class Session:
                 self._show({"type": "error", "text": str(e), "hint": getattr(e, "hint", None)})
         finally:
             self.active = None
+            self._save()
 
     def _show_tool(self, kind: str, value, helper: str | None = None) -> None:
-        if kind == "tool":
-            event = {"name": value["name"], "arguments": value["arguments"], "agent": helper}
-        else:
-            event = {"status": value[1], "text": value[2]}
-        self._show({"type": kind, **event})
+        self._show(store.tool_event(kind, value, helper))
 
     def _request_text(self, body: dict, tools: bool) -> tuple[str, dict]:
         text = body.get("text") or ""
@@ -387,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
             self._run(session.state)
         elif self.path == "/api/models":
             self._run(session.models)
+        elif self.path == "/api/library":
+            self._run(session.library)
         elif self.path == "/api/check":
             self._run(session.check)
         else:
@@ -412,6 +473,10 @@ class Handler(BaseHTTPRequestHandler):
             "/api/clear": session.clear,
             "/api/stop": session.stop,
             "/api/answer": session.answer,
+            "/api/open": session.open,
+            "/api/forget": session.forget,
+            "/api/save-prompt": session.save_prompt,
+            "/api/delete-prompt": session.delete_prompt,
         }
         if self.path == "/api/chat":
             self._chat(body)

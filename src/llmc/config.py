@@ -27,6 +27,7 @@ SETTINGS = {
     "api_key_header": str,
     "allow_plain_http": bool,
     "use_tools": bool,
+    "history": bool,
     "connect_timeout": (int, float),
     "read_timeout": (int, float),
 }
@@ -66,6 +67,9 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # Let the model use tools (same as --tools). See "llmc tools" for the list.
 # use_tools = false
+
+# Save chats in the "history" folder next to this file, so you can continue them.
+# history = true
 
 # connect_timeout = 10
 # read_timeout = 300
@@ -125,6 +129,7 @@ class Config:
     api_key_header: str = "Authorization"
     allow_plain_http: bool = False
     use_tools: bool = False
+    history: bool = True
     connect_timeout: float = 10
     read_timeout: float = 300
     ca_bundle: str | None = None
@@ -232,15 +237,17 @@ def _flatten(table: dict, where: str, base: Path) -> dict:
 
 
 def _policy(policy: object, path: Path) -> dict:
-    known = ("allowed_hosts", "disabled_tools", "mcp", "mcp_read_only")
+    known = ("allowed_hosts", "disabled_tools", "mcp", "mcp_read_only", "history")
     if not isinstance(policy, dict) or not policy.keys() <= set(known):
         raise ConfigError(f"{path}: [policy] may contain only {', '.join(known)}")
     if policy.get("mcp", "off") not in ("managed", "off"):
         raise ConfigError(f'{path}: [policy] mcp must be "managed" or "off"')
     if not isinstance(policy.get("mcp_read_only", False), bool):
         raise ConfigError(f"{path}: [policy] mcp_read_only must be true or false")
+    if policy.get("history", False) is not False:
+        raise ConfigError(f"{path}: [policy] history can only be false")
     for key, value in policy.items():
-        if key.startswith("mcp"):
+        if key.startswith("mcp") or key == "history":
             continue
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise ConfigError(f"{path}: [policy] {key} must be a list of names")
@@ -350,6 +357,8 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
     _merge(merged, env)
     _merge(merged, {k: v for k, v in (flags or {}).items() if v is not None})
 
+    if "history" in rules:
+        merged["history"] = rules.pop("history")
     if rules.get("mcp") == "off":
         servers = {}
     if rules.get("mcp_read_only"):
