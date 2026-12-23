@@ -37,7 +37,7 @@ def turn(
     on a run_agent call, its tool events come as "helper" (agent name, kind, value).
     """
     if box:
-        box.model = model
+        box.model = client.real_name(model)
     for _ in range(MAX_STEPS):
         yield "waiting", None
         parts: list[str] = []

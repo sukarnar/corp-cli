@@ -59,13 +59,18 @@ models = ["gemma-4-31B", "qwen3.5-4b"]
 
 `llmc` fills in the model you choose. It cannot find out which models exist, so the list is needed. `llmc doctor` checks the address of every model in it.
 
-The name in the address must also be the name the server expects in requests. If `llmc doctor` says that the server uses another name, give that model a profile with the full address and the server's name:
+If the address has a short alias and the server expects another name in the request, use a `[models]` table instead of the list, with the alias on the left:
 
 ```toml
-[profiles.gemma]
-base_url = "https://llm.corp.example/gemma/v1"
-model = "google/gemma-4-31B-it"
+base_url = "https://llm.corp.example/{model}/v1"
+model = "gemma"    # the default; without this line, the first in the table
+
+[models]
+gemma = "/genai/gemma-4-31B"
+"qwen-3.5" = "/genai/qwen3.5-4b"    # quotes, because of the dot
 ```
+
+You then choose models by alias everywhere: in the GUI, with `-m gemma` and in agent files. A table goes below all settings that are not in a `[section]`. If `llmc doctor` says that a model calls itself something else, put that name on the right.
 
 ## Graphical interface
 

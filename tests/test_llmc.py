@@ -379,6 +379,47 @@ def test_address_per_model(tmp_path, run, serve):
     assert code == 1 and "calls itself test-model" in out and "another name than b" in err
 
 
+ALIASES = 'model = "q.5"\n[models]\ngemma = "/genai/test-model"\n"q.5" = "/genai/q"\n'
+
+
+def test_alias_in_the_address(tmp_path, run, serve):
+    srv = serve(tls=False)
+    base = srv.url.replace("/v1", "/{model}/v1")
+    write_user(tmp_path, f'base_url = "{base}"\n{ALIASES}')
+    assert run("models")[1].split() == ["gemma", "q.5"]
+    for args in ([], ["-m", "gemma"], ["-m", "/genai/test-model"]):
+        assert run("ask", "hi", *args)[0] == 0
+    gemma = ("/gemma/v1/chat/completions", "/genai/test-model")
+    assert [(p, b["model"]) for p, _, b in srv.seen] == [
+        ("/q.5/v1/chat/completions", "/genai/q"), gemma, gemma,
+    ]  # fmt: skip
+    code, out, err = run("doctor")
+    assert code == 1 and "calls itself test-model" in out and "/genai/q" in err
+    write_user(tmp_path, f'base_url = "{base}"\n[models]\ngemma = "test-model"\n')
+    code, out, _ = run("doctor")
+    assert code == 0 and "answers as test-model" in out
+
+
+def test_aliases_belong_to_their_layer(tmp_path):
+    write_user(
+        tmp_path,
+        f'{ALIASES}[profiles.list]\nmodels = ["gemma"]\n'
+        '[profiles.server]\nbase_url = "https://other.test/v1"\n'
+        '[profiles.table.models]\nx = "/genai/x"\n',
+    )
+    assert config.load().model_names == {"gemma": "/genai/test-model", "q.5": "/genai/q"}
+    assert config.load(profile="list").model_names == {}
+    assert config.load(profile="server").model_names == {}
+    table = config.load(profile="table")
+    assert (table.model, table.model_names) == ("x", {"x": "/genai/x"})
+
+
+def test_alias_with_a_dot_needs_quotes(tmp_path, run):
+    write_user(tmp_path, '[models]\nqwen-3.5 = "/genai/q"\n')
+    code, _, err = run("models")
+    assert code == 2 and "in quotes" in err
+
+
 def test_address_per_model_needs_a_list(tmp_path, run, serve):
     base = serve(tls=False).url.replace("/v1", "/{model}/v1")
     code, _, err = run("ask", "hi", "--base-url", base)

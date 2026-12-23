@@ -22,7 +22,7 @@ DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"  # Ollama
 SETTINGS = {
     "base_url": str,
     "model": str,
-    "models": list,
+    "models": (list, dict),
     "system": str,
     "api_key_env": str,
     "api_key_header": str,
@@ -58,7 +58,8 @@ TEMPLATE = """\
 
 # Any OpenAI-compatible endpoint, including the /v1 part.
 base_url = "http://127.0.0.1:11434/v1"
-# If each model has its own address, put {model} where its name goes, and list the models below:
+# If each model has its own address, put {model} where its name goes, and list the models below
+# or in a [models] table; see the README.
 # base_url = "https://llm.corp.example/{model}/v1"
 # model = "qwen3.5:4b"
 # Models to choose from, instead of all that the server has. Without "model", the first is used.
@@ -130,6 +131,7 @@ class Config:
     base_url: str = DEFAULT_BASE_URL
     model: str | None = None
     models: list[str] = field(default_factory=list)  # to choose from; empty: ask the server
+    model_names: dict[str, str] = field(default_factory=dict)  # what the server calls them
     system: str | None = None
     api_key_env: str = "LLMC_API_KEY"
     api_key_header: str = "Authorization"
@@ -246,9 +248,15 @@ def _flatten(table: dict, where: str, base: Path) -> dict:
     if not isinstance(tls, dict):
         raise ConfigError(f"{where}: tls must be a table")
     out = _check(table, SETTINGS, where) | _check(tls, TLS_SETTINGS, f"{where} [tls]")
-    names = out.get("models", [])
-    if not all(isinstance(name, str) and name for name in names):
-        raise ConfigError(f"{where}: models must be a list of names")
+    if "models" in out:
+        names = out["models"]
+        real = names if isinstance(names, dict) else {}
+        if not all(isinstance(name, str) and name for name in [*names, *real.values()]):
+            raise ConfigError(
+                f"{where}: models must be a list of names, or a table of alias = name",
+                'Put aliases that contain a dot in quotes: "gemma-3.1" = "NAME"',
+            )
+        out["models"], out["model_names"] = list(names), real
     for key in PATHS:
         if out.get(key):
             # Relative paths are relative to the config file, not the shell's folder.
@@ -322,6 +330,7 @@ def _merge(into: dict, layer: dict) -> None:
     # A list of models belongs to its server, and brings its own default.
     if "models" not in layer and layer.get("base_url", into.get("base_url")) != into.get("base_url"):
         into.pop("models", None)
+        into.pop("model_names", None)
     if layer.get("models") and "model" not in layer:
         into.pop("model", None)
     into.update(layer)

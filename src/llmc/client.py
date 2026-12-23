@@ -83,11 +83,18 @@ class Client:
             hint = "The server may require a client certificate: set tls.client_cert (or --cert)."
         return ConnectError(f"connection to {where} failed: {e or type(e).__name__}", hint)
 
+    def real_name(self, model: str) -> str:
+        """The name the server expects for a model of the configuration."""
+        return self.cfg.model_names.get(model, model)
+
     def _path(self, model: str | None) -> str:
         base = self.url.path.rstrip("/")
         if self.cfg.per_model:
             if not model or model in (".", ".."):
                 raise ConfigError(f"{model!r} cannot be used as {{model}} in base_url")
+            if model not in self.cfg.model_names:  # the real name was given: use its alias
+                aliases = {real: alias for alias, real in self.cfg.model_names.items()}
+                model = aliases.get(model, model)
             base = base.replace("{model}", quote(model, safe=""))
         return base
 
@@ -224,7 +231,7 @@ class Client:
             worker.abort()
 
     def _chat(self, model: str, messages: list[dict], **options) -> Iterator[tuple[str, Any]]:
-        body = {"model": model, "messages": messages, "stream": True}
+        body = {"model": self.real_name(model), "messages": messages, "stream": True}
         body |= {k: v for k, v in options.items() if v is not None}
         try:
             conn, resp = self._request("POST", "/chat/completions", body, model)

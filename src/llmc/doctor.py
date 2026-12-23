@@ -33,13 +33,18 @@ def connection(client: Client) -> Iterator[tuple[str, str]]:
     models: list[str] = []
     wanted = list(dict.fromkeys(filter(None, [client.cfg.model, *client.cfg.models])))
     each: list[tuple[str, str]] = []
+    other: list[str] = []
     try:
         if client.cfg.per_model and wanted:
             for name in wanted:
                 try:
                     found = client.models_at(name)
-                    calls = "" if name in found else f", but calls itself {', '.join(found) or '(nothing)'}"
-                    each.append((name, f"answers{calls}"))
+                    real = client.real_name(name)
+                    if real in found:
+                        each.append((name, "answers" if real == name else f"answers as {real}"))
+                    else:
+                        other.append(name)
+                        each.append((name, f"answers, but calls itself {', '.join(found) or '(nothing)'}"))
                 except LlmcError as e:
                     each.append((name, f"failed: {e}"))
                     failure = failure or e
@@ -60,12 +65,12 @@ def connection(client: Client) -> Iterator[tuple[str, str]]:
     if failure:
         raise failure
     if each:
-        if other := [name for name, result in each if result != "answers"]:
+        if other:
             raise LlmcError(
-                f"the server uses another name than {', '.join(other)}",
+                f"the server uses another name than {', '.join(map(client.real_name, other))}",
                 "It may refuse requests under your name. See \"One address per model\" in the README.",
             )
         return
     yield "Models", ", ".join(models) or "(none)"
-    if missing := [name for name in wanted if name not in models]:
+    if missing := [name for name in wanted if client.real_name(name) not in models]:
         raise LlmcError(f"configured model {', '.join(map(repr, missing))} is not on this server")
