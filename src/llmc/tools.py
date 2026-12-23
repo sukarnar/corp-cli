@@ -520,7 +520,7 @@ class Toolbox:
         proc = subprocess.Popen(
             argv,
             cwd=self.root,
-            env=environment({self.cfg.api_key_env.upper()}),
+            env=environment(self.cfg.key_names),
             stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

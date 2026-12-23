@@ -41,6 +41,15 @@ class Client:
         other.tls_info, other._sock, other._aborted, other._worker = None, None, False, None
         return other
 
+    def for_audio(self) -> Client:
+        """A client for the speech model, which can be on another server."""
+        other, cfg = self.fresh(), self.cfg.for_audio()
+        if cfg is not self.cfg:
+            cfg.check_endpoint()
+            other.cfg, other.url = cfg, urlsplit(cfg.base_url)
+            other.context = (self.context or tls.build_context(cfg)) if cfg.is_tls else None
+        return other
+
     def abort(self) -> None:
         """Stop the current chat request, from any thread, and hang up on the server."""
         self._aborted = True
@@ -151,10 +160,16 @@ class Client:
             )
         if 300 <= resp.status < 400:
             return LlmcError(message, f"Redirects are not followed ({resp.getheader('Location')}).")
+        if resp.status in (400, 422) and "transcri" in path.rpartition("/")[2]:
+            hint = f"If the server wants another field than {self.cfg.audio_field!r}, set audio_field."
+            return LlmcError(message, hint)
         if resp.status == 413:
             return LlmcError(message, "This is more than the server accepts. Split the file or make it smaller.")
         if resp.status == 400 and "tool" in detail.lower():
             return LlmcError(message, "This model or server may not support tools: use --no-tools.")
+        if resp.status == 404 and "transcri" in path.rpartition("/")[2]:
+            address = f"{self.url.scheme}://{self.url.netloc}{path}"
+            return LlmcError(message, f"Check audio_base_url and the model name. The address was {address}")
         if resp.status == 404 and self.cfg.per_model:
             address = f"{self.url.scheme}://{self.url.netloc}{path}"
             return LlmcError(message, f"Check the model name. The address was {address}")
@@ -301,15 +316,22 @@ class Client:
 
     def _transcribe(self, model: str, name: str, data: bytes, **options) -> Iterator[tuple[str, Any]]:
         fields = {"model": self.real_name(model)}
-        form = Form(fields | {k: v for k, v in options.items() if v is not None}, name, data)
+        form = Form(fields | {k: v for k, v in options.items() if v is not None}, name, data, self.cfg.audio_field)
+        path = "" if self.cfg.audio_base_url else "/audio/transcriptions"
         try:
-            conn, resp = self._request("POST", "/audio/transcriptions", form, model)
+            conn, resp = self._request("POST", path, form, model)
             try:
                 reply = resp.read().decode("utf-8")
                 if "text/plain" not in (resp.getheader("Content-Type") or ""):
-                    reply = json.loads(reply)["text"]
+                    reply = json.loads(reply)
             finally:
                 conn.close()
+            if isinstance(reply, dict):
+                named = [reply.get(key) for key in ("text", "transcription", "transcript")]
+                found = next((value for value in named if isinstance(value, str)), None)
+                if found is None:
+                    raise LlmcError(f"the reply has no text, only: {', '.join(map(str, reply)) or '(nothing)'}")
+                reply = found
             yield "text", reply.strip()
         except (OSError, http.client.HTTPException) as e:
             raise self._errors(e) from None
@@ -383,7 +405,7 @@ def _image_type(data: bytes) -> str | None:
 class Form:
     """A form with one file, the way browsers send it."""
 
-    def __init__(self, fields: dict[str, str], name: str, data: bytes):
+    def __init__(self, fields: dict[str, str], name: str, data: bytes, field: str):
         mark = secrets.token_hex(16)
         self.type = f"multipart/form-data; boundary={mark}"
         head = "".join(
@@ -391,7 +413,7 @@ class Form:
             for key, value in fields.items()
         )
         name = name.replace('"', "%22").replace("\r", "%0D").replace("\n", "%0A")
-        head += f'--{mark}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+        head += f'--{mark}\r\nContent-Disposition: form-data; name="{field}"; filename="{name}"\r\n'
         head += "Content-Type: application/octet-stream\r\n\r\n"
         self.data = head.encode("utf-8", "replace") + data + f"\r\n--{mark}--\r\n".encode()
 

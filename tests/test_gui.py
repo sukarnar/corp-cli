@@ -460,3 +460,14 @@ def test_dictation_returns_text_and_keeps_nothing(start):
     for bad in ({}, {"name": "a"}, recording(b"")):
         assert page.post("/api/dictate", bad)[0] == 400
     assert page.raw("POST", "/api/dictate", recording(), headers={}).status == 401
+
+
+def test_speech_on_another_server(start, serve):  # noqa: F811
+    speech = serve(tls=False)
+    speech.item = {"text": "from the other server"}
+    page = start("ok", handler=Scripted, flags={"audio_model": "w", "audio_base_url": speech.url})
+    assert page.post("/api/dictate", recording()) == (200, {"text": "from the other server"})
+    assert page.llm.seen == []
+    events = page.chat(text="Sum up", audio=[recording()])
+    assert kinds(events) == ["user", "transcript", "text"]
+    assert len(speech.seen) == 2 and len(page.llm.seen) == 1

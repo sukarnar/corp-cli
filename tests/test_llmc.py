@@ -103,7 +103,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers["Content-Length"]))
-        if self.path.endswith("/audio/transcriptions"):
+        if "/transcri" in self.path or self.path.endswith("/audio/transcriptions"):
             head = f"Content-Type: {self.headers['Content-Type']}\r\n\r\n".encode()
             form = email.message_from_bytes(head + raw, policy=email.policy.HTTP)
             parts = {p.get_param("name", header="content-disposition"): p for p in form.iter_parts()}
@@ -656,3 +656,73 @@ def test_transcribe_errors(serve, run, tmp_path):
     code, out, err = run(*base, "-m", "w")
     assert (code, out) == (1, "") and "no speech" in err
     assert run("transcribe", tmp_path / "none.wav", "-m", "w", "--base-url", srv.url)[0] == 1
+
+
+def test_speech_on_another_server(serve, run, pki, tmp_path, monkeypatch):
+    main, speech = serve(tls=False), serve(mtls=True)
+    (tmp_path / "a.wav").write_bytes(SOUND)
+    pem = {k: (pki / k).as_posix() for k in ("ca.pem", "client.pem", "client.key")}
+    # Another host name than the main server's, so another key.
+    write_user(
+        tmp_path,
+        f'base_url = "{main.url.replace("127.0.0.1", "localhost")}"\napi_key_header = "api_key"\n'
+        f'audio_base_url = "{speech.url}/audio/transcriptions/"\naudio_model = "w"\n'
+        '[models]\nchat = "/genai/chat"\nw = "/genai/whisper"\n'
+        f'[tls]\nca_bundle = "{pem["ca.pem"]}"\nclient_cert = "{pem["client.pem"]}"\nclient_key = "{pem["client.key"]}"\n',
+    )
+    monkeypatch.setenv("LLMC_API_KEY", "main-key")
+    code, _, err = run("transcribe", tmp_path / "a.wav")
+    assert code == 0, err
+    path, headers, parts = speech.seen[-1]
+    assert path == "/v1/audio/transcriptions" and "main-key" not in str(headers)
+    assert parts["model"].get_payload(decode=True) == b"/genai/whisper"
+    monkeypatch.setenv("LLMC_AUDIO_API_KEY", "speech-key")
+    assert run("transcribe", tmp_path / "a.wav")[0] == 0
+    assert speech.seen[-1][1]["api_key"] == "speech-key"
+    assert main.seen == []
+    assert "LLMC_AUDIO_API_KEY" in run("config", "show")[1] + run("doctor")[1]
+    # --base-url names the server for this command.
+    assert run("transcribe", tmp_path / "a.wav", "--base-url", main.url)[0] == 0
+    assert main.seen[-1][0] == "/v1/audio/transcriptions"
+
+
+def test_speech_address_rules(tmp_path):
+    base = {"base_url": "https://llm.corp.example/{model}/v1"}
+    same = config.load(base | {"audio_base_url": "https://llm.corp.example/ears/v1"}).for_audio()
+    assert (same.api_key_env, same.per_model) == ("LLMC_API_KEY", False)
+    other = config.load(base | {"audio_base_url": "https://speech.corp.example/v1"})
+    assert other.for_audio().api_key_env == "LLMC_AUDIO_API_KEY"
+    assert other.key_names == {"LLMC_API_KEY", "LLMC_AUDIO_API_KEY"}
+    chosen = config.load(base | {"audio_base_url": "https://s.example/v1", "audio_api_key_env": "LLMC_API_KEY"})
+    assert chosen.for_audio().api_key_env == "LLMC_API_KEY"
+
+
+@pytest.mark.parametrize("policy", ["", '[policy]\nallowed_hosts = ["127.0.0.1"]\n'])
+def test_speech_address_is_checked(serve, run, tmp_path, policy):
+    (tmp_path / "managed.toml").write_text(policy)
+    scheme = "https" if policy else "http"
+    write_user(tmp_path, f'audio_base_url = "{scheme}://speech.test/v1"\naudio_model = "w"\n')
+    (tmp_path / "a.wav").write_bytes(SOUND)
+    code, _, err = run("transcribe", tmp_path / "a.wav")
+    assert code == 2 and ("policy" if policy else "unencrypted") in err
+
+
+def test_speech_at_its_own_endpoint(serve, run, tmp_path):
+    srv = serve(tls=False)
+    (tmp_path / "a.wav").write_bytes(SOUND)
+    here = srv.url.removesuffix("/v1")
+    write_user(
+        tmp_path,
+        f'base_url = "{here}/{{model}}/v1"\naudio_base_url = "{here}/transcribe"\naudio_model = "w"\n'
+        'audio_field = "audio"\n[models]\nchat = "/genai/chat"\nw = "/genai/whisper"\n',
+    )
+    for reply in ({"text": "hi"}, {"transcription": "hi"}, {"text": None, "transcript": "hi"}, "hi"):
+        srv.item = reply
+        code, out, err = run("transcribe", tmp_path / "a.wav")
+        assert (code, out) == (0, "hi\n"), err
+        path, _, parts = srv.seen[-1]
+        assert path == "/transcribe" and parts["audio"].get_payload(decode=True) == SOUND
+        assert parts["model"].get_payload(decode=True) == b"/genai/whisper"
+    srv.item = {"result": "hi", "language": "en"}
+    code, _, err = run("transcribe", tmp_path / "a.wav")
+    assert code == 1 and "result, language" in err

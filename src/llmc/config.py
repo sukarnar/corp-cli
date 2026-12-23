@@ -11,7 +11,7 @@ import os
 import re
 import sys
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -25,6 +25,10 @@ SETTINGS = {
     "models": (list, dict),
     "image_model": str,
     "audio_model": str,
+    "audio_base_url": str,
+    "audio_field": str,
+    "audio_api_key_env": str,
+    "audio_api_key_header": str,
     "system": str,
     "api_key_env": str,
     "api_key_header": str,
@@ -70,6 +74,11 @@ base_url = "http://127.0.0.1:11434/v1"
 # image_model = "flux"
 # The model that turns speech into text, for "llmc transcribe" and the GUI.
 # audio_model = "whisper"
+# Only if the speech model is on another server or address than base_url:
+# audio_base_url = "https://speech.corp.example/v1"
+# audio_field = "file"    # what the server calls the recording
+# audio_api_key_env = "LLMC_AUDIO_API_KEY"
+# audio_api_key_header = "Authorization"
 # system = "You are a concise assistant."
 
 # Name of the environment variable that holds the API key. Never put the key here.
@@ -140,6 +149,10 @@ class Config:
     model_names: dict[str, str] = field(default_factory=dict)  # what the server calls them
     image_model: str | None = None  # makes pictures
     audio_model: str | None = None  # turns speech into text
+    audio_base_url: str | None = None  # its server, if not base_url
+    audio_field: str = "file"  # the form field with the recording
+    audio_api_key_env: str | None = None
+    audio_api_key_header: str | None = None
     system: str | None = None
     api_key_env: str = "LLMC_API_KEY"
     api_key_header: str = "Authorization"
@@ -165,6 +178,30 @@ class Config:
     @property
     def api_key(self) -> str | None:
         return (os.environ.get(self.api_key_env) or "").strip() or None
+
+    @property
+    def key_names(self) -> set[str]:
+        """The variables that hold keys, to be kept from other programs."""
+        return {self.api_key_env.upper(), self.for_audio().api_key_env.upper()}
+
+    def for_audio(self) -> Config:
+        """The settings for requests to the speech model. base_url is then the full address."""
+        if not self.audio_base_url:
+            return self
+        url = self.audio_base_url.rstrip("/")
+        if "transcri" not in url.rpartition("/")[2]:  # such as /transcribe: already complete
+            url += "/audio/transcriptions"
+        # The key of one server is never sent to another, unless the user says so.
+        try:
+            same = urlsplit(url).hostname == urlsplit(self.base_url).hostname
+        except ValueError:
+            same = False
+        return replace(
+            self,
+            base_url=url,
+            api_key_env=self.audio_api_key_env or (self.api_key_env if same else "LLMC_AUDIO_API_KEY"),
+            api_key_header=self.audio_api_key_header or self.api_key_header,
+        )
 
     @property
     def is_tls(self) -> bool:
@@ -338,7 +375,8 @@ def _merge(into: dict, layer: dict) -> None:
     # A list of models belongs to its server, and brings its own default.
     if layer.get("base_url", into.get("base_url")) != into.get("base_url"):
         into.pop("image_model", None)
-        into.pop("audio_model", None)
+        if not into.get("audio_base_url"):
+            into.pop("audio_model", None)
         if "models" not in layer:
             into.pop("models", None)
             into.pop("model_names", None)

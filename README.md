@@ -107,11 +107,27 @@ llmc ask "List the decisions and action items" -f meeting.txt
 
 - The server must support the OpenAI-style address `/v1/audio/transcriptions`. It decides which formats and sizes it accepts; `llmc` sends the file as it is.
 - Name the model with `-m`, or set `audio_model = "whisper"` in the configuration file, above the first `[section]`. If your models have aliases, add it to the `[models]` table too.
+- If the speech model has its own server or address, see [below](#a-separate-server-for-speech).
 - Without `-o`, the text is printed. `--language en` helps if the language is detected wrongly.
 
 In the GUI, attach the recording like any file and pick the speech model. Send it alone to get the text, or with a question, such as "Summarize this", to have the chat model answer it. The text is saved with the chat; the recording is not. Recordings can be 100 MB together, if your server accepts that.
 
 To talk instead of typing, choose **Speak**, say your message and choose **Done**. The text appears in the message box, where you can correct it, choose a model and send it. Nothing is sent to the chat model before that, and the sound is not saved. With `audio_model` set, you never have to pick the speech model. The browser asks for permission to use the microphone, and can remember it only if the address stays the same: start with `llmc gui --port 8765`. One message can be ten minutes long.
+
+### A separate server for speech
+
+If the speech model is not at `base_url`, give its address in the configuration file, above the first `[section]`:
+
+```toml
+audio_base_url = "https://speech.corp.example/transcribe"
+audio_model = "whisper"
+```
+
+- An address that ends in a name like `/transcribe` is used as it is. To any other, such as `https://speech.corp.example/v1`, `llmc` adds `/audio/transcriptions`. `{model}` works as in `base_url`.
+- The recording is sent as the form field `file`, with the model name as `model`. If the server wants another name for the recording, set it: `audio_field = "audio"`. The reply can be plain text, or JSON with `text`, `transcription` or `transcript`.
+- On the same host as `base_url`, the same key is used. For another host, put its key in the `LLMC_AUDIO_API_KEY` environment variable. To use your normal key there too, set `audio_api_key_env = "LLMC_API_KEY"`.
+- The key is sent in the same header as for `base_url`, unless you set `audio_api_key_header`.
+- The `[tls]` settings apply to both servers. If IT set `allowed_hosts`, the speech host must be in it.
 
 ## Graphical interface
 
@@ -466,7 +482,7 @@ Make that folder writable by administrators only; Windows does not do this by de
 
 - Certificate and host name checks cannot be turned off. The minimum is TLS 1.2.
 - Plain `http://` is refused except to this computer, unless `allow_plain_http = true`.
-- Redirects and proxy variables are ignored: prompts go only to the configured host.
+- Redirects and proxy variables are ignored: prompts go only to the configured host, and recordings to the one in `audio_base_url` if you set it.
 - API keys are read from the environment only. Chats are saved unencrypted in your own user folder, unless you or IT turn this off.
 - Commands and custom tools do not get the API key or key password variables.
 - A `.pfx` key is briefly written to a temporary file, encrypted with a random one-time passphrase, because Python can only load keys from files.

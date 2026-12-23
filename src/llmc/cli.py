@@ -417,7 +417,9 @@ def cmd_transcribe(args) -> int:
         raise ConfigError(f"{source} is empty")
     if sys.stderr.isatty():
         note("Transcribing. This can take minutes; Ctrl+C stops waiting.")
-    pieces = Client(cfg).transcribe(cfg.audio_model, source.name, data, language=args.language)
+    if args.base_url:  # names the server for this command
+        cfg.audio_base_url = None
+    pieces = Client(cfg).for_audio().transcribe(cfg.audio_model, source.name, data, language=args.language)
     text = "".join(value for kind, value in pieces if kind == "text")
     if not text:
         note("[no speech found]")

@@ -358,7 +358,7 @@ class Hub:
     """All configured servers, shared by every agent in one run."""
 
     def __init__(self, cfg):
-        hidden = {cfg.api_key_env.upper()}
+        hidden = cfg.key_names
         self.servers = {n: Server(n, spec, hidden) for n, spec in cfg.mcp_servers.items()}
         self.failed: dict[str, LlmcError] = {}
 

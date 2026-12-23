@@ -77,6 +77,7 @@ class Session:
         self.skills = skills
         self.options = options
         self.client = Client(cfg)  # loads certificates once; asks for a key password if needed
+        self.speech = self.client.for_audio()
         self.active: Client | None = None
         self.crew = crew or {}
         self.allow = allow
@@ -330,7 +331,9 @@ class Session:
                 self._picture(client, text)
                 return
             if recordings:
-                heard = self._transcribe(client, recordings)
+                self.active = self.speech.fresh()
+                heard = self._transcribe(self.active, recordings)
+                self.active = client
                 if not files and not body.get("skill") and not body.get("text", "").strip():
                     # Nothing was asked, so the text is the answer. It can be discussed next.
                     request = f"Transcribe {', '.join(shown['files'])}."
@@ -399,7 +402,7 @@ class Session:
         [(name, data)] = self._recordings({"audio": [body]})
         if not self.audio_model:
             raise LlmcError("no speech model selected", "Choose a speech model first.")
-        pieces = self.client.fresh().transcribe(self.audio_model, name, data)
+        pieces = self.speech.fresh().transcribe(self.audio_model, name, data)
         return {"text": "".join(value for kind, value in pieces if kind == "text")}
 
     def _transcribe(self, client: Client, recordings: list[tuple[str, bytes]]) -> list[dict]:
