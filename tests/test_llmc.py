@@ -1,5 +1,6 @@
 """End-to-end tests against a real TLS server using throwaway certificates."""
 
+import base64
 import datetime as dt
 import io
 import ipaddress
@@ -21,6 +22,7 @@ from cryptography.x509.oid import NameOID
 from llmc import cli, config
 
 PEM = ser.Encoding.PEM
+PNG = b"\x89PNG\r\n\x1a\n..."
 
 
 def make_cert(cn, issuer=None, ca=False, days=90, san=True):
@@ -94,11 +96,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(401, "application/json", b'{"error":{"message":"bad key"}}')
         if self.server.mode == "redirect":
             return self.reply(302, "text/plain", b"", Location="https://evil.test/v1/models")
+        if self.path.startswith("/files/"):
+            return self.reply(200, "image/png", PNG)
         self.reply(200, "application/json", b'{"data":[{"id":"test-model"}]}')
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.seen.append((self.path, dict(self.headers), body))
+        if self.path.endswith("/images/generations"):
+            if self.server.mode == "strict" and "response_format" in body:
+                return self.reply(400, "application/json", b'{"error":"Unknown parameter: response_format"}')
+            item = self.server.item or {"b64_json": base64.b64encode(PNG).decode()}
+            data = {"data": [item] * body.get("n", 1)}
+            return self.reply(200, "application/json", json.dumps(data).encode())
         if self.server.mode == "json":
             msg = {"choices": [{"message": {"content": "whole"}, "finish_reason": "stop"}]}
             return self.reply(200, "application/json", json.dumps(msg).encode())
@@ -124,7 +134,7 @@ def serve(pki):
 
     def start(cert="server", mtls=False, tls=True, mode="", tls12=False):
         srv = Server(("127.0.0.1", 0), Handler)
-        srv.mode, srv.seen = mode, []
+        srv.mode, srv.seen, srv.item = mode, [], None
         if tls:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(pki / f"{cert}.pem", pki / f"{cert}.key")
@@ -478,3 +488,80 @@ def test_config_init_is_valid_and_safe(run):
     assert run("config", "init")[0] == 0
     assert run("config", "show")[0] == 0
     assert run("config", "init")[0] == 2
+
+
+# --- pictures ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["", "strict"])
+def test_image(serve, run, pki, tmp_path, mode):
+    srv = serve(mtls=True, mode=mode)
+    certs = ["--ca", pki / "ca.pem", "--cert", pki / "client.pem", "--key", pki / "client.key"]
+    file = tmp_path / "bike.png"
+    args = ["image", "a red", "bicycle", "-m", "flux", "--size", "64x64", "-o", file, "--base-url", srv.url]
+    code, out, err = run(*args, *certs)
+    assert code == 0, err
+    assert out.strip() == str(file) and file.read_bytes() == PNG and err == ""
+    body = srv.seen[-1][2]
+    assert (body["model"], body["prompt"], body["size"]) == ("flux", "a red bicycle", "64x64")
+    assert ("response_format" in body) == (mode == "")
+
+    asked = len(srv.seen)
+    code, _, err = run(*args, *certs)
+    assert code == 2 and "--replace" in err and len(srv.seen) == asked
+    assert run(*args, *certs, "--replace")[0] == 0
+
+
+def test_image_names(serve, run, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    base = ["image", "x", "-m", "flux", "--base-url", serve(tls=False).url]
+    code, out, _ = run(*base, "-n", "2", "-o", "a.png")
+    assert code == 0 and out.split() == ["a-1.png", "a-2.png"]
+    code, out, _ = run(*base)
+    assert code == 0 and out.startswith("image-") and out.strip().endswith(".png")
+    code, _, err = run(*base, "-o", "b.jpg")
+    assert code == 0 and "PNG" in err
+    code, _, err = run(*base, "-o", "missing/b.png")
+    assert code == 2 and "does not exist" in err
+
+
+def test_image_by_address(serve, run, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LLMC_API_KEY", "k3y")
+    srv, other = serve(tls=False), serve(tls=False)
+    args = ["image", "x", "-m", "flux", "--base-url", srv.url, "-o", "a.png", "--replace"]
+    here = srv.url.removesuffix("/v1")
+    for url in ("/files/a b.png?sig=1", f"{here}/files/a%20b.png?sig=1"):
+        srv.item = {"url": url}
+        code, _, err = run(*args)
+        assert code == 0, err
+        assert srv.seen[-1][0] == "/files/a%20b.png?sig=1"
+        assert (tmp_path / "a.png").read_bytes() == PNG
+    srv.item = {"url": "data:image/png;base64," + base64.b64encode(PNG).decode()}
+    assert run(*args)[0] == 0
+    for url in (other.url + "/files/a.png", "https://evil.test/files/a.png"):
+        srv.item = {"url": url}
+        code, _, err = run(*args)
+        assert code == 1 and "another server" in err and url in err
+    assert other.seen == []
+
+
+def test_image_bad_replies(serve, run, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    srv = serve(tls=False)
+    args = ["image", "x", "-m", "flux", "--base-url", srv.url]
+    for item in ({"b64_json": base64.b64encode(b"<html>").decode()}, {"other": 1}, {"url": 3}):
+        srv.item = item
+        code, _, err = run(*args)
+        assert code == 1 and "error:" in err
+    assert not list(tmp_path.glob("image-*"))
+
+
+def test_image_uses_the_alias(serve, run, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    srv = serve(tls=False)
+    url = srv.url.replace("/v1", "/{model}/v1")
+    write_user(tmp_path, f'base_url = "{url}"\n[models]\nchat = "/genai/chat"\npics = "/genai/flux"\n')
+    code, _, err = run("image", "x", "-m", "pics")
+    assert code == 0, err
+    assert srv.seen[-1][0] == "/pics/v1/images/generations" and srv.seen[-1][2]["model"] == "/genai/flux"

@@ -89,6 +89,14 @@ def build_parser() -> argparse.ArgumentParser:
     gui.add_argument("--port", type=int, default=0, help="port on this computer; default: any free one")
     gui.add_argument("--no-browser", action="store_true", help="print the address, do not open it")
     gui.set_defaults(run=cmd_gui)
+    image = sub.add_parser("image", parents=[conn], help="make a picture with an image model")
+    image.add_argument("prompt", nargs="*", help="what to draw; or pipe the text in")
+    image.add_argument("-m", "--model", required=True, help="the image model")
+    image.add_argument("-o", "--output", metavar="FILE", help="default: image-DATE-TIME in this folder")
+    image.add_argument("-n", "--count", type=int, default=1, help="number of pictures; default: 1")
+    image.add_argument("--size", metavar="WxH", help="for example 1024x1024; default: the server's")
+    image.add_argument("--replace", action="store_true", help="replace existing files")
+    image.set_defaults(run=cmd_image)
     models = sub.add_parser("models", parents=[conn], help="list models")
     models.add_argument("--all", action="store_true", help="ask the server, even if you configured a list")
     models.set_defaults(run=cmd_models)
@@ -328,6 +336,66 @@ def cmd_ask(args) -> int:
         keep.chat.messages = [m for m in messages if m["role"] != "system"]
     keep.save()
     return 0 if done else 1
+
+
+def image_type(data: bytes) -> str | None:
+    """The file extension that fits the content."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+def cmd_image(args) -> int:
+    cfg = load_config(args)
+    text = " ".join(args.prompt)
+    if not text and sys.stdin and not sys.stdin.isatty():
+        text = read_text(sys.stdin.buffer.read(), "piped input").strip()
+    if not text:
+        raise ConfigError("nothing to draw", 'Try: llmc image "a red bicycle" -m MODEL')
+    if args.count < 1:
+        raise ConfigError("--count must be at least 1")
+    base = Path(args.output or time.strftime("image-%Y%m%d-%H%M%S"))
+
+    def target(number: int, kind: str) -> Path:
+        several = f"-{number}" if args.count > 1 or number > 1 else ""
+        return base.with_name(f"{base.stem}{several}{base.suffix or kind}")
+
+    # Checked first: making a picture can take minutes.
+    if not base.parent.is_dir():
+        raise ConfigError(f"the folder {base.parent} does not exist")
+    if base.is_dir():
+        raise ConfigError(f"{base} is a folder", "Give a file name, such as picture.png")
+    if base.suffix and not args.replace:
+        for number in range(1, args.count + 1):
+            if target(number, "").exists():
+                raise ConfigError(f"{target(number, '')} already exists", "Use --replace to replace it.")
+
+    if sys.stderr.isatty():
+        note("Making the picture. This can take minutes; Ctrl+C stops waiting.")
+    number = 0
+    for kind, data in Client(cfg).images(args.model, text, n=args.count, size=args.size):
+        if kind != "image":
+            continue
+        number += 1
+        found = image_type(data)
+        if not found:
+            raise LlmcError("the server sent something that is not a PNG, JPEG, WebP or GIF picture")
+        path = target(number, found)
+        try:
+            with path.open("wb" if args.replace else "xb") as f:
+                f.write(data)
+        except OSError as e:
+            raise LlmcError(f"cannot write {path}: {e.strerror or e}") from None
+        print(path)
+        if path.suffix.lower().replace("jpeg", "jpg") != found:
+            note(f"warning: the content of {path} is {found[1:].upper()}, whatever its name says")
+    return 0
 
 
 def is_person() -> bool:

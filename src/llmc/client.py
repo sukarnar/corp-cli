@@ -6,6 +6,7 @@ variables, so prompts go to the configured host and nowhere else.
 
 from __future__ import annotations
 
+import base64
 import copy
 import http.client
 import json
@@ -13,9 +14,9 @@ import queue
 import socket
 import ssl
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from . import __version__, tls
 from .config import Config
@@ -99,9 +100,11 @@ class Client:
         return base
 
     def _request(self, method: str, path: str, body: dict | None = None, model: str | None = None):
-        headers = {"Accept": "application/json", "User-Agent": f"llmc/{__version__}"}
+        return self._send(method, self._path(model) + path, body)
+
+    def _send(self, method: str, path: str, body: dict | None = None, accept: str = "application/json"):
+        headers = {"Accept": accept, "User-Agent": f"llmc/{__version__}"}
         headers |= self.cfg.key_header()
-        path = self._path(model) + path
         data = None
         if body is not None:
             data = json.dumps(body).encode()
@@ -194,6 +197,15 @@ class Client:
         "text" and "thinking" carry text, "truncated" nothing, and "tool_calls",
         sent once at the end, the complete list of calls. "idle" comes about once
         a second while the server is silent.
+        """
+        return self._pump(lambda worker: worker._chat(model, messages, **options))
+
+    def images(self, model: str, prompt: str, **options) -> Iterator[tuple[str, Any]]:
+        """Yield ("image", bytes) for each picture, and "idle" while waiting."""
+        return self._pump(lambda worker: worker._images(model, prompt, **options))
+
+    def _pump(self, work: Callable[[Client], Iterator[tuple[str, Any]]]) -> Iterator[tuple[str, Any]]:
+        """Pass on the pieces of a request, with "idle" about once a second of silence.
 
         The network is read in another thread: on Windows a blocked read cannot be
         interrupted, neither by Ctrl+C nor by shutting down the socket.
@@ -203,7 +215,7 @@ class Client:
 
         def read() -> None:
             try:
-                for piece in worker._chat(model, messages, **options):
+                for piece in work(worker):
                     pieces.put(piece)
                 pieces.put(None)
             except BaseException as e:
@@ -249,6 +261,54 @@ class Client:
         except (ValueError, KeyError, TypeError, AttributeError):
             raise LlmcError("the server sent a reply llmc could not understand") from None
 
+    def _images(self, model: str, prompt: str, **options) -> Iterator[tuple[str, Any]]:
+        body = {"model": self.real_name(model), "prompt": prompt}
+        body |= {k: v for k, v in options.items() if v is not None}
+        try:
+            try:
+                reply = self._post_image(body | {"response_format": "b64_json"}, model)
+            except LlmcError as e:
+                if "response_format" not in str(e):
+                    raise
+                reply = self._post_image(body, model)  # some models refuse this option
+            if not reply["data"]:
+                raise LlmcError("the server returned no image")
+            for item in reply["data"]:
+                if encoded := item.get("b64_json"):
+                    yield "image", _decode(encoded)
+                else:
+                    yield "image", self._download(item["url"])
+        except (OSError, http.client.HTTPException) as e:
+            raise self._errors(e) from None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise LlmcError("the server sent a reply llmc could not understand") from None
+
+    def _post_image(self, body: dict, model: str) -> dict:
+        conn, resp = self._request("POST", "/images/generations", body, model)
+        try:
+            return json.loads(resp.read())
+        finally:
+            conn.close()
+
+    def _download(self, url: str) -> bytes:
+        """Fetch a picture, over the configured connection only."""
+        if url.startswith("data:"):
+            return _decode(url)
+        there = urlsplit(urljoin(self.cfg.base_url, url))
+        usual = {"https": 443, "http": 80}
+        ours = self.url.port or usual[self.url.scheme]
+        if there.hostname != self.url.hostname or (there.port or ours) != ours:
+            raise LlmcError(
+                f"the picture is on another server, which llmc does not contact: {url}",
+                "Open the address in your browser, if you trust it.",
+            )
+        path = quote(there.path or "/", safe="/%:@!$&'()*+,;=~") + (f"?{there.query}" if there.query else "")
+        conn, resp = self._send("GET", path, accept="*/*")
+        try:
+            return resp.read()
+        finally:
+            conn.close()
+
     @staticmethod
     def _stream(resp: http.client.HTTPResponse) -> Iterator[tuple[str, Any]]:
         finished = False
@@ -269,6 +329,10 @@ class Client:
         if not finished:
             raise ConnectError("the server closed the connection before the reply was complete")
         yield from calls.done()
+
+
+def _decode(text: str) -> bytes:
+    return base64.b64decode(text.partition(",")[2] if text.startswith("data:") else text)
 
 
 class ToolCalls:

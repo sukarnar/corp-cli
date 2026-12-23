@@ -29,6 +29,7 @@ llmc prompts                                  # list saved prompts
 llmc chat --tools                             # let the model read files, edit, run commands
 llmc ask "Bob" --skill greet                  # use a skill
 llmc ask "Review app.py" --agent reviewer      # use a named agent
+llmc image "a red bicycle" -m flux -o bike.png  # make a picture
 llmc gui                                      # graphical interface in your browser
 ```
 
@@ -71,6 +72,23 @@ gemma = "/genai/gemma-4-31B"
 ```
 
 You then choose models by alias everywhere: in the GUI, with `-m gemma` and in agent files. A table goes below all settings that are not in a `[section]`. If `llmc doctor` says that a model calls itself something else, put that name on the right.
+
+## Pictures
+
+If your server has an image model, such as FLUX or Stable Diffusion, `llmc image` makes a picture and saves it:
+
+```
+llmc image "a red bicycle, watercolour" -m flux -o bike.png
+llmc image "a red bicycle" -m flux -n 2 --size 1024x1024
+```
+
+- The server must support the OpenAI-style address `/v1/images/generations`. Chat models cannot be used here, even if they can read pictures.
+- Always name the model with `-m`. If your models have aliases, add the image model to the `[models]` table, below your chat model: `flux = "/genai/flux"`.
+- Without `-o`, the picture is saved in the current folder as `image-DATE-TIME`. Existing files are kept unless you add `--replace`.
+- Some servers send an address instead of the picture. `llmc` fetches it from your configured server only; for any other server it shows the address and stops.
+- If it takes longer than five minutes, raise `read_timeout` (in seconds) in the configuration file.
+
+The GUI and chat cannot make pictures.
 
 ## Graphical interface
 
