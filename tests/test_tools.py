@@ -323,3 +323,11 @@ def test_tool_call_fragments():
     calls.add([{"index": 0, "id": "b", "function": {"name": "y", "arguments": {"k": 1}}}])
     [(_, done)] = calls.done()
     assert [(c["name"], c["arguments"]) for c in done] == [("x", "{}"), ("y", '{"k": 1}')]
+
+
+@pytest.mark.parametrize("name,size", [("big.csv", 2_000_001), (".env", 5)])
+def test_a_named_file_that_cannot_be_searched_is_an_error(llm, work, name, size):
+    (work / name).write_text("x" * size)
+    _, results = llm([("search_files", {"text": "x", "path": name}), ("search_files", {"text": "x"})], "ok")
+    assert results[0].startswith("Error:") and "No matches" not in results[0]
+    assert not results[1].startswith("Error:")  # a search through a folder still skips it

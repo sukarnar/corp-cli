@@ -435,9 +435,11 @@ class Toolbox:
             try:
                 real = self._path(str(file), reading=True)  # a link may lead elsewhere
                 if self._secret(file) or self._secret(real):
-                    continue
+                    raise ToolError(f"{file.name} may hold secrets and is not searched")
                 content = self._text(real)
             except (ToolError, LlmcError, OSError):
+                if base.is_file():  # asked for by name, so "No matches" would be wrong
+                    raise
                 continue  # binary, too large, unreadable or outside
             shown = file.name if base.is_file() else file.relative_to(base).as_posix()
             for number, line in enumerate(content.splitlines(), 1):

@@ -263,9 +263,9 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
     source = Path(__file__).parent.parent / "examples" / "agents"
     shutil.copytree(source, tmp_path / ".llmc" / "agents")
     found, warnings = agents.discover()
-    assert set(found) == {"reviewer", "fixer"} and warnings == []
+    assert set(found) == {"reviewer", "fixer", "email-reader", "email-checker"} and warnings == []
     for a in found.values():
-        assert set(tools.Toolbox(config.load(), {}, only=a.tools).tools) == set(a.tools)
+        assert set(tools.Toolbox(config.load(), {}, only=a.tools, crew=found).tools) == set(a.tools)
     assert not {"write_file", "edit_file", "run_command"} & set(found["reviewer"].tools)
 
 
