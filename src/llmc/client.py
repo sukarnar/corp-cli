@@ -11,6 +11,7 @@ import copy
 import http.client
 import json
 import queue
+import secrets
 import socket
 import ssl
 import threading
@@ -99,14 +100,21 @@ class Client:
             base = base.replace("{model}", quote(model, safe=""))
         return base
 
-    def _request(self, method: str, path: str, body: dict | None = None, model: str | None = None):
+    def _request(
+        self, method: str, path: str, body: dict | Form | None = None, model: str | None = None
+    ):
         return self._send(method, self._path(model) + path, body)
 
-    def _send(self, method: str, path: str, body: dict | None = None, accept: str = "application/json"):
+    def _send(
+        self, method: str, path: str, body: dict | Form | None = None, accept: str = "application/json"
+    ):
         headers = {"Accept": accept, "User-Agent": f"llmc/{__version__}"}
         headers |= self.cfg.key_header()
         data = None
-        if body is not None:
+        if isinstance(body, Form):
+            data = body.data
+            headers["Content-Type"] = body.type
+        elif body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         conn = self._connect()
@@ -143,6 +151,8 @@ class Client:
             )
         if 300 <= resp.status < 400:
             return LlmcError(message, f"Redirects are not followed ({resp.getheader('Location')}).")
+        if resp.status == 413:
+            return LlmcError(message, "This is more than the server accepts. Split the file or make it smaller.")
         if resp.status == 400 and "tool" in detail.lower():
             return LlmcError(message, "This model or server may not support tools: use --no-tools.")
         if resp.status == 404 and self.cfg.per_model:
@@ -203,6 +213,10 @@ class Client:
     def images(self, model: str, prompt: str, **options) -> Iterator[tuple[str, Any]]:
         """Yield ("image", (type, bytes)) for each picture, and "idle" while waiting."""
         return self._pump(lambda worker: worker._images(model, prompt, **options))
+
+    def transcribe(self, model: str, name: str, data: bytes, **options) -> Iterator[tuple[str, Any]]:
+        """Yield ("text", what is said in the recording), and "idle" while waiting."""
+        return self._pump(lambda worker: worker._transcribe(model, name, data, **options))
 
     def _pump(self, work: Callable[[Client], Iterator[tuple[str, Any]]]) -> Iterator[tuple[str, Any]]:
         """Pass on the pieces of a request, with "idle" about once a second of silence.
@@ -285,6 +299,23 @@ class Client:
         except (ValueError, KeyError, TypeError, AttributeError):
             raise LlmcError("the server sent a reply llmc could not understand") from None
 
+    def _transcribe(self, model: str, name: str, data: bytes, **options) -> Iterator[tuple[str, Any]]:
+        fields = {"model": self.real_name(model)}
+        form = Form(fields | {k: v for k, v in options.items() if v is not None}, name, data)
+        try:
+            conn, resp = self._request("POST", "/audio/transcriptions", form, model)
+            try:
+                reply = resp.read().decode("utf-8")
+                if "text/plain" not in (resp.getheader("Content-Type") or ""):
+                    reply = json.loads(reply)["text"]
+            finally:
+                conn.close()
+            yield "text", reply.strip()
+        except (OSError, http.client.HTTPException) as e:
+            raise self._errors(e) from None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise LlmcError("the server sent a reply llmc could not understand") from None
+
     def _post_image(self, body: dict, model: str) -> dict:
         conn, resp = self._request("POST", "/images/generations", body, model)
         try:
@@ -347,6 +378,22 @@ def _image_type(data: bytes) -> str | None:
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp"
     return None
+
+
+class Form:
+    """A form with one file, the way browsers send it."""
+
+    def __init__(self, fields: dict[str, str], name: str, data: bytes):
+        mark = secrets.token_hex(16)
+        self.type = f"multipart/form-data; boundary={mark}"
+        head = "".join(
+            f'--{mark}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
+            for key, value in fields.items()
+        )
+        name = name.replace('"', "%22").replace("\r", "%0D").replace("\n", "%0A")
+        head += f'--{mark}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+        head += "Content-Type: application/octet-stream\r\n\r\n"
+        self.data = head.encode("utf-8", "replace") + data + f"\r\n--{mark}--\r\n".encode()
 
 
 class ToolCalls:

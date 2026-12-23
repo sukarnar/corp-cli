@@ -16,6 +16,7 @@ const token = sessionStorage.getItem("token") || "";
 
 let skill = null;
 let files = [];
+let sounds = []; // recordings to turn into text
 let busy = false;
 let picture = false; // the next message describes a picture
 
@@ -271,6 +272,8 @@ function show(event) {
     openTools.push(node);
   } else if (event.type === "approval") {
     node = approval(event);
+  } else if (event.type === "transcript") {
+    node = el("details", { className: "fold", open: true }, el("summary", { textContent: `Transcript of ${event.name}` }), codeBlock(event.text));
   } else if (event.type === "image") {
     node = drawn(event);
   } else if (event.type === "error") {
@@ -300,21 +303,23 @@ function setBusy(value) {
 async function send(event) {
   event?.preventDefault();
   const text = $("text").value;
-  if (busy || !(text.trim() || (!picture && (files.length || skill)))) return;
-  if (picture && !$("image-model").value) {
-    $("image-model").focus();
-    status("Choose a picture model first");
+  if (busy || !(text.trim() || (!picture && (files.length || sounds.length || skill)))) return;
+  const [maker, missing] = picture ? ["image-model", "Choose a picture model first"] : ["audio-model", "Choose a speech model first"];
+  if ((picture || sounds.length) && !$(maker).value) {
+    $(maker).focus();
+    status(missing);
     return;
   }
-  const making = picture ? "Making the picture… this can take minutes" : "Working…";
+  let making = picture ? "Making the picture… this can take minutes" : sounds.length ? "Transcribing… this can take minutes" : "Working…";
   setBusy(true);
   status(making);
   $("scroll").scrollTop = $("scroll").scrollHeight;
   try {
-    const response = await api("chat", picture ? { text, picture } : { text, files, skill });
+    const response = await api("chat", picture ? { text, picture } : { text, files, skill, audio: sounds });
     $("text").value = "";
     grow();
     files = [];
+    sounds = [];
     choose(null);
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let rest = "";
@@ -325,6 +330,7 @@ async function send(event) {
       rest = lines.pop();
       for (const line of lines) {
         const item = JSON.parse(line);
+        if (item.type === "transcript") making = "Working…";
         if (item.type === "thinking") status("Thinking…");
         else if (item.type === "approval") status("Waiting for your approval");
         else if (item.type !== "ping") status(making);
@@ -353,7 +359,9 @@ function chips() {
   $("chips").replaceChildren(
     ...(skill ? [remove(`Skill: ${skill}`, () => choose(null))] : []),
     ...files.map((f) => remove(f.name, () => { files = files.filter((x) => x !== f); chips(); })),
+    ...sounds.map((f) => remove(f.name, () => { sounds = sounds.filter((x) => x !== f); chips(); })),
   );
+  $("audio-box").hidden = picture || !sounds.length;
 }
 
 function setPicture(on) {
@@ -361,6 +369,7 @@ function setPicture(on) {
   $("picture").ariaPressed = String(on);
   $("picture-box").hidden = !on;
   $("chips").hidden = on;
+  $("audio-box").hidden = on || !sounds.length;
   $("text").placeholder = on ? "Describe the picture" : "Message";
   if (!busy) status("");
 }
@@ -372,9 +381,25 @@ function choose(name) {
   chips();
 }
 
+const isSound = (file) => /^(audio|video)\//.test(file.type) || /\.(mp3|m4a|wav|webm|og[ga]|opus|flac|mp4|mpe?ga?)$/i.test(file.name);
+const readSound = (file) => new Promise((done, fail) => {
+  const reader = new FileReader();
+  reader.onload = () => done(reader.result.slice(reader.result.indexOf(",") + 1));
+  reader.onerror = () => fail(new Error(`${file.name} cannot be read.`));
+  reader.readAsDataURL(file);
+});
+
 const attach = attempt(async (chosen) => {
   if (chosen.length) setPicture(false);
   for (const file of chosen) {
+    if (isSound(file)) {
+      const total = sounds.reduce((sum, s) => sum + s.size, file.size);
+      if (!file.size) throw new Error(`${file.name} is empty.`);
+      if (total > 100_000_000) throw new Error("Recordings can be 100 MB together. Split them, or use llmc transcribe.");
+      sounds.push({ name: file.name, size: file.size, data: await readSound(file) });
+      chips();
+      continue;
+    }
     if (file.size > 2_000_000) throw new Error(`${file.name} is larger than 2 MB.`);
     const bytes = new Uint8Array(await file.arrayBuffer());
     const wide = { "255,254": "utf-16le", "254,255": "utf-16be" }[bytes.slice(0, 2).join()];
@@ -444,18 +469,20 @@ const loadLibrary = attempt(async () => {
 const loadModels = attempt(async () => {
   const box = $("model");
   try {
-    const { models, model, image_model: maker } = await get("models");
+    const { models, model, image_model, audio_model } = await get("models");
     const names = model && !models.includes(model) ? [model, ...models] : models;
     box.replaceChildren(...names.map((n) => new Option(n, n, false, n === model)));
     if (!model) {
       box.prepend(new Option(names.length ? "Choose a model" : "No models on this server", ""));
       box.value = "";
     }
-    const makers = maker && !models.includes(maker) ? [maker, ...models] : models;
-    $("image-model").replaceChildren(...makers.map((n) => new Option(n, n, false, n === maker)));
-    if (!maker) {
-      $("image-model").prepend(new Option("Choose a model", ""));
-      $("image-model").value = "";
+    for (const [id, chosen] of [["image-model", image_model], ["audio-model", audio_model]]) {
+      const known = chosen && !models.includes(chosen) ? [chosen, ...models] : models;
+      $(id).replaceChildren(...known.map((n) => new Option(n, n, false, n === chosen)));
+      if (!chosen) {
+        $(id).prepend(new Option("Choose a model", ""));
+        $(id).value = "";
+      }
     }
   } catch (error) {
     box.replaceChildren(new Option("Not available", ""));
@@ -549,6 +576,10 @@ $("naming-form").onsubmit = async (e) => {
 $("model").onchange = attempt((e) => api("settings", { model: e.target.value }));
 $("image-model").onchange = attempt(async (e) => {
   await api("settings", { image_model: e.target.value });
+  if (!busy) status("");
+});
+$("audio-model").onchange = attempt(async (e) => {
+  await api("settings", { audio_model: e.target.value });
   if (!busy) status("");
 });
 $("picture").onclick = () => {

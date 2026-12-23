@@ -30,6 +30,7 @@ llmc chat --tools                             # let the model read files, edit, 
 llmc ask "Bob" --skill greet                  # use a skill
 llmc ask "Review app.py" --agent reviewer      # use a named agent
 llmc image "a red bicycle" -m flux -o bike.png  # make a picture
+llmc transcribe meeting.mp3 -m whisper        # turn a recording into text
 llmc gui                                      # graphical interface in your browser
 ```
 
@@ -95,9 +96,24 @@ In the GUI, choose **Make a picture** below the message box, pick the picture mo
 
 `llmc chat` in the terminal cannot make pictures.
 
+## Recordings
+
+If your server has a speech model, such as Whisper, `llmc transcribe` turns a recording into text:
+
+```
+llmc transcribe meeting.mp3 -m whisper -o meeting.txt
+llmc ask "List the decisions and action items" -f meeting.txt
+```
+
+- The server must support the OpenAI-style address `/v1/audio/transcriptions`. It decides which formats and sizes it accepts; `llmc` sends the file as it is.
+- Name the model with `-m`, or set `audio_model = "whisper"` in the configuration file, above the first `[section]`. If your models have aliases, add it to the `[models]` table too.
+- Without `-o`, the text is printed. `--language en` helps if the language is detected wrongly.
+
+In the GUI, attach the recording like any file and pick the speech model. Send it alone to get the text, or with a question, such as "Summarize this", to have the chat model answer it. The text is saved with the chat; the recording is not. Recordings can be 100 MB together, if your server accepts that.
+
 ## Graphical interface
 
-`llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, [pictures](#pictures), text file attachments and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.
+`llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, [pictures](#pictures), [recordings](#recordings), text file attachments and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.
 
 - Tools work in the folder you start it in.
 - Chats are saved and listed on the left; click one to continue it. Under each of your messages, **Use again** puts it back in the message box and **Save prompt** keeps it under a name. See [Saved chats and prompts](#saved-chats-and-prompts).

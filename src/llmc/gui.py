@@ -8,6 +8,7 @@ header, and every API call needs a random token that only the opened page has.
 from __future__ import annotations
 
 import base64
+import binascii
 import hmac
 import json
 import secrets
@@ -32,7 +33,7 @@ PAGES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
-MAX_BODY = 8_000_000
+MAX_BODY = 140_000_000  # recordings of 100 MB, as base64
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -84,6 +85,7 @@ class Session:
         self.box = self.boxes[None]
         self.model = cfg.model
         self.image_model = cfg.image_model
+        self.audio_model = cfg.audio_model
         self.use_tools = cfg.use_tools
         self.saved = store.Chat()
         self.saving = cfg.history
@@ -131,7 +133,12 @@ class Session:
         names = self.client.fresh().choices()
         if not self.model and len(names) == 1:
             self.model = names[0]
-        return {"models": names, "model": self.model, "image_model": self.image_model}
+        return {
+            "models": names,
+            "model": self.model,
+            "image_model": self.image_model,
+            "audio_model": self.audio_model,
+        }
 
     def check(self) -> dict:
         lines = list(doctor.settings(self.cfg))
@@ -180,6 +187,8 @@ class Session:
             self.model = str(model)
         if model := body.get("image_model"):
             self.image_model = str(model)
+        if model := body.get("audio_model"):
+            self.audio_model = str(model)
         return {}
 
     def clear(self, _: dict) -> dict:
@@ -304,9 +313,14 @@ class Session:
         before = len(self.messages)
         box = self.box if self.agent or self.use_tools else None
         picture = bool(body.get("picture"))
-        if picture and (body.get("files") or body.get("skill")):
+        if picture and (body.get("files") or body.get("skill") or body.get("audio")):
             raise BadRequest("a picture is made from text only")
-        text, shown = self._request_text(body, bool(box and box.tools))
+        recordings = self._recordings(body)
+        files = body.get("files") or []
+        tools = bool(box and box.tools and files)
+        if recordings and isinstance(files, list):  # their text comes later
+            body = body | {"files": files + [{"name": name, "text": ""} for name, _ in recordings]}
+        text, shown = self._request_text(body, tools)
         if picture:
             shown["picture"] = self.image_model
         self._show({"type": "user", **shown})
@@ -315,6 +329,16 @@ class Session:
             if picture:
                 self._picture(client, text)
                 return
+            if recordings:
+                heard = self._transcribe(client, recordings)
+                if not files and not body.get("skill") and not body.get("text", "").strip():
+                    # Nothing was asked, so the text is the answer. It can be discussed next.
+                    request = f"Transcribe {', '.join(shown['files'])}."
+                    self.messages.append({"role": "user", "content": request})
+                    answer = "\n\n".join(f["text"] for f in heard)
+                    self.messages.append({"role": "assistant", "content": answer})
+                    return
+                text, _ = self._request_text(body | {"files": files + heard}, tools)
             if not self.model:
                 raise LlmcError("no model selected", "Choose a model first.")
             system = agent.system_messages(self.cfg, box, self.agent)
@@ -356,6 +380,37 @@ class Session:
         finally:
             self.active = None
             self._save()
+
+    @staticmethod
+    def _recordings(body: dict) -> list[tuple[str, bytes]]:
+        try:
+            found = [
+                (str(item["name"]), base64.b64decode(item["data"], validate=True))
+                for item in body.get("audio") or []
+            ]
+        except (TypeError, KeyError, ValueError, binascii.Error):
+            raise BadRequest("wrong audio format") from None
+        if not all(data for _, data in found):
+            raise BadRequest("the recording is empty")
+        return found
+
+    def _transcribe(self, client: Client, recordings: list[tuple[str, bytes]]) -> list[dict]:
+        """The text of each recording, in the form of attached files."""
+        if not self.audio_model:
+            raise LlmcError("no speech model selected", "Choose a speech model first.")
+        heard = []
+        for name, data in recordings:
+            for kind, value in client.transcribe(self.audio_model, name, data):
+                if self.stopping.is_set():
+                    raise Stopped
+                if kind == "text":
+                    text = value or "(no speech found)"
+                    self._show({"type": "transcript", "name": name, "text": text})
+                    heard.append({"name": f"{name} (transcript)", "text": text})
+                else:
+                    self._emit({"type": "ping"})  # notices when the page has been closed
+        self._save()  # now, in case the chat model fails
+        return heard
 
     def _picture(self, client: Client, prompt: str) -> None:
         """Pictures are kept in the log only: the chat model does not get them."""

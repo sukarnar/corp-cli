@@ -2,6 +2,7 @@
 
 import base64
 import datetime as dt
+import email.policy
 import io
 import ipaddress
 import json
@@ -101,7 +102,18 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, "application/json", b'{"data":[{"id":"test-model"}]}')
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.endswith("/audio/transcriptions"):
+            head = f"Content-Type: {self.headers['Content-Type']}\r\n\r\n".encode()
+            form = email.message_from_bytes(head + raw, policy=email.policy.HTTP)
+            parts = {p.get_param("name", header="content-disposition"): p for p in form.iter_parts()}
+            self.server.seen.append((self.path, dict(self.headers), parts))
+            if self.server.mode == "413":
+                return self.reply(413, "text/plain", b"too big")
+            if self.server.mode == "plain":
+                return self.reply(200, "text/plain; charset=utf-8", "Grüße\n".encode())
+            return self.reply(200, "application/json", json.dumps(self.server.item or {"text": " Grüße "}).encode())
+        body = json.loads(raw)
         self.server.seen.append((self.path, dict(self.headers), body))
         if self.path.endswith("/images/generations"):
             if self.server.mode == "strict" and "response_format" in body:
@@ -579,3 +591,68 @@ def test_image_model_from_the_configuration(serve, run, tmp_path, monkeypatch):
     assert run("image", "x", "-m", "other", "-o", "o.png")[0] == 0
     assert srv.seen[-1][2]["model"] == "other"
     assert config.load({"base_url": "https://other.test/v1"}).image_model is None
+
+
+# --- recordings -------------------------------------------------------------
+
+SOUND = bytes(range(256)) * 3 + b"\r\n--x\r\n"
+
+
+@pytest.mark.parametrize("mode", ["", "plain"])
+def test_transcribe(serve, run, pki, tmp_path, mode):
+    srv = serve(mtls=True, mode=mode)
+    certs = ["--ca", pki / "ca.pem", "--cert", pki / "client.pem", "--key", pki / "client.key"]
+    file = tmp_path / "Besprechung für alle.mp3"
+    file.write_bytes(SOUND)
+    args = ["transcribe", file, "-m", "whisper", "--language", "de", "--base-url", srv.url, *certs]
+    code, out, err = run(*args)
+    assert (code, out, err) == (0, "Grüße\n", "")
+    parts = srv.seen[-1][2]
+    assert parts["file"].get_payload(decode=True) == SOUND
+    assert "Besprechung f" in parts["file"]["content-disposition"]
+    assert [parts[k].get_payload(decode=True) for k in ("model", "language")] == [b"whisper", b"de"]
+
+    target = tmp_path / "out.txt"
+    assert run(*args, "-o", target)[0] == 0
+    assert target.read_text(encoding="utf-8") == "Grüße\n"
+    asked = len(srv.seen)
+    code, _, err = run(*args, "-o", target)
+    assert code == 2 and "--replace" in err and len(srv.seen) == asked
+    assert run(*args, "-o", target, "--replace")[0] == 0
+
+
+def test_transcribe_with_an_alias_from_the_configuration(serve, run, tmp_path):
+    srv = serve(tls=False)
+    url = srv.url.replace("/v1", "/{model}/v1")
+    write_user(
+        tmp_path,
+        f'base_url = "{url}"\naudio_model = "ears"\n[models]\nchat = "/genai/chat"\nears = "/genai/whisper"\n',
+    )
+    (tmp_path / "a.wav").write_bytes(SOUND)
+    code, _, err = run("transcribe", tmp_path / "a.wav")
+    assert code == 0, err
+    path, _, parts = srv.seen[-1]
+    assert path == "/ears/v1/audio/transcriptions"
+    assert parts["model"].get_payload(decode=True) == b"/genai/whisper"
+
+
+def test_transcribe_errors(serve, run, tmp_path):
+    srv = serve(tls=False, mode="413")
+    file = tmp_path / "a.wav"
+    file.write_bytes(b"")
+    base = ["transcribe", file, "--base-url", srv.url]
+    code, _, err = run(*base)
+    assert code == 2 and "audio_model" in err
+    code, _, err = run(*base, "-m", "w")
+    assert code == 2 and "empty" in err
+    file.write_bytes(SOUND)
+    code, _, err = run(*base, "-m", "w")
+    assert code == 1 and "Split" in err
+    srv.mode = ""
+    for item in ({"other": 1}, {"text": None}, ["x"]):
+        srv.item = item
+        assert run(*base, "-m", "w")[0] == 1
+    srv.item = {"text": " "}
+    code, out, err = run(*base, "-m", "w")
+    assert (code, out) == (1, "") and "no speech" in err
+    assert run("transcribe", tmp_path / "none.wav", "-m", "w", "--base-url", srv.url)[0] == 1

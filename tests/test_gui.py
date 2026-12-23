@@ -12,7 +12,7 @@ from test_llmc import PNG, Server as LlmServer
 from test_llmc import isolated, pki, serve  # noqa: F401 (fixtures)
 from test_tools import Scripted, add_skill, work  # noqa: F401
 
-from llmc import agents, cli, config, gui, skills
+from llmc import agents, cli, config, gui, skills, store
 
 
 class Slow(Scripted):
@@ -124,7 +124,7 @@ def test_post_needs_token(start, path):
 
 def test_models_come_from_the_configuration(start):
     page = start(flags={"models": ["m", "n"]})
-    assert page.get("/api/models") == {"models": ["m", "n"], "model": "m", "image_model": None}
+    assert page.get("/api/models") == {"models": ["m", "n"], "model": "m", "image_model": None, "audio_model": None}
 
 
 def test_foreign_host_is_refused(start):
@@ -382,3 +382,68 @@ def test_reply_in_parts(start, deltas, answer):
     assert "".join(e["text"] for e in events if e["type"] == "text") == answer
     wait_idle(page)
     assert page.server.session.messages[-1] == {"role": "assistant", "content": answer}
+
+
+# --- recordings -------------------------------------------------------------
+
+
+class Listener(Scripted):
+    def do_POST(self):
+        if not self.path.endswith("/audio/transcriptions"):
+            return super().do_POST()
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.seen.append(raw)
+        if b"slow" in raw:
+            self.server.hung_up.wait(3)
+        self.reply(200, "application/json", b'{"text":"We ship on Monday."}')
+
+
+def recording(data=b"sound", name="meeting.mp3"):
+    return {"name": name, "data": base64.b64encode(data).decode()}
+
+
+def test_recording_alone_can_be_discussed_next(start):
+    page = start("Monday.", handler=Listener, flags={"audio_model": "whisper"})
+    events = page.chat(text="", audio=[recording()])
+    assert kinds(events) == ["user", "transcript"] and events[0]["files"] == ["meeting.mp3"]
+    assert events[1]["text"] == "We ship on Monday."
+    assert b"whisper" in page.llm.seen[0] and b"sound" in page.llm.seen[0]
+    wait_idle(page)
+    assert kinds(page.chat(text="When?")) == ["user", "text"]
+    sent = [m for m in page.llm.seen[-1]["messages"] if m["role"] != "system"]
+    assert [m["role"] for m in sent] == ["user", "assistant", "user"]
+    assert sent[1]["content"] == "We ship on Monday."
+    wait_idle(page)
+    chat = page.get("/api/library")["current"]
+    assert cli.main(["history", "show", chat]) == 0
+    assert [c.id for c in store.recent("ship on")] == [chat]
+
+
+def test_recording_with_a_question(start):
+    page = start("Monday.", handler=Listener, flags={"audio_model": "whisper", "use_tools": True})
+    events = page.chat(text="When?", audio=[recording(), recording(name="b.wav")])
+    assert kinds(events) == ["user", "transcript", "transcript", "text"]
+    question = page.llm.seen[-1]["messages"][-1]["content"]
+    assert question.startswith("When?") and question.count("We ship on Monday.") == 2
+    assert "b.wav (transcript)" in question and "copies" not in question
+
+
+def test_recording_errors(start):
+    page = start(handler=Listener)
+    events = page.chat(text="", audio=[recording()])
+    assert kinds(events) == ["user", "error"] and "speech model" in events[1]["text"]
+    wait_idle(page)
+    for bad in ([{"name": "a"}], ["x"], 3, [recording(b"")], [{"name": "a", "data": "%"}]):
+        assert page.post("/api/chat", {"text": "x", "audio": bad})[0] == 400
+    assert page.post("/api/chat", {"text": "x", "picture": True, "audio": [recording()]})[0] == 400
+    assert page.llm.seen == []
+
+
+def test_stop_a_transcription(start):
+    page = start(handler=Listener, flags={"audio_model": "whisper"})
+    threading.Timer(0.5, page.post, ("/api/stop", {})).start()
+    events = page.chat(text="", audio=[recording(b"slow")])
+    assert kinds(events) == ["user", "note"]
+    page.llm.hung_up.set()
+    wait_idle(page)
+    assert page.server.session.messages == []

@@ -24,6 +24,7 @@ SETTINGS = {
     "model": str,
     "models": (list, dict),
     "image_model": str,
+    "audio_model": str,
     "system": str,
     "api_key_env": str,
     "api_key_header": str,
@@ -67,6 +68,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # models = ["qwen3.5:4b", "gemma-4-31B"]
 # The model that makes pictures, for "llmc image" and the GUI.
 # image_model = "flux"
+# The model that turns speech into text, for "llmc transcribe" and the GUI.
+# audio_model = "whisper"
 # system = "You are a concise assistant."
 
 # Name of the environment variable that holds the API key. Never put the key here.
@@ -136,6 +139,7 @@ class Config:
     models: list[str] = field(default_factory=list)  # to choose from; empty: ask the server
     model_names: dict[str, str] = field(default_factory=dict)  # what the server calls them
     image_model: str | None = None  # makes pictures
+    audio_model: str | None = None  # turns speech into text
     system: str | None = None
     api_key_env: str = "LLMC_API_KEY"
     api_key_header: str = "Authorization"
@@ -334,6 +338,7 @@ def _merge(into: dict, layer: dict) -> None:
     # A list of models belongs to its server, and brings its own default.
     if layer.get("base_url", into.get("base_url")) != into.get("base_url"):
         into.pop("image_model", None)
+        into.pop("audio_model", None)
         if "models" not in layer:
             into.pop("models", None)
             into.pop("model_names", None)

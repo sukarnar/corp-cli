@@ -153,7 +153,7 @@ def recent(search: str = "", limit: int = SHOWN) -> list[Info]:
         try:
             if search:
                 chat = load(path.stem)
-                texts = [e["text"] for e in chat.log if e["type"] in ("user", "text")]
+                texts = [e["text"] for e in chat.log if e["type"] in ("user", "text", "transcript")]
                 if not any(search.lower() in text.lower() for text in texts):
                     continue
                 found.append(chat.info)

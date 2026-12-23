@@ -56,18 +56,22 @@
 <main>
   <div id="scroll">
     <div id="log" role="log" aria-label="Conversation"></div>
-    <p id="empty">Ask a question, or attach a text file to discuss it.</p>
+    <p id="empty">Ask a question, or attach a text file or a recording to discuss it.</p>
   </div>
   <form id="composer">
     <div id="chips"></div>
-    <div id="picture-box" hidden>
+    <div id="picture-box" class="maker" hidden>
       <label for="image-model">Picture model</label>
       <select id="image-model"></select>
+    </div>
+    <div id="audio-box" class="maker" hidden>
+      <label for="audio-model">Speech model</label>
+      <select id="audio-model"></select>
     </div>
     <label for="text" class="hidden">Message</label>
     <textarea id="text" rows="1" placeholder="Message"></textarea>
     <div class="actions">
-      <button id="attach" type="button">Attach files</button>
+      <button id="attach" type="button" title="Text files and recordings">Attach files</button>
       <button id="picture" type="button" aria-pressed="false">Make a picture</button>
       <input id="files" type="file" multiple hidden>
       <span id="status" role="status"></span>

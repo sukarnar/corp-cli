@@ -97,6 +97,13 @@ def build_parser() -> argparse.ArgumentParser:
     image.add_argument("--size", metavar="WxH", help="for example 1024x1024; default: the server's")
     image.add_argument("--replace", action="store_true", help="replace existing files")
     image.set_defaults(run=cmd_image)
+    audio = sub.add_parser("transcribe", parents=[conn], help="turn a recording into text")
+    audio.add_argument("file", help="the recording, such as meeting.mp3")
+    audio.add_argument("-m", "--audio-model", "--model", help="default: audio_model in the configuration")
+    audio.add_argument("-o", "--output", metavar="FILE", help="save the text; default: print it")
+    audio.add_argument("--language", metavar="CODE", help="such as en or de; default: the server detects it")
+    audio.add_argument("--replace", action="store_true", help="replace an existing file")
+    audio.set_defaults(run=cmd_transcribe)
     models = sub.add_parser("models", parents=[conn], help="list models")
     models.add_argument("--all", action="store_true", help="ask the server, even if you configured a list")
     models.set_defaults(run=cmd_models)
@@ -128,7 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
 def load_config(args: argparse.Namespace) -> config.Config:
     keys = (
         "base_url", "ca_bundle", "ca_only", "client_cert", "client_key", "model", "system",
-        "use_tools", "api_key_header", "history", "image_model",
+        "use_tools", "api_key_header", "history", "image_model", "audio_model",
     )  # fmt: skip
     return config.load({k: getattr(args, k, None) for k in keys}, args.profile)
 
@@ -389,6 +396,44 @@ def cmd_image(args) -> int:
     return 0
 
 
+def cmd_transcribe(args) -> int:
+    cfg = load_config(args)
+    if not cfg.audio_model:
+        raise ConfigError(
+            "which speech model?",
+            'Name it with -m, or set audio_model = "NAME" in the configuration file.',
+        )
+    source, target = Path(args.file), Path(args.output) if args.output else None
+    if target:  # checked first: this can take minutes
+        if target.is_dir() or not target.parent.is_dir():
+            raise ConfigError(f"cannot write {target}", "Give a file name in an existing folder.")
+        if target.exists() and not args.replace:
+            raise ConfigError(f"{target} already exists", "Use --replace to replace it.")
+    try:
+        data = source.read_bytes()
+    except OSError as e:
+        raise LlmcError(f"cannot read {source}: {e.strerror or e}") from None
+    if not data:
+        raise ConfigError(f"{source} is empty")
+    if sys.stderr.isatty():
+        note("Transcribing. This can take minutes; Ctrl+C stops waiting.")
+    pieces = Client(cfg).transcribe(cfg.audio_model, source.name, data, language=args.language)
+    text = "".join(value for kind, value in pieces if kind == "text")
+    if not text:
+        note("[no speech found]")
+        return 1
+    if not target:
+        print(clean(text) if sys.stdout.isatty() else text)
+        return 0
+    try:
+        with target.open("w" if args.replace else "x", encoding="utf-8") as f:
+            f.write(text + "\n")
+    except OSError as e:
+        raise LlmcError(f"cannot write {target}: {e.strerror or e}") from None
+    print(target)
+    return 0
+
+
 def is_person() -> bool:
     return bool(sys.stdin and sys.stdin.isatty() and sys.stdout.isatty())
 
@@ -422,6 +467,8 @@ def print_log(log: list[dict]) -> None:
             print(clean(f"\n{e['text'].strip()}"))
         elif e["type"] == "tool":
             print(clean(f"[{e['name']} {' '.join(e['arguments'].split())[:100]}]"))
+        elif e["type"] == "transcript":
+            print(clean(f"\n[transcript of {e['name']}]\n{e['text']}"))
         elif e["type"] == "image":
             print("[a picture: open this chat in llmc gui to see it]")
         elif e["type"] in ("error", "note"):
