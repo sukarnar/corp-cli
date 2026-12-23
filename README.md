@@ -73,15 +73,22 @@ id = "Ticket number, such as ABC-123"
 
 ### Example: use your own Python function
 
-[examples/tools](examples/tools) has a function that compares the emails of two CSV files (`compare_emails.py`) and the small script that turns it into a tool (`compare_emails_tool.py`). To use your own function, change the `import` line in the script. Your function takes two file paths and returns YES or NO for each email.
+[examples/tools](examples/tools) has a function that compares the emails of two CSV files (`compare_emails.py`) and small scripts that turn it into a tool. To use your own code, change the `import` line in the script that fits it:
 
-Copy both files to a permanent folder, such as `C:\tools`, and add this at the end of your configuration file. Use the Python that has the packages your function needs:
+| Your code | Script |
+|---|---|
+| A function that takes two file paths and returns YES or NO for each email | `compare_emails_tool.py` |
+| A `main()` that reads `--source` and `--target` with `argparse` and prints the result | `compare_emails_argparse_tool.py` |
+
+Your file must call `main()` only under `if __name__ == "__main__":`, and its name cannot contain spaces or hyphens.
+
+Copy your file and the script to a permanent folder, such as `C:\tools`, and add this at the end of your configuration file. Use the Python that has the packages your code needs, and the name of the script you chose:
 
 ```toml
 [tools.compare_emails]
 description = "Compare the emails in a source CSV file with a target CSV file. Returns YES or NO for each source email."
 command = ['C:\path\to\python.exe', 'C:\tools\compare_emails_tool.py']
-ask = false
+ask = false    # only if your code changes nothing
 
 [tools.compare_emails.parameters]
 source = "Source CSV file, such as source.csv"

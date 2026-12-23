@@ -263,13 +263,14 @@ def test_gui_stop_reaches_helper(start, work, tmp_path):  # noqa: F811
 EXAMPLES = Path(__file__).parent.parent / "examples"
 
 
-def compare_tool(tmp_path):
+def compare_tool(tmp_path, script="compare_emails_tool.py"):
     """Set up the example tool the way the README says."""
     text = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
     start = text.index("[tools.compare_emails]")
     block = text[start : text.index("```", start)]
     block = block.replace(r"C:\path\to\python.exe", sys.executable)
     block = block.replace(r"C:\tools", str(EXAMPLES / "tools"))
+    block = block.replace("compare_emails_tool.py", script)
     (tmp_path / ".llmc").mkdir(exist_ok=True)
     (tmp_path / ".llmc" / "config.toml").write_text(block, encoding="utf-8")
 
@@ -285,15 +286,19 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
     assert not {"write_file", "edit_file", "run_command"} & set(found["reviewer"].tools)
 
 
-def test_example_compare_tool(tmp_path, work):  # noqa: F811
-    compare_tool(tmp_path)
+@pytest.mark.parametrize(
+    ("script", "total"),
+    [("compare_emails_tool.py", ["Checked 3, found 1"]), ("compare_emails_argparse_tool.py", [])],
+)
+def test_example_compare_tool(tmp_path, work, script, total):  # noqa: F811
+    compare_tool(tmp_path, script)
     (work / "s.csv").write_text("name,Email\nA,ann@x.com\nB,Bob@X.com\nC,\nJ,jos\u00e9@x.com\n", "utf-8")
     (work / "t.csv").write_text("id,email\n1,joann@x.com\n2,bob@x.com\n", "utf-8")
     (work / "none.csv").write_text("id\n1\n")
     (tmp_path / "outside.csv").write_text("email\nann@x.com\n")
     run = tools.Toolbox(config.load(), {}).tools["compare_emails"].run
     lines = run(source="s.csv", target="t.csv").splitlines()
-    assert lines == ["ann@x.com: NO", "Bob@X.com: YES", "jos\u00e9@x.com: NO", "Checked 3, found 1"]
+    assert lines == ["ann@x.com: NO", "Bob@X.com: YES", "jos\u00e9@x.com: NO", *total]
     for target, problem in [
         (str(tmp_path / "outside.csv"), "inside"),
         ("missing.csv", "not found"),
