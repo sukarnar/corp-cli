@@ -2,6 +2,7 @@
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -259,14 +260,47 @@ def test_gui_stop_reaches_helper(start, work, tmp_path):  # noqa: F811
     assert (work / "n.txt").exists()
 
 
+EXAMPLES = Path(__file__).parent.parent / "examples"
+
+
+def compare_tool(tmp_path):
+    """Set up the example tool the way the README says."""
+    text = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
+    start = text.index("[tools.compare_emails]")
+    block = text[start : text.index("```", start)]
+    block = block.replace(r"C:\path\to\python.exe", sys.executable)
+    block = block.replace(r"C:\tools", str(EXAMPLES / "tools"))
+    (tmp_path / ".llmc").mkdir(exist_ok=True)
+    (tmp_path / ".llmc" / "config.toml").write_text(block, encoding="utf-8")
+
+
 def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
-    source = Path(__file__).parent.parent / "examples" / "agents"
-    shutil.copytree(source, tmp_path / ".llmc" / "agents")
+    compare_tool(tmp_path)
+    shutil.copytree(EXAMPLES / "agents", tmp_path / ".llmc" / "agents")
     found, warnings = agents.discover()
-    assert set(found) == {"reviewer", "fixer", "email-reader", "email-checker"} and warnings == []
+    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare"}
+    assert set(found) == names and warnings == []
     for a in found.values():
         assert set(tools.Toolbox(config.load(), {}, only=a.tools, crew=found).tools) == set(a.tools)
     assert not {"write_file", "edit_file", "run_command"} & set(found["reviewer"].tools)
+
+
+def test_example_compare_tool(tmp_path, work):  # noqa: F811
+    compare_tool(tmp_path)
+    (work / "s.csv").write_text("name,Email\nA,ann@x.com\nB,Bob@X.com\nC,\nJ,jos\u00e9@x.com\n", "utf-8")
+    (work / "t.csv").write_text("id,email\n1,joann@x.com\n2,bob@x.com\n", "utf-8")
+    (work / "none.csv").write_text("id\n1\n")
+    (tmp_path / "outside.csv").write_text("email\nann@x.com\n")
+    run = tools.Toolbox(config.load(), {}).tools["compare_emails"].run
+    lines = run(source="s.csv", target="t.csv").splitlines()
+    assert lines == ["ann@x.com: NO", "Bob@X.com: YES", "jos\u00e9@x.com: NO", "Checked 3, found 1"]
+    for target, problem in [
+        (str(tmp_path / "outside.csv"), "inside"),
+        ("missing.csv", "not found"),
+        ("none.csv", "no column named email"),
+    ]:
+        with pytest.raises(tools.ToolError, match=problem):
+            run(source="s.csv", target=target)
 
 
 # --- an agent with its own folder ---

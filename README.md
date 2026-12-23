@@ -71,6 +71,25 @@ ask = false    # only for tools that change nothing
 id = "Ticket number, such as ABC-123"
 ```
 
+### Example: use your own Python function
+
+[examples/tools](examples/tools) has a function that compares the emails of two CSV files (`compare_emails.py`) and the small script that turns it into a tool (`compare_emails_tool.py`). To use your own function, change the `import` line in the script. Your function takes two file paths and returns YES or NO for each email.
+
+Copy both files to a permanent folder, such as `C:\tools`, and add this at the end of your configuration file. Use the Python that has the packages your function needs:
+
+```toml
+[tools.compare_emails]
+description = "Compare the emails in a source CSV file with a target CSV file. Returns YES or NO for each source email."
+command = ['C:\path\to\python.exe', 'C:\tools\compare_emails_tool.py']
+ask = false
+
+[tools.compare_emails.parameters]
+source = "Source CSV file, such as source.csv"
+target = "Target CSV file, such as target.csv"
+```
+
+`llmc tools` then lists it, and the `email-compare` agent below uses it. The function decides; the AI only picks the files and repeats the answer. With hundreds of emails the AI may leave lines out, so let your function save a results file and print only the totals.
+
 ## MCP servers
 
 An MCP server is a program that offers tools, for example for a database. `llmc` starts it on this computer when tools are on, and stops it at the end. Add servers to your own configuration file; a project folder cannot add any.
@@ -205,6 +224,7 @@ Ready-made agents are in [examples/agents](examples/agents):
 - `fixer` makes small changes.
 - `email-checker` flags the emails of one CSV file that exist in another. It can do this alone.
 - `email-reader` reads the emails and hands them to `email-checker`, as an example of two agents working together.
+- `email-compare` does the same check with your own Python function, which is more reliable. It needs the [`compare_emails` tool](#example-use-your-own-python-function).
 
  To install them for yourself, run this in PowerShell from the repo folder. It replaces files of the same name:
 
