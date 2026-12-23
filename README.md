@@ -199,7 +199,14 @@ Save it as `reviewer.md` in one of these places. If names clash, the later one w
 
 Use it with `--agent reviewer`, with `/agent reviewer` in chat, or with the picker in the GUI. `llmc agents` lists them.
 
-Two ready-made agents are in [examples/agents](examples/agents): `reviewer` finds bugs and only reads, and `fixer` makes small changes. To install them for yourself, run this in PowerShell from the repo folder. It replaces files of the same name:
+Ready-made agents are in [examples/agents](examples/agents):
+
+- `reviewer` finds bugs and only reads.
+- `fixer` makes small changes.
+- `email-checker` flags the emails of one CSV file that exist in another. It can do this alone.
+- `email-reader` reads the emails and hands them to `email-checker`, as an example of two agents working together.
+
+ To install them for yourself, run this in PowerShell from the repo folder. It replaces files of the same name:
 
 ```powershell
 New-Item -ItemType Directory -Force $HOME\.llmc\agents | Out-Null; Copy-Item examples\agents\*.md $HOME\.llmc\agents
@@ -208,6 +215,7 @@ New-Item -ItemType Directory -Force $HOME\.llmc\agents | Out-Null; Copy-Item exa
 - An agent can use only the tools it lists, and turns them on without `--tools`. Without a `tools` line it can only read. An empty `tools:` means none.
 - Tools that change or run something still ask for approval, and tools disabled by IT stay disabled. An agent file cannot change that.
 - Its tools work in the folder where you start `llmc`. To give it a fixed one, add a line such as `folder: C:\work\my-project`. `~` and variables such as `%USERPROFILE%` work, and a relative path starts from the folder where you start `llmc`. The agent then cannot reach files outside that folder. `--file` still means the folder you are in.
+- To have a file changed, name it in your message, such as `src/app.py`, instead of attaching it in the GUI. A browser does not tell `llmc` where an attached file is stored.
 - An agent file inside a project can only name a folder inside that project.
 - `-m` wins over the agent's model, which wins over the configuration file.
 

@@ -72,7 +72,8 @@ def start(work):  # noqa: F811
         llm.seen, llm.mode, llm.script, llm.hung_up = [], "", list(script), threading.Event()
         flags = {"base_url": f"http://127.0.0.1:{llm.server_port}/v1", "model": "m"} | (flags or {})
         server = gui.Server(gui.Session(
-                config.load(flags), skills.discover()[0], allow, {}, agents.discover()[0]
+                config.load(flags), skills.discover()[0], allow, {}, agents.discover()[0],
+                warnings=agents.discover()[1],
             ))
         for s in (llm, server):
             threading.Thread(target=s.serve_forever, args=(0.02,), daemon=True).start()
@@ -263,3 +264,24 @@ def test_errors_and_check(start, serve):  # noqa: F811
     assert events[-1]["type"] == "error" and "certificate" in events[-1]["text"]
     assert "ca_bundle" in page.get("/api/check")["error"]["hint"]
     assert page.raw("GET", "/api/models").status == 502
+
+
+def test_attached_files_are_called_copies(start):
+    page = start("a", "b", "c")
+    file = [{"name": "f.txt", "text": "body"}]
+    page.chat(text="fix", files=file)
+    assert "copies" not in page.llm.seen[-1]["messages"][-1]["content"]  # no tools, no matter
+    page.post("/api/settings", {"use_tools": True})
+    events = page.chat(text="fix", files=file)
+    assert "copies" in page.llm.seen[-1]["messages"][-1]["content"]
+    assert events[0]["text"] == "fix"  # the page shows only what the user wrote
+    page.chat(text="hi")
+    assert "copies" not in page.llm.seen[-1]["messages"][-1]["content"]
+
+
+def test_skipped_agents_are_reported(start, tmp_path):
+    folder = tmp_path / ".llmc" / "agents"
+    folder.mkdir(parents=True)
+    (folder / "bad.md").write_text("---\ndescription: x\nfoldr: y\n---\nbody\n")
+    state = start().get("/api/state")
+    assert state["agents"] == [] and "unknown setting foldr" in state["warnings"][0]

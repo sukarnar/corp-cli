@@ -38,6 +38,14 @@ CSP = (
 )
 
 
+# A browser passes on the name and content of an attached file, never its place.
+ATTACHED = (
+    "The attached files are copies, and where the originals are is unknown. To change one, "
+    "first find the original in the working folder with your tools, and edit it there. If it is "
+    "not there, do not write a new file: say that you cannot reach it, and show the change."
+)
+
+
 class Stopped(Exception):
     pass
 
@@ -59,7 +67,9 @@ class Session:
         start_agent: str | None = None,
         start_model: str | None = None,
         hub: Hub | None = None,
+        warnings: list[str] | None = None,
     ):
+        self.warnings = warnings or []  # about agent files that were skipped
         self.hub = hub
         self.cfg = cfg
         self.skills = skills
@@ -93,6 +103,7 @@ class Session:
             "use_tools": self.use_tools,
             "tools": [{"name": t.name, "about": t.description} for t in self.box.tools.values()],
             "agent": self.agent.name if self.agent else None,
+            "warnings": self.warnings,
             "agents": [
                 {"name": a.name, "about": a.description, "source": a.source}
                 for a in self.crew.values()
@@ -226,12 +237,12 @@ class Session:
         self.box.reset()
         self.active = client = self.client.fresh()
         before = len(self.messages)
-        text, shown = self._request_text(body)
+        box = self.box if self.agent or self.use_tools else None
+        text, shown = self._request_text(body, bool(box and box.tools))
         self._show({"type": "user", **shown})
         try:
             if not self.model:
                 raise LlmcError("no model selected", "Choose a model first.")
-            box = self.box if self.agent or self.use_tools else None
             system = agent.system_messages(self.cfg, box, self.agent)
             messages = system + self.messages + [{"role": "user", "content": text}]
             answered = False
@@ -276,7 +287,7 @@ class Session:
             event = {"status": value[1], "text": value[2]}
         self._show({"type": kind, **event})
 
-    def _request_text(self, body: dict) -> tuple[str, dict]:
+    def _request_text(self, body: dict, tools: bool) -> tuple[str, dict]:
         text = body.get("text") or ""
         files = body.get("files") or []
         if not isinstance(text, str) or not isinstance(files, list):
@@ -288,6 +299,8 @@ class Session:
                 raise BadRequest("wrong file format")
             names.append(f["name"])
             sections.append(f"File {f['name']}:\n\n{f['text']}")
+        if names and tools:
+            sections.append(ATTACHED)
         full = "\n\n".join(sections)
         skill = body.get("skill")
         if skill:
@@ -441,9 +454,10 @@ def serve(
     start_agent: str | None,
     start_model: str | None,
     hub: Hub | None,
+    warnings: list[str],
 ) -> int:
     try:
-        session = Session(cfg, skills, allow, options, crew, start_agent, start_model, hub)
+        session = Session(cfg, skills, allow, options, crew, start_agent, start_model, hub, warnings)
         server = Server(session, port)
     except OSError as e:
         raise LlmcError(f"cannot use port {port}: {e.strerror or e}") from None

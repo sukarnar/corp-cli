@@ -45,6 +45,7 @@ a { color: var(--accent); }
 .switch { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 .switch input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
 .help { font-size: 13px; color: var(--soft); }
+.warning { color: var(--bad); overflow-wrap: anywhere; }
 .path { font: 12px/1.45 ui-monospace, Consolas, monospace; color: var(--soft); overflow-wrap: anywhere; }
 #side details { font-size: 13px; }
 summary { cursor: pointer; }

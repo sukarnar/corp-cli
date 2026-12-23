@@ -384,7 +384,8 @@ const start = attempt(async () => {
   $("folder").textContent = state.folder;
   $("server").textContent = state.server;
   const agent = state.agents.find((a) => a.name === state.agent);
-  $("agent-box").hidden = !state.agents.length;
+  $("agent-box").hidden = !state.agents.length && !state.warnings.length;
+  $("agent-warnings").replaceChildren(...state.warnings.map((w) => el("p", { className: "help warning", textContent: w })));
   $("agent").replaceChildren(new Option("None", ""), ...state.agents.map((a) => new Option(a.name, a.name)));
   $("agent").value = state.agent || "";
   $("agent-about").textContent = agent ? agent.about : "";

@@ -429,6 +429,9 @@ def cmd_gui(args) -> int:
     from . import gui
 
     cfg = load_config(args)
+    crew, warnings = agents.discover()
+    for warning in warnings:
+        note(clean(f"warning: {warning}"))
     options = {"temperature": args.temperature, "max_tokens": args.max_tokens}
     return gui.serve(
         cfg,
@@ -437,10 +440,11 @@ def cmd_gui(args) -> int:
         args.port,
         not args.no_browser,
         options,
-        find_agents(),
+        crew,
         args.agent,
         args.model,
         get_hub(cfg),
+        warnings,
     )
 
 
