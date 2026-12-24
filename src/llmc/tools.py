@@ -129,6 +129,7 @@ class Toolbox:
             if tool.name in self.tools:
                 raise ConfigError(f"tool name {tool.name!r} is used twice")
             self.tools[tool.name] = tool
+        self.known = set(self.tools)
         # Tools of an MCP server that is not running are missing, not misspelled.
         absent = [s for s in cfg.mcp_servers if not hub or s in hub.failed]
         known = lambda name: name in self.tools or any(name.startswith(f"{s}_") for s in absent)  # noqa: E731
@@ -156,6 +157,24 @@ class Toolbox:
         if not skills:
             self.tools.pop("load_skill", None)
         self.allowed = set(allow)
+
+    def _why_missing(self, name: str) -> str:
+        """For the model, and through it for the user."""
+        text = f"there is no tool named {name!r}"
+        for server in sorted(self.cfg.mcp_servers, key=len, reverse=True):
+            if not name.startswith(f"{server}_"):
+                continue
+            if self.hub and (reason := self.hub.failed.get(server)):
+                return (
+                    f"{text}, because the MCP server {server} did not start: {reason}. Tell the user this "
+                    "reason, and that they can check it with: llmc mcp. Do not try its other tools"
+                )
+            return f"{text} here. This agent may not use it, or the MCP server {server} does not offer it"
+        if name in self.known:
+            return f"{text} here. This agent may not use it, or IT turned it off"
+        if len(self.tools) <= 40:
+            text += f"; use one of: {', '.join(self.tools) or '(none)'}"
+        return text + ". If a skill names it, its agent was not chosen or its MCP server is not set up; tell the user"
 
     def schemas(self) -> list[dict]:
         return [t.schema() for t in self.tools.values()]
@@ -213,7 +232,7 @@ class Toolbox:
         try:
             tool = self.tools.get(name)
             if not tool:
-                raise ToolError(f"there is no tool named {name!r}")
+                raise ToolError(self._why_missing(name))
             args = self._arguments(tool, arguments)
             details = tool.review(**args)
             if details is not None and (tool.every_time or name not in self.allowed):

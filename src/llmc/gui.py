@@ -72,7 +72,8 @@ class Session:
         hub: Hub | None = None,
         warnings: list[str] | None = None,
     ):
-        self.warnings = warnings or []  # about agent files that were skipped
+        # About agent files that were skipped, and MCP servers that did not start.
+        self.warnings = (warnings or []) + (hub.warnings() if hub else [])
         self.hub = hub
         self.cfg = cfg
         self.skills = skills

@@ -3,12 +3,14 @@
     python browser_server.py --allow example.com *.example.org
 
 Only the sites after --allow can be reached, also by what a page loads itself.
+--read-only and --never-use limit what can be clicked and typed; the model cannot change that.
 Every session starts without your sign-ins, and is forgotten at the end.
 """
 
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -83,6 +85,16 @@ TOOLS = {
     "browser_close": ("Close the browser.", {}, []),
 }
 
+# With --read-only, only these can be used, besides links to an address and what opens a menu.
+LOOK_ROLES = {"tab", "columnheader", "searchbox", "textbox"}
+LOOK_NAMES = {
+    "search", "filter", "sort", "refresh", "reload", "next", "previous", "next page", "previous page",
+    "first page", "last page", "show more", "load more", "more", "expand", "expand all", "collapse", "collapse all",
+}  # fmt: skip
+SEARCH_WORDS = ("search", "filter", "find")
+# A click inside one of these is a click on it.
+CLICKABLE = r"\s*- (button|link|menuitem\w*|option|checkbox|radio|switch|tab|treeitem)\b"
+
 
 class Problem(Exception):
     """Something the model should be told."""
@@ -102,9 +114,25 @@ def site(text: str) -> str:
     host = name.removeprefix("*.")
     if not host or not all(c.isascii() and (c.isalnum() or c in ".-") for c in host):
         raise argparse.ArgumentTypeError(
-            f"{text!r}: give only the name of a site, such as example.com or *.example.com"
+            f"{text!r}: give only the name of a site, such as {suggestion(name)}"
         )
     return name
+
+
+def suggestion(text: str) -> str:
+    """The site in an address that was given instead of it."""
+    try:
+        host = urlsplit(text if "://" in text else "//" + text).hostname or ""
+    except ValueError:
+        host = ""
+    return host if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host) else "example.com or *.example.com"
+
+
+def words(text: str) -> str:
+    """Check one value of --never-use or --may-use."""
+    if not any(c.isalnum() for c in text):
+        raise argparse.ArgumentTypeError("give the name of a button, link or field")
+    return " ".join(text.split())
 
 
 def is_allowed(url: str, sites: list[str]) -> bool:
@@ -148,9 +176,47 @@ def same(a: str, b: str) -> bool:
     return " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
 
 
+def mentions(text: str, name: str) -> bool:
+    """Whether a text contains a name as whole words."""
+    text, name = (" ".join(t.split()).casefold() for t in (text, name))
+    return re.search(rf"(?<![^\W_]){re.escape(name)}(?![^\W_])", text) is not None
+
+
+def surroundings(tree: str, ref: str) -> tuple[list[str], list[str]] | None:
+    """The lines of a snapshot that a click on an element can hit: it and what is in it,
+    and the buttons and the like that it is in."""
+    lines = tree.splitlines()
+    depth = [len(line) - len(line.lstrip()) for line in lines]
+    for n, line in enumerate(lines):
+        # A page chooses the names in quotes, so do not look for the ref there.
+        if re.search(rf"[\[ ]ref={ref}[],]", re.sub(r'"(\\.|[^"\\])*"', "", line)):
+            break
+    else:
+        return None
+    end = next((i for i in range(n + 1, len(lines)) if depth[i] <= depth[n]), len(lines))
+    outside, limit = [], depth[n]
+    for i in range(n - 1, -1, -1):
+        if depth[i] < limit:
+            limit = depth[i]
+            if re.match(CLICKABLE, lines[i]):
+                outside.append(lines[i])
+    return lines[n:end], outside
+
+
 class Web:
-    def __init__(self, sites: list[str], program: str | None, headless: bool):
+    def __init__(
+        self,
+        sites: list[str],
+        program: str | None,
+        headless: bool,
+        read_only: bool = False,
+        may_use: tuple[str, ...] = (),
+        never_use: tuple[str, ...] = (),
+    ):
         self.sites = sites
+        self.read_only = read_only
+        self.may_use = may_use
+        self.never_use = never_use
         self.program = program
         self.headless = headless
         self.browser = None
@@ -261,7 +327,70 @@ class Web:
         name = new.name or new.inner_text().strip()[:200] or new.role
         if not same(str(args.get("element", "")), name):
             raise Problem(f"{target} is the {new.role} {json.dumps(name, ensure_ascii=False)}; give that as element")
+        self.check(new, name, now.text, target, args.get("text"), args.get("submit") is True)
         return new
+
+    # --- what the user ruled out ---
+
+    def limits(self) -> str:
+        """For the model, so that it does not try."""
+        text = ""
+        if self.read_only:
+            text += " Read-only: only links, tabs, menus and search fields can be used."
+        if self.never_use:
+            text += f" Never allowed: {', '.join(self.never_use)}."
+        return text
+
+    def check(self, element, name: str, tree: str, ref: str, text, enter: bool) -> None:
+        """Refuse what --never-use and --read-only rule out. text is None for a click."""
+        if not self.read_only and not self.never_use:
+            return
+        shown = f"{element.role} {json.dumps(name, ensure_ascii=False)}"
+
+        def refuse(why: str):
+            raise Problem(
+                f"refused: {why}. The user set this limit and only they can change it. Do not look for "
+                "another way; tell them that they can do this step themselves in the browser window"
+            )
+
+        if self.never_use:
+            found = surroundings(tree, ref)
+            if not found:
+                refuse(f"cannot tell what the {shown} belongs to")
+            inside, outside = found
+            if text is not None or element.role == "combobox":
+                inside = inside[:1]  # its list of choices; choosing one is checked by itself
+            if text is None and not element.name and not re.search(r'"|: \S', "\n".join(inside)):
+                refuse(f"this {element.role} has no name, so it may be one that is never allowed")
+            hit = [name, *inside, *outside]
+            if element.role in ("combobox", "listbox") and text is not None:
+                hit.append(str(text))
+            for never in self.never_use:
+                if any(mentions(line, never) for line in hit):
+                    refuse(f"the {shown} is, contains or chooses {never!r}, which is never allowed")
+        search = element.role == "searchbox" or (
+            element.role in ("textbox", "combobox")
+            and (element.attribute("type") == "search" or any(mentions(name, w) for w in SEARCH_WORDS))
+        )
+        if enter and not search:
+            refuse("Enter could send a form, so it is only allowed in search fields")
+        if not self.read_only or any(same(name, may) for may in self.may_use):
+            return
+        if text is not None:
+            if not search:
+                refuse(f"this browser is read-only, and the {shown} is not a search field")
+        elif not self.only_looks(element, name):
+            refuse(f"this browser is read-only, and the {shown} could change something")
+
+    def only_looks(self, element, name: str) -> bool:
+        if element.role in LOOK_ROLES or " ".join(name.split()).casefold() in LOOK_NAMES:
+            return True
+        if element.role == "link":
+            href = (element.attribute("href") or "").strip().lower()
+            if href not in ("", "#") and not href.startswith("javascript:"):
+                return True
+        # It opens a menu or a part of the page.
+        return any(element.attribute(a) not in (None, "") for a in ("aria-haspopup", "aria-expanded"))
 
     # --- the tools ---
 
@@ -364,7 +493,7 @@ def answer(web: Web, message: dict) -> dict:
         tools = [
             {
                 "name": name,
-                "description": text,
+                "description": text + (web.limits() if name in ("browser_click", "browser_type") else ""),
                 "inputSchema": {"type": "object", "properties": properties, "required": required},
             }
             for name, (text, properties, required) in TOOLS.items()
@@ -377,11 +506,30 @@ def answer(web: Web, message: dict) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Lets llmc use a web browser")
+    parser = argparse.ArgumentParser(
+        description="Lets llmc use a web browser",
+        usage=argparse.SUPPRESS,  # llmc shows errors in one line
+        allow_abbrev=False,
+    )
     parser.add_argument("--allow", nargs="+", required=True, type=site, metavar="SITE")
+    parser.add_argument("--read-only", action="store_true", help="only look: links, tabs, menus and search")
+    parser.add_argument(
+        "--may-use", nargs="+", action="extend", default=[], type=words, metavar="NAME", help="allow this with --read-only"
+    )
+    parser.add_argument(
+        "--never-use",
+        nargs="+",
+        action="extend",
+        default=[],
+        type=words,
+        metavar="WORDS",
+        help="refuse every button, link or field whose name contains this",
+    )
     parser.add_argument("--headless", action="store_true", help="do not show the window")
     parser.add_argument("--browser", default=find_edge(), help="path of Edge or Chrome")
     args = parser.parse_args()
+    if args.may_use and not args.read_only:
+        parser.error("--may-use needs --read-only")
     warnings.simplefilter("ignore")
     # Only answers may go to standard output; whatever else is printed goes to the errors.
     out = os.fdopen(os.dup(1), "wb")
@@ -390,7 +538,9 @@ def main() -> None:
         import agentbrowser  # noqa: F401
     except ImportError as e:
         sys.exit(f"{e}. Install it: {sys.executable} -m pip install pyagentbrowser==0.45.1")
-    web = Web(args.allow, args.browser, args.headless)
+    web = Web(
+        args.allow, args.browser, args.headless, args.read_only, tuple(args.may_use), tuple(args.never_use)
+    )
     try:
         for line in sys.stdin.buffer:
             try:

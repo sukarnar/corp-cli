@@ -180,8 +180,8 @@ def get_hub(cfg: config.Config, persona: agents.Agent | None = None) -> Hub | No
             note(f"Starting MCP servers: {', '.join(cfg.mcp_servers)}")
         _hub = Hub(cfg)
         _hub.start()
-        for e in _hub.failed.values():
-            note(clean(f"warning: {e}" + (f" ({e.hint})" if e.hint else "")))
+        for warning in _hub.warnings():
+            note(clean(f"warning: {warning}"))
     return _hub
 
 

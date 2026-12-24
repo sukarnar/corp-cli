@@ -76,6 +76,99 @@ def test_agents_name_every_tool():
         assert set(listed) == {f"web_{name}" for name in server.TOOLS} | more
 
 
+@real
+def test_never_use(sites):
+    w = server.Web(["site.localhost"], EDGE, True, never_use=("approve", "Reject", "Force", "PROD"))
+    try:
+        go(w, sites[0].url + "/deploy")
+        refs = {r.name: k for k, r in w.seen.refs.items()}
+        for name in ("Approve", "Reject it", "Force Deploy", "Force", "Approve all", "PROD"):
+            text, failed = w.call("browser_click", {"target": refs[name], "element": name})
+            assert failed and "never allowed" in text, name
+        nameless = [(k, r.role) for k, r in w.seen.refs.items() if not r.name and r.role in ("button", "generic")]
+        assert len(nameless) >= 2  # an icon, and a row around a Reject button
+        for target, role in nameless:
+            name = w.seen.refs[target].inner_text().strip() or role
+            text, failed = w.call("browser_click", {"target": target, "element": name})
+            assert failed and "refused" in text, text
+        text, failed = use(w, "browser_type", "Environment", text="PROD")
+        assert failed and "'PROD'" in text
+        text, failed = use(w, "browser_type", "Notes", text="x", submit=True)
+        assert failed and "search fields" in text
+        assert w.browser.page.title() == "Deploy"  # nothing got through
+        # Everything else still works, also next to something that is ruled out.
+        for name, title in [("Tasks", "menu"), ("Approval history [ref=e1]", "fine"), ("Submit", "submitted")]:
+            text, failed = use(w, "browser_click", name)
+            assert not failed and f"Title: {title}" in text, text
+        assert not use(w, "browser_click", "Environment")[1]
+        assert not use(w, "browser_type", "Environment", text="TEST")[1]
+        assert not use(w, "browser_type", "Notes", text="PROD later")[1]
+        assert "/two?q=x" in use(w, "browser_type", "Projects2", text="x", submit=True)[0]
+    finally:
+        w.close()
+
+
+@real
+def test_read_only(sites):
+    w = server.Web(["site.localhost"], EDGE, True, True, ("Approval history [ref=e1]", "Reject it"), ("Reject",))
+    try:
+        go(w, sites[0].url + "/deploy")
+        for name in ("Submit", "Send", "Archive", "Force Deploy", "Approve"):
+            text, failed = use(w, "browser_click", name)
+            assert failed and "read-only" in text, name
+        assert "never allowed" in use(w, "browser_click", "Reject it")[0]  # stronger than --may-use
+        for name, value in [("Notes", "x"), ("Environment", "TEST")]:
+            text, failed = use(w, "browser_type", name, text=value)
+            assert failed and "read-only" in text
+        assert w.browser.page.title() == "Deploy"
+        for name, title in [("Tasks", "menu"), ("Execution", "tab"), ("Approval history [ref=e1]", "fine")]:
+            assert f"Title: {title}" in use(w, "browser_click", name)[0]
+        assert "Page two" in use(w, "browser_click", "Projects")[0]
+        go(w, sites[0].url + "/deploy")
+        assert "/two?q=x" in use(w, "browser_type", "Projects2", text="x", submit=True)[0]
+    finally:
+        w.close()
+
+
+def test_whole_words_only():
+    assert server.mentions("Force  Deploy", "force") and server.mentions("a force_deploy", "Force")
+    assert server.mentions("Run\u00a0Now", "run now") and server.mentions("PROD-1", "prod")
+    assert not server.mentions("Approval", "approve") and not server.mentions("Enforce", "force")
+
+
+def test_surroundings_ignore_names_that_look_like_refs():
+    tree = '- link "x [ref=e2]" [ref=e1]\n- button "Pay \\" [ref=e2]" [ref=e3]\n  - image [ref=e2]\n- link "z" [ref=e22]'
+    assert server.surroundings(tree, "e2") == (["  - image [ref=e2]"], ['- button "Pay \\" [ref=e2]" [ref=e3]'])
+    assert server.surroundings(tree, "e9") is None
+
+
+def test_the_model_is_told_the_limits():
+    web = server.Web(["a.example"], None, True, True, (), ("Approve",))
+    told = {t["name"]: t["description"] for t in server.answer(web, {"method": "tools/list"})["result"]["tools"]}
+    assert "Read-only" in told["browser_click"] and "Never allowed: Approve" in told["browser_type"]
+    assert "Read-only" not in told["browser_snapshot"]
+
+
+@pytest.mark.parametrize(
+    ("more", "problem"),
+    [
+        (["--may-use", "Reports"], "needs --read-only"),
+        (["--never-use", " "], "give the name of"),
+        (["--read"], "unrecognized"),
+    ],
+)
+def test_bad_limits(more, problem):
+    command = [sys.executable, str(SERVER), "--allow", "a.example", *more]
+    done = subprocess.run(command, capture_output=True, input=b"", text=False)
+    assert done.returncode == 2 and problem in done.stderr.decode() and "usage" not in done.stderr.decode()
+
+
+def test_an_address_instead_of_a_site():
+    command = [sys.executable, str(SERVER), "--allow", "https://Deploy.corp.example:8000/flexdeploy"]
+    done = subprocess.run(command, capture_output=True, input=b"")
+    assert done.returncode == 2 and b"such as deploy.corp.example" in done.stderr
+
+
 def test_flexdeploy_skill_names_real_tools():
     text = (SERVER.parent.parent / "skills" / "flexdeploy" / "SKILL.md").read_text(encoding="utf-8")
     assert set(re.findall(r"web_(browser_\w+)", text)) == set(server.TOOLS)
@@ -100,6 +193,21 @@ PAGES = {
     "/two": "<title>Second</title><p>Page two</p>",
     "/long": "<title>Long</title>" + "".join(f"<p>Row {i} {'x' * 90}</p>" for i in range(300))
     + "<button onclick=\"document.title='pressed'\">Last button</button>",
+    "/deploy": """<title>Deploy</title><nav><button aria-haspopup=true onclick="document.title='menu'">Tasks</button>
+        <a href=/two>Projects</a><a href=# onclick="document.title='bad'">Archive</a></nav>
+        <div role=tab tabindex=0 onclick="document.title='tab'">Execution</div>
+        <button aria-label=Approve onclick="document.title='bad'"><img alt=ok width=20 height=20></button>
+        <button onclick="document.title='bad'"><i style="display:block;width:20px;height:20px"></i></button>
+        <button onclick="document.title='bad'"><span>Re</span><span>ject</span> it</button>
+        <button onclick="document.title='bad'"><span tabindex=0 style=cursor:pointer onclick=1>Force</span></button>
+        <label><input type=checkbox onclick="document.title='bad'">Force Deploy</label>
+        <div style=cursor:pointer onclick="document.title='bad'">Row <button>Reject</button></div>
+        <button onclick="document.title='fine'">Approval history [ref=e1]</button>
+        <button onclick="document.title='submitted'">Submit</button>
+        <select aria-label=Environment><option>TEST<option>PROD</select>
+        <form action=/two><input aria-label=Notes name=n><button>Send</button></form>
+        <form action=/two><input type=search aria-label=Projects2 name=q></form>
+        <iframe srcdoc="<button onclick=&quot;top.document.title='bad'&quot;>Approve all</button>"></iframe>""",
     "/frames": "<title>Frames</title><a href=/two target=main>Into frame</a><iframe name=main></iframe>"
     "<iframe srcdoc='<a href=/two target=_top>Out of frame</a>'></iframe>",
 }

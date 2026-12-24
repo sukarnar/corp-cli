@@ -419,6 +419,10 @@ class Hub:
         for t in threads:
             t.join()
 
+    def warnings(self) -> list[str]:
+        """Why some servers are not running."""
+        return [f"{e}" + (f" ({e.hint})" if e.hint else "") for e in self.failed.values()]
+
     def offered(self) -> list[tuple[str, Server, dict]]:
         """(name for the model, server, tool) of every usable tool."""
         out = []

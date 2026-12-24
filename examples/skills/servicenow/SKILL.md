@@ -90,4 +90,5 @@ Write in the chat: the action, the ticket number if there is one, and every fiel
 - Type into fields that look up a person, group or device as the full name, then take a snapshot. If ServiceNow marks the field as invalid or shows several suggestions, click the right one or ask the user. Do not use the magnifying glass: it leaves the page, and what you typed is lost.
 - Red messages at the top or a star next to an empty field mean that nothing was saved. Report the message.
 - Opening another page throws away what you typed but did not save, without a question. Look up everything you need before you start to fill in a form.
+- If a tool answers "refused", the user has ruled that step out. Do not try another way. Tell the user what is left to do in the browser window.
 - You cannot attach files. Tell the user to add them on the ticket's page.

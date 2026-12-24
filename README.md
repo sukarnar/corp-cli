@@ -246,7 +246,7 @@ command = ["program", "argument"]
 | `trust` | Tools that run without asking; default: none |
 | `timeout` | Seconds to wait for a tool; default: 120 |
 
-The tools appear as `NAME_tool`, for example `oracle_run-sql`, also in agent files and for `--allow`. `llmc mcp` starts the servers and shows what they offer. Stopping a reply or reaching the timeout ends the server's session, so that nothing keeps running.
+The tools appear as `NAME_tool`, for example `oracle_run-sql`, also in agent files and for `--allow`. `llmc mcp` starts the servers and shows what they offer. If one does not start, that command, the chat and the GUI (below the agent picker) say why. Stopping a reply or reaching the timeout ends the server's session, so that nothing keeps running.
 
 Only local servers that use the `initialize` handshake (protocol 2025-11-25 or older) are supported. Network servers and sign-in are not.
 
@@ -488,6 +488,22 @@ command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow",
 - The browser starts without your sign-ins and forgets everything at the end. Password fields are refused, questions such as "Delete it?" are answered with Cancel, and downloads are deleted.
 - What the pages show goes to your LLM server. Long pages come in parts of 15,000 characters.
 
+#### Limit what it may click
+
+These options go into `command`, after the sites. The server enforces them, so the model cannot get around them by misunderstanding its instructions, and "always allow" does not lift them:
+
+| Option | Meaning |
+|---|---|
+| `"--read-only"` | Only look: links that lead to an address, tabs, buttons that open a menu, search fields, and buttons such as Next or Refresh |
+| `"--may-use", "Reports"` | With `--read-only`: allow these too, by their full name |
+| `"--never-use", "Approve", "Reject"` | Refuse every button, link, checkbox and choice in a list whose name contains one of these as whole words. Stronger than `--may-use` |
+
+With either limit, Enter works only in search fields, because it could send a form. With `--never-use`, buttons without a name are refused too.
+
+- The limits apply to the model. You can still click everything in the browser window yourself, for example to sign in.
+- They go by the names on the page. A site that changes something when a plain link or address is opened, or under a name you did not list, is not covered. Nor is a value that was already chosen in a form. The permissions of your account remain the real limit.
+- `"--never-use", "Submit"` lets the model prepare a form, and you press the button.
+
 ### Example: a daily briefing
 
 The [briefing agent](examples/agents/briefing.md) looks through your emails and calendar and writes down what needs you today. [A small script](examples/briefing/briefing.py) runs it at fixed times and tells you when the briefing is ready. **Yes** opens it as a chat in the GUI, where you can ask about it.
@@ -565,7 +581,14 @@ Copy-Item -Recurse -Force examples\skills\flexdeploy "$HOME\.llmc\skills\"
 
 **4. Use it in a chat,** `llmc chat --agent flexdeploy` or the GUI. Start with a question that only looks: "Show the last five executions of project X".
 
-- **It is told to leave production to you,** and also approvals, rollbacks, Force Deploy and scheduled tasks. These are only instructions to the model. What really protects you is your approval of each click, and the permissions of your FlexDeploy account. So do not choose "always allow" for `web_browser_click`, and do not set `trust` for it.
+- **It is told to leave production to you,** and also approvals, rollbacks, Force Deploy and scheduled tasks. These are only instructions to the model, so add [limits](#limit-what-it-may-click) that the server enforces. They apply to every site you use with this server:
+
+  ```toml
+  command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow", "flexdeploy.corp.example", "--never-use", "Approve", "Thumbs up", "Reject", "Force", "Rollback", "Run Now", "Abort", "Replay", "PROD"]
+  ```
+
+  Use the names your FlexDeploy shows. `PROD` stops the model from choosing that environment, but not from submitting a form where it was already chosen. Adding `"Submit"` leaves every build and deployment to you; it also refuses the **Submit Deploy Request** button that opens the form. For questions only, use `"--read-only"`.
+- Your approval of each click and the permissions of your FlexDeploy account protect you as well. Do not choose "always allow" for `web_browser_click`, and do not set `trust` for it.
 - The approval of the last click only says "Submit". Compare the project, version and environment in the browser window before you say yes.
 - It cannot read logs that FlexDeploy only offers as a download. Download the log and attach it to the chat.
 - The steps follow the FlexDeploy 9.0 documentation. If your version names things differently, write that under "Notes" in the skill.

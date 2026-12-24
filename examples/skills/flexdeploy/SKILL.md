@@ -110,4 +110,5 @@ Read the filled-in form with web_browser_snapshot. Write in the chat, from that 
 
 - Lists to choose from: use web_browser_type with the full name. If it is refused or nothing is chosen, use web_browser_click on the list and then on the entry. Check with web_browser_snapshot what is chosen, also in fields that were already filled in.
 - Changing the environment can empty or change other fields. Check them all again.
+- If a tool answers "refused", the user has ruled that step out. Do not try another way. Tell the user what is left to do in the browser window.
 - To leave a form without submitting, click **Cancel**.

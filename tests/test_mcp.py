@@ -516,3 +516,21 @@ def test_other_servers_keep_their_model_argument(llm, oracle):  # noqa: F811
     log = oracle("", "other")
     llm([("oracle_find-car", {"model": "Beetle"})], "ok", args=allow("find-car"))
     assert labels(log) == [("Beetle", None)]
+
+
+def test_the_chat_says_why_a_server_is_missing(tmp_path, work):  # noqa: F811
+    write_user(tmp_path, f"[mcp.web]\ncommand = {json.dumps([sys.executable, '-c', 'import nothing_like_this'])}")
+    cfg = config.load()
+    hub = mcp.Hub(cfg)
+    hub.start()
+    try:
+        box = tools.Toolbox(cfg, {}, hub=hub, only=("read_file", "web_browser_navigate"))
+        status, text = box.call("web_browser_navigate", "{}")
+        assert status != "ok" and "web did not start" in text and "nothing_like_this" in text and "llmc mcp" in text
+        assert "nothing_like_this" in hub.warnings()[0]
+        assert gui.Session(cfg, {}, (), {}, hub=hub).state()["warnings"] == hub.warnings()
+        assert "may not use it" in box.call("write_file", "{}")[1]
+        assert "read_file" in box.call("web2_x", "{}")[1]
+        assert "does not offer it" in tools.Toolbox(cfg, {}).call("web_x", "{}")[1]
+    finally:
+        hub.close()
