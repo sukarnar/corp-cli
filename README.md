@@ -511,6 +511,35 @@ Each folder after `--repo` is a repository, or a folder with repositories direct
 - Files that may hold secrets, such as `.env` or `*.key`, are not shown, committed or pushed. Passwords inside other files are not recognized.
 - Changes and history go to your LLM server. A commit runs the hooks of the repository, so list only repositories you trust.
 
+### Example: read Outlook emails
+
+The [outlook agent](examples/agents/outlook.md) finds, reads and summarizes your emails. It cannot send, answer, delete, move or mark anything. It uses [a small Python server](examples/mcp/outlook_server.py) and the classic Outlook for Windows, with the account that is already signed in; there is nothing to install with pip. **Check first that your company allows this**: what the agent reads goes to your LLM server. It does not work with the new Outlook, or if IT set `mcp_read_only`.
+
+**1. Copy the server and the agent** from the `llmc` repo folder:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.llmc\agents", "$HOME\.llmc\outlook" | Out-Null
+Copy-Item examples\mcp\outlook_server.py "$HOME\.llmc\outlook\"
+Copy-Item examples\agents\outlook.md "$HOME\.llmc\agents\"
+```
+
+**2. Add the server** at the end of the configuration file, with the folders it may read:
+
+```toml
+[mcp.outlook]
+command = ["python", '%USERPROFILE%\.llmc\outlook\outlook_server.py', "--folder", "Inbox", "Sent Items"]
+trust = ["folders", "search"]
+```
+
+`Inbox` and `Sent Items` work in every language. `python "$HOME\.llmc\outlook\outlook_server.py" --list` prints the names of the others, such as `ann@corp.example/Inbox/Projects` or a shared mailbox. A folder does not include the ones below it.
+
+**3. Try it:** `llmc ask --agent outlook "What unread emails did I get today, and which need an answer?"`
+
+- With `trust` as above, senders, subjects and dates go to the model without asking. Reading an email asks each time and shows its subject. Remove the `trust` line to be asked for searches too.
+- Encrypted or protected emails are not read. Of attachments, the agent sees only the names.
+- Anyone can send you an email, also with text that tries to mislead the model. So do not add `read` to `trust`, and be careful with giving this agent tools that change or send something.
+- Chats are saved with the emails the agent read, unless you turn [history](#saved-chats-and-prompts) off.
+
 ### Handing work to other agents
 
 With tools on, the model can give a task to one of your agents with the `run_agent` tool and gets back only the answer. The `description` tells it which agent to choose, so make it specific. This keeps long file contents out of the main conversation, and lets you mix models.
