@@ -480,6 +480,36 @@ command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow",
 - The browser starts without your sign-ins and forgets everything at the end. Password fields are refused, questions such as "Delete it?" are answered with Cancel, and downloads are deleted.
 - What the pages show goes to your LLM server. Long pages come in parts of 15,000 characters.
 
+### Example: a daily briefing
+
+The [briefing agent](examples/agents/briefing.md) looks through your emails and calendar and writes down what needs you today. [A small script](examples/briefing/briefing.py) runs it at fixed times and opens a window when the briefing is ready.
+
+**1. Set up Outlook** as in [the example above](#example-read-outlook-emails-and-calendars), with `--calendar`. Then copy the agent and the script from the `llmc` repo folder:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.llmc\briefing" | Out-Null
+Copy-Item examples\agents\briefing.md "$HOME\.llmc\agents\"
+Copy-Item examples\briefing\briefing.py "$HOME\.llmc\briefing\"
+```
+
+**2. Try it once,** with the Python that has `llmc`:
+
+```powershell
+python "$HOME\.llmc\briefing\briefing.py"
+```
+
+**3. Run it every workday** at the times you want. This makes a task called `llmc briefing` in the Windows Task Scheduler; `--unschedule` removes it:
+
+```powershell
+python "$HOME\.llmc\briefing\briefing.py" --schedule 08:30 13:00
+```
+
+- **It reads emails without asking you**, because nobody is there to ask. In return it can use only the five Outlook tools, which cannot send or change anything. An email can still mislead the summary, so check in Outlook before you act on it. Do not add tools to this agent that send, write or open web pages.
+- It runs while you are signed in to Windows. A time missed because the computer was off is made up for later.
+- If you use an API key, `LLMC_API_KEY` must be a permanent variable of your Windows account, not only set in one window.
+- Briefings are text files in `~/.llmc/briefings`, not encrypted, and are deleted after 14 days.
+- Teams chats and tickets appear only as far as they reach you by email.
+
 ### Example: ServiceNow tickets
 
 The [servicenow agent](examples/agents/servicenow.md) answers questions about tickets and knowledge articles, and creates or updates tickets. It uses the browser server from the example above, and a [skill](examples/skills/servicenow/SKILL.md) with the steps for each task. Check first that your company allows this. If it offers its own access for programs (the ServiceNow REST API), that is more reliable than a browser.
