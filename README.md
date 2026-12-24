@@ -449,6 +449,35 @@ If the source is only in the database and you have set up the `oracle` server ab
 
 Read the expected values yourself: a model may take them from the code, and then the test repeats the mistake.
 
+### Example: a web browser
+
+The [browser agent](examples/agents/browser.md) opens web pages, reads them and fills in simple forms. It uses Microsoft's [Playwright MCP server](https://github.com/microsoft/playwright-mcp) with the Edge on your computer, and needs Node.js 20 or later. Check first that your company allows this. It does not work if IT set `mcp_read_only`.
+
+**1. Install the server, and copy the agent** from the `llmc` repo folder. Version 0.0.88 is the one tested with `llmc`:
+
+```powershell
+npm install --prefix "$HOME\.llmc\browser" @playwright/mcp@0.0.88
+New-Item -ItemType Directory -Force "$HOME\.llmc\agents" | Out-Null
+Copy-Item examples\agents\browser.md "$HOME\.llmc\agents\"
+```
+
+**2. Add the server** at the end of the configuration file:
+
+```toml
+[mcp.web]
+command = ["node", '%USERPROFILE%\.llmc\browser\node_modules\@playwright\mcp\cli.js', "--browser", "msedge", "--isolated", "--image-responses", "omit", "--codegen", "none", "--output-dir", '%USERPROFILE%\.llmc\browser\output']
+tools = ["browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_click", "browser_type", "browser_wait_for", "browser_close"]
+```
+
+`--isolated` starts with an empty profile, without your own sign-ins. The `tools` list leaves out file uploads and running code. Add `"--headless"` to hide the window.
+
+**3. Try it:** `llmc ask --agent browser "Open https://example.com and tell me what the page says"`
+
+- **Read each approval.** A web page can contain text that tries to mislead the model. The rules in the agent file are only instructions; your approval is the protection.
+- Do not add these tools to `trust`. Even `browser_snapshot` can save a file in your user folder.
+- Sites cannot be limited reliably. Playwright says that its own `--allowed-origins` is not a security boundary.
+- What the pages show goes to your LLM server. Copies stay in the `output` folder until you delete them.
+
 ### Handing work to other agents
 
 With tools on, the model can give a task to one of your agents with the `run_agent` tool and gets back only the answer. The `description` tells it which agent to choose, so make it specific. This keeps long file contents out of the main conversation, and lets you mix models.
