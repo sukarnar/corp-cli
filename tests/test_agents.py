@@ -283,17 +283,19 @@ def example_tools(tmp_path, script="compare_emails_tool.py", sql=None):
 def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
     example_tools(tmp_path)
     text = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
-    start = text.index("[mcp.web]")
     with (tmp_path / ".llmc" / "config.toml").open("a", encoding="utf-8") as f:
-        f.write("\n" + text[start : text.index("```", start)])
+        for name in ("web", "git"):
+            start = text.index(f"[mcp.{name}]")
+            f.write("\n" + text[start : text.index("```", start)])
     shutil.copytree(EXAMPLES / "agents", tmp_path / ".llmc" / "agents")
     found, warnings = agents.discover()
-    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare", "apex", "plsql-tester", "browser"}
+    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare", "apex", "plsql-tester", "browser", "git"}
     assert set(found) == names and warnings == []
     skill = {"s": skills.Skill("s", "d", "b", work, "user")}
-    # The browser's tools come from a server that is not running here; test_browser.py checks them.
-    assert "web" in config.load().mcp_servers
+    # Their tools come from servers that are not running here; test_browser.py and test_git_server.py check them.
+    assert {"web", "git"} <= set(config.load().mcp_servers)
     found.pop("browser")
+    found.pop("git")
     for a in found.values():
         assert set(tools.Toolbox(config.load(), skill, only=a.tools, crew=found).tools) == set(a.tools)
     assert not {"write_file", "edit_file", "run_command"} & set(found["reviewer"].tools)

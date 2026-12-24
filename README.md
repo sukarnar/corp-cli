@@ -480,6 +480,35 @@ command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow",
 - The browser starts without your sign-ins and forgets everything at the end. Password fields are refused, questions such as "Delete it?" are answered with Cancel, and downloads are deleted.
 - What the pages show goes to your LLM server.
 
+### Example: local Git repositories
+
+The [git agent](examples/agents/git.md) explains changes and history, writes commit messages, commits, and makes or switches branches. It uses [a small Python server](examples/mcp/git_server.py) and the Git on your computer; there is nothing to install with pip. It does not work if IT set `mcp_read_only`.
+
+**1. Copy the server and the agent** from the `llmc` repo folder:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.llmc\agents", "$HOME\.llmc\git" | Out-Null
+Copy-Item examples\mcp\git_server.py "$HOME\.llmc\git\"
+Copy-Item examples\agents\git.md "$HOME\.llmc\agents\"
+```
+
+**2. Add the server** at the end of the configuration file, with your repositories:
+
+```toml
+[mcp.git]
+command = ["python", '%USERPROFILE%\.llmc\git\git_server.py', "--repo", 'C:\work\app', 'C:\work\projects']
+trust = ["status", "diff", "log", "show", "branches"]
+```
+
+Each folder after `--repo` is a repository, or a folder with repositories directly in it. The tools in `trust` only look, so they do not ask. Commits and branch changes always need your approval.
+
+**3. Try it:** `llmc ask --agent git "What did I change, and what would be a good commit message?"`
+
+- A commit takes exactly the files you see in the approval, as they are at that moment, and nothing else you staged.
+- There are no tools to push, pull, merge, reset or delete. Do that yourself.
+- Files that may hold secrets, such as `.env` or `*.key`, are not shown and not committed. Passwords inside other files are not recognized.
+- Changes and history go to your LLM server. A commit runs the hooks of the repository, so list only repositories you trust.
+
 ### Handing work to other agents
 
 With tools on, the model can give a task to one of your agents with the `run_agent` tool and gets back only the answer. The `description` tells it which agent to choose, so make it specific. This keeps long file contents out of the main conversation, and lets you mix models.
