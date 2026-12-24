@@ -25,15 +25,26 @@ $data = [IO.File]::ReadAllText('DATA') | ConvertFrom-Json
 $all = @{}
 function Method($o, $name, $code) { $o | Add-Member ScriptMethod $name $code }
 function MakeItems($mails) {
-  $o = [pscustomobject]@{ list = @($mails); at = 0; Count = @($mails).Count }
-  Method $o Restrict { param($f) if ($f -ne '[UnRead] = True') { throw 'bad filter' }; MakeItems @($this.list | Where-Object UnRead) }
-  Method $o Sort { param($by, $down) if ($by -ne '[ReceivedTime]') { throw 'bad sort' }; $this.list = @($this.list | Sort-Object ReceivedTime -Descending:$down) }
+  $o = [pscustomobject]@{ list = @($mails); at = 0; Count = @($mails).Count; IncludeRecurrences = $false; by = '' }
+  Method $o Restrict { param($f)
+    if ($f -match "^\[Start\] < '(.+)' AND \[End\] > '(.+)'$") {
+      if ($this.by -ne '[Start]' -or -not $this.IncludeRecurrences) { throw 'bad order' }
+      $to = [DateTime]::Parse($matches[1], [Globalization.CultureInfo]::CurrentCulture); $from = [DateTime]::Parse($matches[2], [Globalization.CultureInfo]::CurrentCulture)
+      return MakeItems @($this.list | Where-Object { $_.Start -lt $to -and $_.End -gt $from })
+    }
+    if ($f -ne '[UnRead] = True') { throw 'bad filter' }; MakeItems @($this.list | Where-Object UnRead) }
+  Method $o Sort { param($by, $down) if ($by -notin '[ReceivedTime]', '[Start]') { throw 'bad sort' }; $this.by = $by; $this.list = @($this.list | Sort-Object $by.Trim('[]') -Descending:([bool]$down)) }
   Method $o GetFirst { $this.at = 0; if ($this.list.Count) { $this.list[0] } }
   Method $o GetNext { $this.at++; if ($this.at -lt $this.list.Count) { $this.list[$this.at] } }
   $o
 }
 function MakeFolder($d) {
-  $mails = @(foreach ($m in $d.mails) { $m.ReceivedTime = [DateTime]$m.ReceivedTime; $all[$m.EntryID] = $m; $m })
+  $mails = @(foreach ($m in $d.mails) { 
+    if ($m.Start) {
+      $m.Start = [DateTime]$m.Start; $m.End = [DateTime]$m.End
+      Method $m GetRecurrencePattern { $p = [pscustomobject]@{ days = $this.days }; Method $p GetOccurrence { param($d) $o = $this.days.($d.ToString('yyyy-MM-dd')); if (-not $o) { throw 'none' }; $o }; $p }
+    } else { $m.ReceivedTime = [DateTime]$m.ReceivedTime }
+    if (-not $all[$m.EntryID]) { $all[$m.EntryID] = $m }; $m })
   [pscustomobject]@{ Name = $d.name; StoreID = 's1'; DefaultItemType = $d.type; Items = (MakeItems $mails)
     UnReadItemCount = @($mails | Where-Object UnRead).Count; Folders = @(foreach ($f in $d.folders) { MakeFolder $f }) }
 }
@@ -43,7 +54,7 @@ function New-Object {
   if ($data.broken) { throw $data.broken }
   $script:fakeNs = $ns = [pscustomobject]@{ Folders = $stores; DefaultStore = [pscustomobject]@{} }
   Method $ns.DefaultStore GetRootFolder { $stores[0] }
-  Method $ns GetDefaultFolder { param($n) if ($n -eq 6) { $stores[0].Folders[0] } elseif ($n -eq 5) { $stores[0].Folders[1] } else { throw 'bad folder' } }
+  Method $ns GetDefaultFolder { param($n) if ($n -eq 6) { $stores[0].Folders[0] } elseif ($n -eq 5) { $stores[0].Folders[1] } elseif ($n -eq 9) { $stores[0].Folders[3] } else { throw 'bad folder' } }
   Method $ns GetItemFromID { param($id, $store) if ($store -ne 's1') { throw 'bad store' }; $all[$id] }
   $app = [pscustomobject]@{}
   Method $app GetNamespace { param($n) if ($n -ne 'MAPI') { throw 'bad name' }; $fakeNs }
@@ -76,10 +87,10 @@ def folder(name, mails=(), folders=(), type=0):
     return {"name": name, "mails": list(mails), "folders": list(folders), "type": type}
 
 
-def mailbox(mails, **more):
+def mailbox(mails, events=(), **more):
     # The inbox has another name in other languages.
     inbox = folder("Posteingang", mails, [folder("Projects", [email(90, "Plan")])])
-    calendar = folder("Calendar", type=1)
+    calendar = folder("Kalender", events, type=1)
     mine = folder("me@corp.example", folders=[inbox, folder("Gesendet", [email(91, "Sent one")]), folder("Archive"), calendar])
     team = folder("Team mailbox", folders=[folder("Inbox", [email(92, "For the team")])])
     return {"stores": [mine, team], **more}
@@ -96,9 +107,9 @@ def fake(tmp_path, data):
 
 @pytest.fixture
 def box(monkeypatch, tmp_path):
-    def setup(*mails, folders=("Inbox",), **more):
+    def setup(*mails, folders=("Inbox",), calendars=("Calendar",), **more):
         monkeypatch.setattr(server, "SCRIPT", fake(tmp_path, mailbox(mails, **more)))
-        mail = server.Mail(list(folders))
+        mail = server.Mail(list(folders), list(calendars))
 
         def use(tool, **args):
             text, failed = server.call(mail, tool, args)
@@ -130,12 +141,12 @@ def test_folders(box, monkeypatch, capsys):
     assert "Nope: there is no folder Nope" in text
     for name, subject in zip(names[1:3] + names[4:5], ("Plan", "Sent one", "For the team")):
         assert subjects(use("search", folder=name)) == [subject]
-    assert "folder must be one of" in use.fails("search", folder="Calendar")
+    assert "folder must be one of" in use.fails("search", folder="Kalender")
     monkeypatch.setattr(sys, "argv", ["x", "--list"])
     server.main()
     out = capsys.readouterr().out.splitlines()
     assert "me@corp.example/Posteingang/Projects" in out and "Team mailbox/Inbox" in out
-    assert not any("Calendar" in line for line in out)
+    assert out.index("me@corp.example/Kalender") > out.index("Calendars:") > out.index("Team mailbox/Inbox")
 
 
 @windows
@@ -172,7 +183,7 @@ def test_read(box):
         email(2, "Long", days=1, Body="y" * 20_000, SenderEmailAddress="/O=CORP/CN=ANN"),
         email(3, "Empty", days=2, Body=None),
     )
-    assert "search first" in use.fails("read", number=1, subject="Long")
+    assert "use search first" in use.fails("read", number=1, subject="Long")
     use("search", folder="Inbox")
     text = use("read", number=1, subject="hello \u201cyou\u201d")
     assert "From: Ann Größe <ann@corp.example>" in text and "Cc: Bob" in text and "a.pdf" in text
@@ -201,6 +212,98 @@ def test_protected_emails_stay_closed(box):
     assert "fine" in use("read", number=3, subject="Signed")
 
 
+def event(number, subject, day, start, end, **more):
+    at = datetime.combine(date.today() + timedelta(days=day), datetime.min.time())
+    base = {
+        "EntryID": f"ev{number}",
+        "Class": 26,
+        "MessageClass": "IPM.Appointment",
+        "Start": (at + timedelta(hours=start)).strftime("%Y-%m-%dT%H:%M:%S"),
+        "End": (at + timedelta(hours=end)).strftime("%Y-%m-%dT%H:%M:%S"),
+        "Subject": subject,
+        "Location": "",
+        "Organizer": "Ann Größe",
+        "AllDayEvent": False,
+        "BusyStatus": 2,
+        "Sensitivity": 0,
+        "ResponseStatus": 3,
+        "MeetingStatus": 3,
+        "IsRecurring": False,
+        "RequiredAttendees": "Ann; Me",
+        "OptionalAttendees": "",
+        "Attachments": [],
+        "Body": f"About {subject}",
+    }
+    return base | more
+
+
+@windows
+def test_calendar(box):
+    events = [
+        event(1, "Yesterday", -1, 9, 10),
+        event(2, "Planning", 0, 9, 10.5, Location="Room 1", ResponseStatus=5),
+        event(3, "Trip", -1, 0, 72, AllDayEvent=True, BusyStatus=3),
+        event(4, "Cancelled one", 0, 14, 15, MeetingStatus=7, ResponseStatus=4),
+        event(5, "Doctor", 0, 16, 17, Sensitivity=2, Location="Clinic"),
+        event(6, "Tomorrow", 1, 9, 10),
+        event(7, "Night shift", 2, 22, 30),
+        event(8, "Next week", 7, 9, 10),
+    ]
+    use = box(events=events)
+    today = date.today()
+    text = use("calendar")
+    lines = text.splitlines()
+    assert len(lines) == 5 and "Yesterday" not in text and "Tomorrow" not in text
+    assert f"{today:%a %Y-%m-%d} 09:00-10:30: \"Planning\", at Room 1, by Ann Größe, you have not answered" in text
+    assert f"all day until {today + timedelta(days=1):%a %Y-%m-%d}" in lines[1] and "out of office" in lines[1]
+    assert "cancelled, you declined" in text
+    assert "private appointment (busy)" in text and "Doctor" not in text and "Clinic" not in text
+    assert "Tomorrow" in use("calendar", days=2) and "Next week" not in use("calendar", days=7)
+    assert "Next week" in use("calendar", days=8)
+    day = today + timedelta(days=3)  # only the end of the night shift
+    assert "Night shift" in use("calendar", since=str(day), until=str(day))
+    assert "Nothing." in use("calendar", since=str(today + timedelta(days=20)))
+    for bad in ({"since": "x"}, {"days": 90}, {"until": "2001-01-01"}, {"calendar": "Inbox"}):
+        use.fails("calendar", **bad)
+
+
+@windows
+def test_read_event(box):
+    occurrence = event(2, "Weekly", 1, 9, 10, Body="Agenda for tomorrow")
+    days = {str(date.today() + timedelta(days=1)): occurrence}
+    use = box(
+        email(1, "Mail"),
+        events=[
+            event(1, "Planning", 0, 9, 10, OptionalAttendees="Bob", Attachments=[{"FileName": "plan.docx"}]),
+            event(2, "Weekly", 0, 9, 10, IsRecurring=True, days=days, Body="Agenda for today"),
+            event(2, "Weekly", 1, 9, 10, IsRecurring=True, days=days),
+            event(3, "Doctor", 0, 16, 17, Sensitivity=2, Body="hunter2"),
+        ],
+    )
+    lines = use("calendar", days=2).splitlines()
+    planning = next(int(x.split(".")[0]) for x in lines if "Planning" in x)
+    text = use("read_event", number=planning, subject="Planning")
+    assert "Required: Ann; Me" in text and "Optional: Bob" in text and "plan.docx" in text and "About Planning" in text
+    first, second = (int(x.split(".")[0]) for x in lines if "Weekly" in x)
+    assert first != second  # the days of a series stay apart
+    assert "Agenda for today" in use("read_event", number=first, subject="Weekly")
+    assert "Agenda for tomorrow" in use("read_event", number=second, subject="Weekly")
+    doctor = next(int(x.split(".")[0]) for x in lines if "private" in x)
+    for subject in ("Doctor", ""):
+        text = use.fails("read_event", number=doctor, subject=subject)
+        assert "private" in text and "Doctor" not in text and "hunter2" not in text
+    assert "use read_event" in use.fails("read", number=planning, subject="Planning")
+    use("search", folder="Inbox")
+    assert "use read" in use.fails("read_event", number=5, subject="Mail")
+
+
+def test_only_what_the_user_listed():
+    text, failed = server.call(server.Mail(["Inbox"], []), "calendar", {})
+    assert failed and "not allowed calendars" in text
+    text, failed = server.call(server.Mail([], ["Calendar"]), "search", {"folder": "Inbox"})
+    assert failed and "only allowed calendars" in text
+
+
 @windows
 def test_problems_are_explained(box, monkeypatch):
     use = box(broken="Retrieving the COM class factory failed: 80040154 Class not registered")
@@ -221,7 +324,7 @@ def test_slow_folder_says_where_it_stopped(box, monkeypatch):
 def test_script_only_looks():
     script = server.SCRIPT
     assert '"' not in script and script.isascii() and len(script) < 20_000
-    for word in ("Send", "Reply", "Forward", "Delete", "Move", "Save", "Display", "Copy", "Invoke", "iex", "Quit"):
+    for word in ("Send", "Reply", "Forward", "Respond", "Delete", "Move", "Save", "Display", "Copy", "Invoke", "iex", "Quit"):
         assert not re.search(rf"\.{word}\w*\s*\(|\b{word}-", script), word
     assert not [x for x in script.splitlines() if "$m." in x.split(" = ")[0] and " = " in x and x.strip().startswith("$m.")]
 
@@ -243,7 +346,7 @@ def test_through_llmc(llm, tmp_path, approve):  # noqa: F811
     )
     readme = (SERVER.parents[2] / "README.md").read_text(encoding="utf-8")
     trust = next(x for x in readme[readme.index("[mcp.outlook]") :].splitlines() if x.startswith("trust"))
-    command = json.dumps([sys.executable, "-B", str(start), "--folder", "Inbox"])
+    command = json.dumps([sys.executable, "-B", str(start), "--folder", "Inbox", "--calendar", "Calendar"])
     write_user(tmp_path, f"[mcp.outlook]\ncommand = {command}\n{trust}")
     shutil.copytree(SERVER.parent.parent / "agents", tmp_path / ".llmc" / "agents")
     asked = approve("no", "yes")

@@ -511,9 +511,9 @@ Each folder after `--repo` is a repository, or a folder with repositories direct
 - Files that may hold secrets, such as `.env` or `*.key`, are not shown, committed or pushed. Passwords inside other files are not recognized.
 - Changes and history go to your LLM server. A commit runs the hooks of the repository, so list only repositories you trust.
 
-### Example: read Outlook emails
+### Example: read Outlook emails and calendars
 
-The [outlook agent](examples/agents/outlook.md) finds, reads and summarizes your emails. It cannot send, answer, delete, move or mark anything. It uses [a small Python server](examples/mcp/outlook_server.py) and the classic Outlook for Windows, with the account that is already signed in; there is nothing to install with pip. **Check first that your company allows this**: what the agent reads goes to your LLM server. It does not work with the new Outlook, or if IT set `mcp_read_only`.
+The [outlook agent](examples/agents/outlook.md) finds, reads and summarizes your emails and meetings. It cannot send, answer, accept, delete, move or mark anything. It uses [a small Python server](examples/mcp/outlook_server.py) and the classic Outlook for Windows, with the account that is already signed in; there is nothing to install with pip. **Check first that your company allows this**: what the agent reads goes to your LLM server. It does not work with the new Outlook, or if IT set `mcp_read_only`.
 
 **1. Copy the server and the agent** from the `llmc` repo folder:
 
@@ -523,21 +523,21 @@ Copy-Item examples\mcp\outlook_server.py "$HOME\.llmc\outlook\"
 Copy-Item examples\agents\outlook.md "$HOME\.llmc\agents\"
 ```
 
-**2. Add the server** at the end of the configuration file, with the folders it may read:
+**2. Add the server** at the end of the configuration file, with the folders and calendars it may read:
 
 ```toml
 [mcp.outlook]
-command = ["python", '%USERPROFILE%\.llmc\outlook\outlook_server.py', "--folder", "Inbox", "Sent Items"]
-trust = ["folders", "search"]
+command = ["python", '%USERPROFILE%\.llmc\outlook\outlook_server.py', "--folder", "Inbox", "Sent Items", "--calendar", "Calendar"]
+trust = ["folders", "search", "calendar"]
 ```
 
-`Inbox` and `Sent Items` work in every language. `python "$HOME\.llmc\outlook\outlook_server.py" --list` prints the names of the others, such as `ann@corp.example/Inbox/Projects` or a shared mailbox. A folder does not include the ones below it.
+`Inbox`, `Sent Items` and `Calendar` work in every language. Leave out `"--calendar", "Calendar"` for emails only. `python "$HOME\.llmc\outlook\outlook_server.py" --list` prints the names of the others, such as `ann@corp.example/Inbox/Projects` or a shared mailbox and its calendar. A folder does not include the ones below it.
 
-**3. Try it:** `llmc ask --agent outlook "What unread emails did I get today, and which need an answer?"`
+**3. Try it:** `llmc ask --agent outlook "What unread emails did I get today, and which need an answer?"` or `"What meetings do I have tomorrow, and when am I free?"`
 
-- With `trust` as above, senders, subjects and dates go to the model without asking. Reading an email asks each time and shows its subject. Remove the `trust` line to be asked for searches too.
-- Encrypted or protected emails are not read. Of attachments, the agent sees only the names.
-- Anyone can send you an email, also with text that tries to mislead the model. So do not add `read` to `trust`, and be careful with giving this agent tools that change or send something.
+- With `trust` as above, senders, subjects, dates, and the places and organizers of meetings go to the model without asking. Reading an email or the details of a meeting asks each time and shows its subject. Remove the `trust` line to be asked for those too.
+- Encrypted or protected emails are not read. Of private appointments, the agent sees only the time. Of attachments, the agent sees only the names.
+- Anyone can send you an email, also with text that tries to mislead the model. So do not add `read` or `read_event` to `trust`, and be careful with giving this agent tools that change or send something.
 - Chats are saved with the emails the agent read, unless you turn [history](#saved-chats-and-prompts) off.
 
 ### Handing work to other agents
