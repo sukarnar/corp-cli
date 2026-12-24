@@ -24,10 +24,14 @@ os.environ["AGENT_BROWSER_NO_VERSION_CHECK"] = "1"  # it would ask a Google serv
 
 # With a limit on sites, a new tab ends the session in pyagentbrowser 0.45.1.
 ONE_TAB = """(() => {
+  const isFrame = name => [window, parent, top].some(w => {
+    try { const f = w.frames[name]; return !!f && f.window === f; } catch { return false; }
+  });
+  const opens = t => typeof t === "string" && t && !/^_(self|parent|top)$/i.test(t) && !isFrame(t);
   const here = e => {
     for (const n of e.composedPath()) {
-      if (typeof n.target === "string" && n.target) n.target = "_self";
-      if (n.formTarget) n.formTarget = "_self";
+      if (opens(n.target)) n.target = "_self";
+      if (opens(n.formTarget)) n.formTarget = "_self";
     }
   };
   addEventListener("click", here, true);
@@ -36,6 +40,7 @@ ONE_TAB = """(() => {
 })()"""
 
 TEMP = tempfile.gettempdir()
+PART = 15_000  # characters of a page in one answer; llmc cuts off after 20,000
 TEXT = {"type": "string"}
 TARGET = {"type": "string", "description": "The ref of the element on the latest page, such as e11"}
 ELEMENT = {
@@ -46,7 +51,14 @@ ELEMENT = {
 TOOLS = {
     "browser_navigate": ("Open a web address and return the page.", {"url": TEXT}, ["url"]),
     "browser_navigate_back": ("Go back one page and return it.", {}, []),
-    "browser_snapshot": ("Return the open page as text, with a ref for each element.", {}, []),
+    "browser_snapshot": (
+        "Return the open page as text, with a ref for each element. Long pages come in parts.",
+        {
+            "part": {"type": "integer", "description": "Which part of a long page; default: 1"},
+            "find": {"type": "string", "description": "Return only the lines around this text, from the whole page"},
+        },
+        [],
+    ),
     "browser_click": (
         "Click an element and return the page.",
         {"target": TARGET, "element": ELEMENT},
@@ -106,6 +118,30 @@ def is_allowed(url: str, sites: list[str]) -> bool:
     return any(
         host == s or (s.startswith("*.") and (host == s[2:] or host.endswith(s[1:]))) for s in sites
     )
+
+
+def split(text: str) -> list[str]:
+    """A long page in parts, cut between lines."""
+    parts = [""]
+    for line in text.splitlines(keepends=True):
+        line = line if len(line) <= PART else line[: PART - 20] + " [cut off]\n"
+        if len(parts[-1]) + len(line) > PART:
+            parts.append("")
+        parts[-1] += line
+    return parts
+
+
+def around(text: str, find: str) -> str:
+    """The lines that contain a text, each with some lines before and after it."""
+    lines = text.splitlines()
+    hits = [i for i, line in enumerate(lines) if find.casefold() in line.casefold()]
+    keep = sorted({n for i in hits for n in range(max(i - 3, 0), min(i + 6, len(lines)))})
+    out = []
+    for n in keep:
+        if out and n - 1 not in keep:
+            out.append("...")
+        out.append(lines[n])
+    return "\n".join(out) or f"(nothing on this page contains {find!r})"
 
 
 def same(a: str, b: str) -> bool:
@@ -169,7 +205,7 @@ class Web:
         asked = json.dumps(str(state.get("message", "")), ensure_ascii=False)
         return f"The page asked {asked}. It was answered with Cancel; only the user may confirm.\n"
 
-    def page(self, note: str = "") -> str:
+    def page(self, note: str = "", part: int = 1, find: str = "") -> str:
         """The page as the model sees it."""
         from agentbrowser import SnapshotSpec
 
@@ -189,7 +225,13 @@ class Web:
         if blocked := self.blocked():
             note += f"Not loaded, because these sites are not allowed: {', '.join(blocked)}\n"
         self.seen = page.observe(SnapshotSpec(interactive=False))
-        return f"{note}Address: {url}\nTitle: {page.title()}\n\n{self.seen.text or '(empty page)'}"
+        text = around(self.seen.text, find) if find else self.seen.text
+        parts = split(text or "(empty page)")
+        if not 1 <= part <= len(parts):
+            raise Problem(f"the page has {len(parts)} parts")
+        if len(parts) > 1:
+            note += f"This is part {part} of {len(parts)}. browser_snapshot gives the others, or use its find.\n"
+        return f"{note}Address: {url}\nTitle: {page.title()}\n\n{parts[part - 1]}"
 
     def blocked(self) -> list[str]:
         """Other sites the page wanted something from, so the user can decide about them."""
@@ -241,7 +283,8 @@ class Web:
         return self.page()
 
     def browser_snapshot(self, args: dict) -> str:
-        return self.page()
+        part = args.get("part") or 1
+        return self.page(part=part if isinstance(part, int) else 1, find=str(args.get("find") or ""))
 
     def browser_click(self, args: dict) -> str:
         from agentbrowser import AgentBrowserError

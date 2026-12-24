@@ -478,7 +478,35 @@ command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow",
 - Only the sites after `--allow` can be reached, also by links, redirects and what a page loads itself. If a page looks incomplete, its text names the sites that were left out.
 - **Read each approval.** A web page can contain text that tries to mislead the model. The server checks that `element` is the real name of what gets clicked, but a page chooses its own names.
 - The browser starts without your sign-ins and forgets everything at the end. Password fields are refused, questions such as "Delete it?" are answered with Cancel, and downloads are deleted.
-- What the pages show goes to your LLM server.
+- What the pages show goes to your LLM server. Long pages come in parts of 15,000 characters.
+
+### Example: ServiceNow tickets
+
+The [servicenow agent](examples/agents/servicenow.md) answers questions about tickets and knowledge articles, and creates or updates tickets. It uses the browser server from the example above, and a [skill](examples/skills/servicenow/SKILL.md) with the steps for each task. Check first that your company allows this. If it offers its own access for programs (the ServiceNow REST API), that is more reliable than a browser.
+
+**1. Set up the browser server** as in [the example above](#example-a-web-browser), then copy the agent and the skill from the `llmc` repo folder:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.llmc\skills" | Out-Null
+Copy-Item examples\agents\servicenow.md "$HOME\.llmc\agents\"
+Copy-Item -Recurse -Force examples\skills\servicenow "$HOME\.llmc\skills\"
+```
+
+**2. Write your company's address** in the first section of `~/.llmc/skills/servicenow/SKILL.md`. Notes such as "Laptop problems go to the group Workplace IT" help too.
+
+**3. Allow the sites** in the `[mcp.web]` section: your ServiceNow, and those your sign-in page uses. For Microsoft these are usually:
+
+```toml
+command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow", "company.service-now.com", "login.microsoftonline.com", "*.msauth.net", "*.msftauth.net"]
+```
+
+Do not use `--headless`, because you sign in yourself in the browser window.
+
+**4. Use it in a chat,** `llmc chat --agent servicenow` or the GUI. `llmc ask` closes the browser after each answer, and with it your sign-in.
+
+- Before it saves anything, the agent shows a summary and asks. This is only an instruction to the model. Your approval of the click on Submit, Update or Order is the protection, so compare the text of each `browser_type` approval with what you want to send.
+- It acts as you: tickets and comments carry your name, and it sees what you see.
+- The browser is a fresh one. If your company only lets known browsers sign in, this will not work; ask IT for API access instead.
 
 ### Example: local Git repositories
 

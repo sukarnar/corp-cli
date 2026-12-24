@@ -2,11 +2,13 @@
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import pytest
 from test_llmc import isolated, run  # noqa: F401
@@ -66,10 +68,11 @@ def test_allow_is_required():
     assert done.returncode == 2 and b"--allow" in done.stderr
 
 
-def test_agent_names_every_tool():
-    text = (SERVER.parent.parent / "agents" / "browser.md").read_text(encoding="utf-8")
-    listed = text.split("tools: ")[1].split("\n")[0].split(", ")
-    assert set(listed) == {f"web_{name}" for name in server.TOOLS}
+def test_agents_name_every_tool():
+    for agent, more in (("browser", set()), ("servicenow", {"load_skill"})):
+        text = (SERVER.parent.parent / "agents" / f"{agent}.md").read_text(encoding="utf-8")
+        listed = text.split("tools: ")[1].split("\n")[0].split(", ")
+        assert set(listed) == {f"web_{name}" for name in server.TOOLS} | more
 
 
 def test_never_downloads_a_browser():
@@ -89,6 +92,10 @@ PAGES = {
         <div style=cursor:pointer onclick="document.title='card'">Card</div>
         <button onclick="setTimeout(() => document.body.append('Finished'), 700)">Slow</button>""",
     "/two": "<title>Second</title><p>Page two</p>",
+    "/long": "<title>Long</title>" + "".join(f"<p>Row {i} {'x' * 90}</p>" for i in range(300))
+    + "<button onclick=\"document.title='pressed'\">Last button</button>",
+    "/frames": "<title>Frames</title><a href=/two target=main>Into frame</a><iframe name=main></iframe>"
+    "<iframe srcdoc='<a href=/two target=_top>Out of frame</a>'></iframe>",
 }
 
 
@@ -102,7 +109,14 @@ class Site(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        body = PAGES.get(self.path.split("?")[0], "")
+        path = self.path.split("?")[0]
+        body = PAGES.get(path) or NOW.get(path, "")
+        if path in NOW and path != "/form" and not self.server.signed_in:
+            body = "<title>Sign in</title><label>Password <input type=password></label>"
+        if path == "/save":
+            data = self.rfile.read(int(self.headers["Content-Length"])).decode()
+            self.server.saved.append(parse_qs(data))
+            body = "<p>INC0010002 was created</p>"
         if self.path == "/bad":
             t = self.server.trap
             body = f"""<img src={t}/img><iframe src={t}/frame></iframe><a href={t}/link>Out</a>
@@ -110,7 +124,7 @@ class Site(BaseHTTPRequestHandler):
                 <button onclick="window.open('{t}/open')">Open</button>
                 <script>fetch('{t}/fetch'); navigator.sendBeacon('{t}/beacon', 'x');
                 new WebSocket('{t}/ws'.replace('http', 'ws'))</script>"""
-        self.wfile.write(body.encode())
+        self.wfile.write(b"<meta charset=utf-8>" + body.encode())
 
     do_POST = do_GET
 
@@ -209,6 +223,72 @@ def test_nothing_reaches_other_sites(web, sites):
     assert trap.seen == []
 
 
+def test_long_pages_come_in_parts():
+    lines = [f"- row {i} " + "x" * 100 for i in range(1000)]
+    parts = server.split("\n".join(lines))
+    assert len(parts) > 5 and all(len(p) <= server.PART for p in parts)
+    assert "".join(parts) == "\n".join(lines)
+    assert len(server.split("y" * 50_000)[-1]) <= server.PART
+    text = server.around("\n".join(lines), "ROW 500 ")
+    assert "row 497 " in text and "row 505 " in text and "row 510 " not in text
+    assert "nothing on this page" in server.around("a", "b")
+
+
+@real
+def test_reads_and_uses_the_end_of_a_long_page(web, sites):
+    text = go(web, sites[0].url + "/long")
+    assert "part 1 of" in text and "Last button" not in text
+    text = web.call("browser_snapshot", {"find": "last button"})[0]
+    assert "Last button" in text and "Row 5 " not in text
+    assert "Last button" in web.call("browser_snapshot", {"part": 3})[0]
+    assert "Title: pressed" in use(web, "browser_click", "Last button")[0]
+    assert web.call("browser_snapshot", {"part": 99})[1]
+
+
+@real
+def test_frames_keep_working(web, sites):
+    go(web, sites[0].url + "/frames")
+    text, failed = use(web, "browser_click", "Into frame")
+    assert not failed and "Title: Frames" in text and "Page two" in text
+    text, failed = use(web, "browser_click", "Out of frame")
+    assert not failed and "Title: Second" in text
+
+
+# A tiny ServiceNow: a sign-in on another site, a list, and a form in a frame.
+NOW = {
+    "/incident_list.do": "<title>Incidents</title><p>All&gt;Active = true</p><table><tr><td><a href=/incident.do?n=1>INC0010001</a><td>VPN is slow</table>",
+    "/incident.do": """<title>Incident</title><iframe name=gsft_main src=/form></iframe>""",
+    "/form": """<form method=post action=/save target=gsft_main><label>Short description <input name=short></label>
+        <label>Description <textarea name=text></textarea></label>
+        <select aria-label=Urgency name=urgency><option value=3>3 - Low<option value=1>1 - High</select><button>Submit</button></form>
+        <script>let dirty = false; oninput = () => dirty = true; onsubmit = () => { dirty = false };
+        top.onbeforeunload = e => { if (dirty) { e.preventDefault(); return 'x' } }</script>""",
+}
+
+
+@real
+def test_a_ticket_from_sign_in_to_submit(web, sites):
+    good, _ = sites
+    good.saved, good.signed_in = [], False
+    text = go(web, good.url + "/incident_list.do?sysparm_query=active=true^caller_id=javascript:gs.getUserID()")
+    assert "Sign in" in text and "INC0010001" not in text
+    good.signed_in = True  # the user does this in the window
+    text = go(web, good.url + "/incident_list.do?sysparm_query=active=true^caller_id=javascript:gs.getUserID()")
+    assert "INC0010001" in text and "INC0010002" not in text
+    go(web, good.url + "/incident.do?sys_id=-1")
+    use(web, "browser_type", "Short description", text="Printer größe 3 fails")
+    use(web, "browser_type", "Description", text="Since today.\nError 42")
+    use(web, "browser_type", "Urgency", text="1 - High")
+    assert good.saved == []
+    text, failed = use(web, "browser_click", "Submit")
+    assert not failed and "INC0010002" in text
+    assert good.saved == [{"short": ["Printer größe 3 fails"], "text": ["Since today.\r\nError 42"], "urgency": ["1"]}]
+    go(web, good.url + "/incident.do?sys_id=-1")
+    use(web, "browser_type", "Short description", text="Never sent")
+    assert "Page two" in go(web, good.url + "/two")  # as the skill says: gone, without a question
+    assert len(good.saved) == 1
+
+
 @real
 def test_leaves_nothing_behind(sites):
     w = server.Web(["site.localhost"], EDGE, True)
@@ -233,3 +313,18 @@ def test_works_through_llmc(llm, sites, tmp_path):  # noqa: F811
     assert code == 0 and len(results) == 2
     assert all("Welcome" in r for r in results)
     assert set(Path(server.TEMP).glob("llmc-web-*")) <= before
+
+
+@real
+def test_servicenow_agent_through_llmc(llm, sites, tmp_path):  # noqa: F811
+    good, _ = sites
+    good.saved, good.signed_in = [], True
+    command = [sys.executable, str(SERVER), "--allow", "site.localhost", "--headless"]
+    write_user(tmp_path, f"[mcp.web]\ncommand = {json.dumps(command)}")
+    for kind in ("agents", "skills"):
+        shutil.copytree(SERVER.parent.parent / kind, tmp_path / ".llmc" / kind)
+    url = good.url + "/incident_list.do?sysparm_query=number=INC0010001"
+    script = [("load_skill", {"name": "servicenow"})], [("web_browser_navigate", {"url": url})]
+    args = ("ask", "go", "--agent", "servicenow", "--allow", "web_browser_navigate")
+    (code, _, _), results = llm(*script, "ok", args=args)
+    assert code == 0 and "Before you save" in results[0] and "VPN is slow" in results[1]
