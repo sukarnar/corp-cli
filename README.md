@@ -482,7 +482,7 @@ command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow",
 
 ### Example: local Git repositories
 
-The [git agent](examples/agents/git.md) explains changes and history, writes commit messages, commits, and makes or switches branches. It uses [a small Python server](examples/mcp/git_server.py) and the Git on your computer; there is nothing to install with pip. It does not work if IT set `mcp_read_only`.
+The [git agent](examples/agents/git.md) explains changes and history, writes commit messages, commits, makes or switches branches, and fetches, pulls and pushes. It uses [a small Python server](examples/mcp/git_server.py) and the Git on your computer; there is nothing to install with pip. It does not work if IT set `mcp_read_only`.
 
 **1. Copy the server and the agent** from the `llmc` repo folder:
 
@@ -500,13 +500,15 @@ command = ["python", '%USERPROFILE%\.llmc\git\git_server.py', "--repo", 'C:\work
 trust = ["status", "diff", "log", "show", "branches"]
 ```
 
-Each folder after `--repo` is a repository, or a folder with repositories directly in it. The tools in `trust` only look, so they do not ask. Commits and branch changes always need your approval.
+Each folder after `--repo` is a repository, or a folder with repositories directly in it. The tools in `trust` only look, so they do not ask. Everything else needs your approval: commits, branch changes, fetch, pull and push.
 
 **3. Try it:** `llmc ask --agent git "What did I change, and what would be a good commit message?"`
 
 - A commit takes exactly the files you see in the approval, as they are at that moment, and nothing else you staged.
-- There are no tools to push, pull, merge, reset or delete. Do that yourself.
-- Files that may hold secrets, such as `.env` or `*.key`, are not shown and not committed. Passwords inside other files are not recognized.
+- A push sends only the current branch, to the branch of the same name, and never by force. A pull is refused if it needs a merge. Both use only the remotes your repository already has, and your own Git sign-in.
+- There are no tools to merge, rebase, reset or delete. Do that yourself. To leave out pushing as well, remove `git_push` from the agent's `tools:` line.
+- If Git reports a certificate error at work, `git config --global http.sslBackend schannel` makes it use the Windows certificate store.
+- Files that may hold secrets, such as `.env` or `*.key`, are not shown, committed or pushed. Passwords inside other files are not recognized.
 - Changes and history go to your LLM server. A commit runs the hooks of the repository, so list only repositories you trust.
 
 ### Handing work to other agents

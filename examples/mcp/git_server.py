@@ -3,8 +3,9 @@
     python git_server.py --repo C:\\work\\app C:\\work\\tools
 
 Each folder is a repository, or holds repositories. No others can be used.
-It can look, commit, and make or change branches. It has no way to push, pull,
-delete, reset or discard anything, and never uses the network itself.
+It can look, commit, make or change branches, and fetch, pull and push. It has
+no way to force a push, merge, delete, reset or discard anything. Only fetch,
+pull and push use the network, and only with the remotes the repository has.
 """
 
 import argparse
@@ -64,6 +65,24 @@ TOOLS = {
     ),
     "new_branch": ("Make a branch from the current commit and switch to it.", {"name": TEXT}, ["name"]),
     "switch": ("Switch to another local branch.", {"name": TEXT}, ["name"]),
+    "fetch": (
+        "Get the news from a remote. Changes no files and no local branch.",
+        {"remote": {"type": "string", "description": "Default: the one of the current branch"}},
+        [],
+    ),
+    "pull": (
+        "Fetch, then bring the current branch up to date. Refused if that needs a merge.",
+        {"branch": {"type": "string", "description": "The current branch, as status shows it"}},
+        ["branch"],
+    ),
+    "push": (
+        "Send the commits of the current branch to the branch of the same name on a remote. Never forces.",
+        {
+            "branch": {"type": "string", "description": "The current branch, as status shows it"},
+            "remote": {"type": "string", "description": "Such as origin"},
+        },
+        ["branch", "remote"],
+    ),
 }
 
 
@@ -93,15 +112,18 @@ def find_repos(folders: list[str]) -> dict[str, Path]:
     return out
 
 
-def environment() -> dict[str, str]:
+def environment(network: bool = False) -> dict[str, str]:
     """Without variables that would send Git to another repository or start programs."""
     keep = ("GIT_AUTHOR_", "GIT_COMMITTER_", "GIT_CONFIG_")
+    if network:  # how the user signs in and which certificates count
+        keep += ("GIT_SSH", "GIT_SSL_", "GIT_ASKPASS", "GIT_HTTP_", "GIT_PROXY_")
     env = {
         k: v
         for k, v in os.environ.items()
         if not k.upper().startswith("GIT_") or k.upper().startswith(keep)
     }
-    return env | {"GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "LC_ALL": "C"}
+    env |= {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+    return env if network else env | {"GIT_NO_LAZY_FETCH": "1"}
 
 
 class Git:
@@ -109,9 +131,9 @@ class Git:
         self.repo = repo
         self.program = program
 
-    def run(self, *args: str, text: str = "", ok=(0,), changes: bool = False) -> str:
+    def run(self, *args: str, text: str = "", ok=(0,), changes=False, network=False) -> str:
         settings = [part for s in SAFE for part in ("-c", s)]
-        env = environment() | ({} if changes else {"GIT_OPTIONAL_LOCKS": "0"})
+        env = environment(network) | ({} if changes else {"GIT_OPTIONAL_LOCKS": "0"})
         try:
             done = subprocess.run(
                 [self.program, "--no-pager", "-C", str(self.repo), *settings, *args],
@@ -125,6 +147,7 @@ class Git:
         out = done.stdout.decode("utf-8", "replace")
         if done.returncode not in ok:
             said = done.stderr.decode("utf-8", "replace").strip() or out.strip()
+            said = re.sub(r"://[^/\s@]+@", "://", said)  # an address may hold a password
             raise Problem(f"git {args[0]} failed: {said[-3000:]}")
         return out
 
@@ -242,6 +265,86 @@ class Git:
         # Git itself refuses when this would overwrite changes.
         self.run("switch", "--quiet", "--no-guess", self.branch_name(args), changes=True)
         return self.status({})
+
+    def fetch(self, args: dict) -> str:
+        remote = args.get("remote") or self.upstream(self.current())[0] or "origin"
+        self.get(remote)
+        return f"Fetched from {remote}.\n" + self.status({})
+
+    def pull(self, args: dict) -> str:
+        branch = self.named_branch(args)
+        remote, upstream = self.upstream(branch)
+        if not remote:
+            raise Problem(f"{branch} is not connected to a branch on a remote, so there is nothing to pull")
+        self.get(remote)
+        before, after = self.ref("HEAD"), self.ref(upstream)
+        ahead, behind = self.run("rev-list", "--left-right", "--count", f"{before}...{after}").split()
+        if behind == "0":
+            return "Already up to date.\n" + self.status({})
+        if ahead != "0":
+            raise Problem(
+                f"{branch} has {ahead} commits that {remote} does not have, and {remote} has {behind} "
+                "new ones. Nothing was changed. The user must merge or rebase"
+            )
+        # Git itself refuses when this would overwrite changes.
+        self.run("merge", "--quiet", "--ff-only", "--no-autostash", after, changes=True)
+        news = self.run("log", "--max-count=50", "--format=%h %an: %s", f"{before}..{after}")
+        files = self.run("diff", "--no-ext-diff", "--stat", before, after)
+        return f"{branch} has {behind} new commits:\n{news}\n{files}"
+
+    def push(self, args: dict) -> str:
+        branch, remote = self.named_branch(args), args.get("remote")
+        self.check_remote(remote)
+        head = self.ref("HEAD")
+        unsent = [head, "--not", f"--remotes={remote}"]
+        names = self.run("log", "-z", "-m", "--name-only", "--diff-filter=d", "--no-renames", "--format=", *unsent)
+        secret = {n for n in names.replace("\n", "\0").split("\0") if any(map(is_secret, n.split("/")))}
+        if secret:
+            raise Problem(f"these commits hold files with likely secrets: {', '.join(sorted(secret)[:20])}. Only the user can push them")
+        news = self.run("log", "--max-count=50", "--format=%h %an: %s", *unsent)
+        options = ["--quiet", "--no-force", "--no-follow-tags", "--recurse-submodules=no"]
+        if not self.upstream(branch)[0]:
+            options.append("--set-upstream")
+        try:
+            # Both names in full: settings of the repository must not choose another target.
+            where = f"refs/heads/{branch}:refs/heads/{branch}"
+            self.run("push", *options, "--", remote, where, changes=True, network=True)
+        except Problem as e:
+            if "rejected" in str(e):
+                raise Problem(f"{e}\nNothing was sent. Do not force it; pull first, or tell the user") from None
+            raise
+        return f"Pushed {branch} to {remote}.\n{news or 'The remote had all commits already.'}"
+
+    def get(self, remote) -> None:
+        self.check_remote(remote)
+        self.run("fetch", "--quiet", "--recurse-submodules=no", "--", remote, changes=True, network=True)
+
+    def check_remote(self, name) -> None:
+        """Only the remotes the user set up, never an address."""
+        remotes = self.run("remote").split()
+        if name not in remotes:
+            raise Problem(f"remote must be one of: {', '.join(remotes) or '(this repository has none)'}")
+
+    def current(self) -> str:
+        return self.run("symbolic-ref", "--quiet", "--short", "HEAD", ok=(0, 1)).strip()
+
+    def named_branch(self, args: dict) -> str:
+        """The current branch, if it is the one that the user approved."""
+        branch = self.current()
+        if not branch:
+            raise Problem("no branch is checked out")
+        if args.get("branch") != branch:
+            raise Problem(f"the current branch is {branch}; give that as branch, or switch first")
+        return branch
+
+    def upstream(self, branch: str) -> tuple[str, str]:
+        """The remote of a branch and the full name of the branch it follows there."""
+        form = "--format=%(refname)%00%(upstream:remotename)%00%(upstream)"
+        for line in self.run("for-each-ref", form, f"refs/heads/{branch}").splitlines():
+            name, remote, follows = line.split("\0")
+            if name == f"refs/heads/{branch}" and remote not in ("", "."):
+                return remote, follows
+        return "", ""
 
     def branch_name(self, args: dict) -> str:
         name = args.get("name")

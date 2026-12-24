@@ -217,6 +217,117 @@ def test_other_repositories_are_out_of_reach(repo, tmp_path, monkeypatch):
             server.find_repos([str(bad)])
 
 
+@pytest.fixture
+def remote(repo, tmp_path):
+    """An empty remote called origin, and a colleague with a copy of it."""
+    bare = tmp_path / "origin.git"
+    subprocess.run([GIT, "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    repo.git("remote", "add", "origin", bare.as_uri())
+    repo("push", branch="main", remote="origin")
+    other = Repo(tmp_path / "colleague")
+    other.git("remote", "add", "origin", bare.as_uri())
+    other.git("pull", "-q", "--set-upstream", "origin", "main")
+
+    def heads():
+        out = subprocess.run([GIT, "-C", str(bare), "branch", "--format=%(refname:short) %(subject)"], capture_output=True)
+        return out.stdout.decode().splitlines()
+
+    other.heads = heads
+    return other
+
+
+def by_colleague(remote, name="c.txt"):
+    remote.write(name, "from a colleague\n")
+    remote.git("add", ".")
+    remote.git("commit", "-qm", "Theirs")
+    remote.git("push", "-q")
+
+
+def test_push(repo, remote):
+    assert remote.heads() == ["main First"]
+    assert "origin/main" in repo("status")  # connected by the first push
+    repo.write("a.txt", "two\n")
+    repo("commit", message="Second", files=["a.txt"])
+    repo.git("branch", "private")
+    repo.git("tag", "-a", "v1", "-m", "v1")
+    repo.git("config", "push.followTags", "true")
+    repo.git("config", "remote.origin.push", "+refs/heads/*:refs/heads/*")
+    text = repo("push", branch="main", remote="origin")
+    assert "Pushed main to origin" in text and "Second" in text and "First" not in text
+    assert remote.heads() == ["main Second"]
+    assert "all commits already" in repo("push", branch="main", remote="origin")
+    repo("new_branch", name="feature/x")
+    assert "current branch is feature/x" in repo.fails("push", branch="main", remote="origin")
+    repo("push", branch="feature/x", remote="origin")
+    assert remote.heads() == ["feature/x Second", "main Second"]
+
+
+def test_push_ignores_a_differently_named_upstream(repo, remote):
+    repo.git("switch", "-q", "-c", "mine", "--track", "origin/main")
+    repo.write("a.txt", "two\n")
+    repo("commit", message="Mine", files=["a.txt"])
+    repo("push", branch="mine", remote="origin")
+    assert remote.heads() == ["main First", "mine Mine"]
+
+
+def test_push_never_forces(repo, remote):
+    by_colleague(remote)
+    repo.write("a.txt", "two\n")
+    repo("commit", message="Mine", files=["a.txt"])
+    repo.git("config", "remote.origin.push", "+refs/heads/main:refs/heads/main")
+    assert "Do not force it" in repo.fails("push", branch="main", remote="origin")
+    for remote_name in ("origin --force", "--force", "+main", "https://evil.test/x.git", "..", None):
+        assert "one of: origin" in repo.fails("push", branch="main", remote=remote_name)
+    assert remote.heads() == ["main Theirs"]
+
+
+def test_push_refuses_secrets(repo, remote):
+    repo.write("conf/.env", "PASSWORD=hunter2\n")
+    repo.git("add", "-f", ".")
+    repo.git("commit", "-qm", "Oops")
+    repo.git("rm", "-q", "conf/.env")
+    repo.git("commit", "-qm", "Removed again")  # but it is still in the history
+    text = repo.fails("push", branch="main", remote="origin")
+    assert "conf/.env" in text and "hunter2" not in text
+    assert remote.heads() == ["main First"]
+
+
+def test_fetch_and_pull(repo, remote):
+    assert "up to date" in repo("pull", branch="main")
+    by_colleague(remote)
+    repo.write("a.txt", "my change\n")
+    assert "behind 1" in repo("fetch") and not (repo.path / "c.txt").exists()
+    text = repo("pull", branch="main")
+    assert "1 new commits" in text and "Theirs" in text and "c.txt" in text
+    assert (repo.path / "c.txt").exists() and (repo.path / "a.txt").read_text() == "my change\n"
+    by_colleague(remote, "a.txt")
+    assert "overwritten" in repo.fails("pull", branch="main")
+    assert (repo.path / "a.txt").read_text() == "my change\n"
+    for name in ("--all", "--upload-pack=x", "ext::sh", str(remote.path)):
+        assert "one of: origin" in repo.fails("fetch", remote=name)
+
+
+def test_pull_never_merges(repo, remote):
+    by_colleague(remote)
+    repo.write("a.txt", "two\n")
+    repo("commit", message="Mine", files=["a.txt"])
+    repo.git("config", "pull.rebase", "true")
+    before = repo.git("rev-parse", "HEAD")
+    assert "must merge or rebase" in repo.fails("pull", branch="main")
+    assert repo.git("rev-parse", "HEAD") == before
+    assert "current branch is main" in repo.fails("pull", branch="other")
+    repo("new_branch", name="lone")
+    assert "nothing to pull" in repo.fails("pull", branch="lone")
+    repo.git("checkout", "-q", "--detach")
+    assert "no branch" in repo.fails("push", branch="HEAD", remote="origin")
+
+
+def test_no_remote_and_no_password_in_errors(repo):
+    assert "has none" in repo.fails("fetch")
+    repo.git("remote", "add", "origin", "http://ann:hunter2@127.0.0.1:1/x.git")
+    assert "hunter2" not in repo.fails("fetch") + repo.fails("push", branch="main", remote="origin")
+
+
 def test_agent_names_every_tool():
     text = (SERVER.parent.parent / "agents" / "git.md").read_text(encoding="utf-8")
     listed = text.split("tools: ")[1].split("\n")[0].split(", ")
