@@ -593,6 +593,27 @@ Copy-Item -Recurse -Force examples\skills\flexdeploy "$HOME\.llmc\skills\"
 - It cannot read logs that FlexDeploy only offers as a download. Download the log and attach it to the chat.
 - The steps follow the FlexDeploy 9.0 documentation. If your version names things differently, write that under "Notes" in the skill.
 
+### Example: prepare a release
+
+The [release agent](examples/agents/release.md) collects the changes since the last release from Git, checks the build in FlexDeploy, and drafts the release notes and the text of the ServiceNow change. It only looks and writes drafts. The steps and the layout of both texts are in a [skill](examples/skills/release/SKILL.md).
+
+**1. Set up** [Git](#example-local-git-repositories) and [FlexDeploy](#example-flexdeploy-builds-and-deployments) as in their examples, then copy the agent and the skill from the `llmc` repo folder. Copy `git_server.py` again if you have an older one; the agent needs its list of tags:
+
+```powershell
+Copy-Item examples\mcp\git_server.py "$HOME\.llmc\git\"
+Copy-Item examples\agents\release.md "$HOME\.llmc\agents\"
+Copy-Item -Recurse -Force examples\skills\release "$HOME\.llmc\skills\"
+```
+
+**2. Edit the first section** of `~/.llmc/skills/release/SKILL.md`: how your team marks releases, what your ticket numbers look like, and your usual steps to deploy and go back.
+
+**3. Use it in a chat,** `llmc chat --agent release` or the GUI: "Prepare release v1.5.0 of app, since v1.4.0. The FlexDeploy project is APP."
+
+- **Check the drafts.** What the agent does not know should say TO FILL IN, but a model can still misread a commit or a page. The risk is only a suggestion.
+- It has no Git tools that commit or push. In FlexDeploy it is told to only look; to enforce that, use the [limits of the browser server](#limit-what-it-may-click).
+- It saves the drafts only when you ask, in the folder where you started `llmc`, and asks before it writes. To enter the change in ServiceNow, copy the text, or attach the file in a chat with the servicenow agent.
+- Without FlexDeploy, remove the `web_browser_...` tools from the agent's `tools:` line.
+
 ### Example: local Git repositories
 
 The [git agent](examples/agents/git.md) explains changes and history, writes commit messages, commits, makes or switches branches, and fetches, pulls and pushes. It uses [a small Python server](examples/mcp/git_server.py) and the Git on your computer; there is nothing to install with pip. It does not work if IT set `mcp_read_only`.

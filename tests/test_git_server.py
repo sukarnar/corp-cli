@@ -350,3 +350,55 @@ def test_through_llmc(llm, repo, tmp_path, approve):  # noqa: F811
     assert code == 0 and "+two" in results[1]
     assert len(asked) == 2 and "Second" in asked[0][1] and "a.txt" in asked[0][1]
     assert results[3].startswith("Committed.") and repo.git("rev-list", "--count", "HEAD").strip() == "2"
+
+
+def test_changes_since_a_release(repo):
+    assert "No tags" in repo("branches")
+    repo.git("tag", "v1.0")
+    repo.write("a.txt", "two\n")
+    repo.git("commit", "-qam", "Second\n\nFixes INC0010001\nand more")
+    repo.write("src/b.txt", "wasp\n")
+    repo.git("commit", "-qam", "Third")
+    repo.git("tag", "-a", "v1.1", "-m", "x")
+    assert "Newest tags:" in repo("branches") and "v1.1 2" in repo("branches")
+    out = repo("log", base="v1.0")
+    assert out.startswith("2 commits.") and "INC0010001" in out and "First" not in out
+    assert out.index("Third") < out.index("Second")
+    assert repo("log", base="v1.0", path="src").startswith("1 commit.")
+    assert repo("log", base="v1.0", search="inc0010001").startswith("1 commit.")
+    assert repo("log", base="v1.1").startswith("0 commits.")
+    assert "a.txt" in repo("diff", base="v1.0", head="v1.1")
+    for bad in ("--all", "v9", "v1.0..v1.1"):
+        assert "no branch, tag or commit" in repo.fails("log", base=bad) or "is not a branch" in repo.fails("log", base=bad)
+
+
+def test_a_long_release_says_what_is_missing(repo):
+    repo.git("tag", "v1.0")
+    for n in range(12):
+        repo.git("commit", "-q", "--allow-empty", "-m", f"Change {n}", "-m", "x" * 5000)
+    out = repo("log", base="v1.0")
+    assert out.startswith("12 commits. Only the newest") and "are missing" in out and len(out) <= server.MAX_TEXT
+    assert "Change 11" in out and "Change 0\n" not in out
+
+
+def test_release_agent_through_llmc(llm, repo, tmp_path):  # noqa: F811
+    """It reads Git, also when the browser server is not running, and can change nothing there."""
+    repo.git("tag", "v1.0")
+    repo.write("a.txt", "two\n")
+    repo.git("commit", "-qam", "Second")
+    git = json.dumps([sys.executable, str(SERVER), "--repo", str(repo.path)])
+    broken = json.dumps([sys.executable, "-c", "import nothing_like_this"])
+    write_user(tmp_path, f'[mcp.git]\ncommand = {git}\ntrust = ["branches", "log"]\n[mcp.web]\ncommand = {broken}')
+    for kind in ("agents", "skills"):
+        shutil.copytree(SERVER.parent.parent / kind, tmp_path / ".llmc" / kind)
+    script = [
+        [("load_skill", {"name": "release"})],
+        [("git_branches", {})],
+        [("git_log", {"base": "v1.0"})],
+        [("web_browser_navigate", {"url": "https://a.example"})],
+        [("git_push", {"branch": "main", "remote": "origin"})],
+        "done",
+    ]
+    (code, _, _), results = llm(*script, args=("ask", "go", "--agent", "release"))
+    assert code == 0 and "Settle what is in the release" in results[0] and "v1.0" in results[1]
+    assert "1 commit." in results[2] and "web did not start" in results[3] and "may not use it" in results[4]

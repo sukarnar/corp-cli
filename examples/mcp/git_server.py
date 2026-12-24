@@ -40,9 +40,10 @@ TOOLS = {
         [],
     ),
     "log": (
-        "List commits, newest first.",
+        "List commits, newest first. With base: only what ref has and base does not, with full messages.",
         {
             "ref": {"type": "string", "description": "Branch, tag or commit; default: HEAD"},
+            "base": {"type": "string", "description": "Such as the tag of the last release"},
             "path": PATH,
             "search": {"type": "string", "description": "Only commits with this text in the message"},
             "count": {"type": "integer", "description": "Default 20, at most 100"},
@@ -50,7 +51,7 @@ TOOLS = {
         [],
     ),
     "show": ("Show one commit with its changes.", {"commit": TEXT, "path": PATH}, ["commit"]),
-    "branches": ("List the branches, last used first.", {}, []),
+    "branches": ("List the branches, last used first, and the newest tags.", {}, []),
     "commit": (
         "Commit the named files as they are now, and nothing else. New and deleted files work too.",
         {
@@ -217,7 +218,26 @@ class Git:
         if search := args.get("search"):
             options += ["--fixed-strings", "--regexp-ignore-case", f"--grep={search}"]
         where = self.paths(args["path"]) if args.get("path") else ["--"]
-        return self.run("log", *options, self.ref(args.get("ref") or "HEAD"), *where) or "No commits."
+        ref = self.ref(args.get("ref") or "HEAD")
+        if not args.get("base"):
+            return self.run("log", *options, ref, *where) or "No commits."
+        wanted = [f"{self.ref(args['base'])}..{ref}"]
+        if args.get("search"):
+            wanted = [*options[3:], *wanted]
+        entries = self.run(
+            "log", "-z", "--date=short", "--format=%h %ad %an%d: %s%n%w(0,4,4)%b", *wanted, *where
+        ).split("\0")
+        entries = [e.strip() for e in entries if e.strip()]
+        out, shown = "", 0
+        for entry in entries:  # whole commits only, so that none is missed unnoticed
+            entry = entry if len(entry) <= 2000 else entry[:2000] + " [cut off; use show]"
+            if out and len(out) + len(entry) > MAX_TEXT - 200:
+                break
+            out, shown = f"{out}{entry}\n", shown + 1
+        note = f"{len(entries)} commit{'' if len(entries) == 1 else 's'}"
+        if shown < len(entries):
+            note += f". Only the newest {shown} are shown, {len(entries) - shown} are missing; use path to see them"
+        return f"{note}.\n{out}"
 
     def show(self, args: dict) -> str:
         commit = self.ref(args.get("commit"))
@@ -227,7 +247,10 @@ class Git:
 
     def branches(self, args: dict) -> str:
         form = "%(if)%(HEAD)%(then)* %(else)  %(end)%(refname:lstrip=2) %(committerdate:short) %(contents:subject)"
-        return self.run("branch", "--all", "--sort=-committerdate", f"--format={form}") or "No branches yet."
+        out = self.run("branch", "--all", "--sort=-committerdate", f"--format={form}") or "No branches yet.\n"
+        form = "  %(refname:lstrip=2) %(creatordate:short)"
+        tags = self.run("for-each-ref", "--sort=-creatordate", "--count=30", f"--format={form}", "refs/tags")
+        return out + (f"Newest tags:\n{tags}" if tags else "No tags.\n")
 
     def commit(self, args: dict) -> str:
         message, files = args.get("message"), args.get("files")
