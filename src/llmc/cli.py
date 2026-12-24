@@ -78,6 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument("-f", "--file", action="append", default=[], help="attach a text file")
     ask.add_argument("--skill", help="use a skill")
     ask.add_argument("--prompt", dest="saved_prompt", metavar="NAME", help="start with a saved prompt")
+    ask.add_argument("--save-as", metavar="TITLE", help="save this as a chat, also when run by a script")
     ask.set_defaults(run=cmd_ask)
 
     chat = sub.add_parser("chat", parents=[conn, gen], help="interactive chat")
@@ -87,7 +88,15 @@ def build_parser() -> argparse.ArgumentParser:
     chat.set_defaults(run=cmd_chat)
     gui = sub.add_parser("gui", parents=[conn, gen], help="open the graphical interface")
     gui.add_argument("--port", type=int, default=0, help="port on this computer; default: any free one")
-    gui.add_argument("--no-browser", action="store_true", help="print the address, do not open it")
+    gui.add_argument("--resume", metavar="ID", help="open a saved chat")
+    how = gui.add_mutually_exclusive_group()
+    how.add_argument("--no-browser", action="store_true", help="print the address, do not open it")
+    how.add_argument("--app", action="store_true", help="open a window of its own; closing it quits llmc")
+    how.add_argument(
+        "--shortcut",
+        action="store_true",
+        help="put an icon on the Windows desktop that opens this window, with the other options given here",
+    )
     gui.set_defaults(run=cmd_gui)
     image = sub.add_parser("image", parents=[conn], help="make a picture with an image model")
     image.add_argument("prompt", nargs="*", help="what to draw; or pipe the text in")
@@ -331,9 +340,12 @@ def cmd_ask(args) -> int:
     messages = agent.system_messages(cfg, box, persona) + [{"role": "user", "content": text}]
     model = args.model or (persona and persona.model) or client.pick_model()
     # Scripts would fill the history, so only questions asked by a person are saved.
-    keep = Keeper(cfg, cfg.history and is_person())
+    keep = Keeper(cfg, cfg.history and (is_person() or bool(args.save_as)))
+    keep.chat.info.title = " ".join((args.save_as or "").split())[:80]
     names = [Path(name).name for name in args.file]
     keep.begin(model, persona and persona.name, typed, names, args.skill)
+    if args.save_as and keep.chat.info.id:
+        note(f"Saved as chat {keep.chat.info.id}")
     try:
         done = respond(client, model, messages, args, box, keep)
     except LlmcError as e:
@@ -764,9 +776,16 @@ def cmd_doctor(args) -> int:
 
 
 def cmd_gui(args) -> int:
-    from . import gui
+    from . import gui, window
 
     cfg = load_config(args)
+    if args.shortcut:
+        options = args.argv[args.argv.index("gui") + 1 :]
+        # argparse also accepts the start of an option's name
+        options = [o for o in options if not (len(o) > 3 and "--shortcut".startswith(o))]
+        print(f"Made {window.make_shortcut(options)}")
+        print(f"It opens llmc in the folder {Path.cwd()}")
+        return 0
     crew, warnings = agents.discover()
     for warning in warnings:
         note(clean(f"warning: {warning}"))
@@ -783,6 +802,8 @@ def cmd_gui(args) -> int:
         args.model,
         get_hub(cfg),
         warnings,
+        args.app,
+        args.resume,
     )
 
 
@@ -798,6 +819,7 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
+    args.argv = sys.argv[1:] if argv is None else argv
     try:
         return args.run(args)
     except LlmcError as e:

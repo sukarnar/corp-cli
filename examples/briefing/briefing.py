@@ -26,6 +26,7 @@ FOLDER = Path.home() / ".llmc" / "briefings"
 KEEP_DAYS = 14
 MINUTES = 10
 TASK = "llmc briefing"
+SAVED = re.compile(r"^Saved as chat ([0-9a-f]{8})\s*$", re.M)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
@@ -50,13 +51,18 @@ class Failed(Exception):
     pass
 
 
-def write_briefing() -> str:
-    """Run the agent. Returns the text from its line "Needs you" on."""
+def python(name: str) -> str:
+    """python.exe, or pythonw.exe: the same without a console, and so without output."""
+    here = Path(sys.executable)
+    other = here.with_name(f"{name}.exe")
+    return str(other if other.is_file() else here)
+
+
+def write_briefing() -> tuple[str, str]:
+    """Run the agent. Returns the text from its line "Needs you" on, and the ID of the chat."""
     now = datetime.now()
-    python = Path(sys.executable)
-    if python.stem.lower() == "pythonw":  # it has no output to read
-        python = python.with_name("python.exe")
-    command = [str(python), "-m", "llmc", "ask", "--agent", AGENT]
+    command = [python("python"), "-m", "llmc", "ask", "--agent", AGENT]
+    command += ["--save-as", f"Briefing {now:%Y-%m-%d %H:%M}"]
     for tool in ALLOWED:
         command += ["--allow", f"outlook_{tool}"]
     command.append(f"It is {now:%A, %Y-%m-%d, %H:%M}. Write my briefing.")
@@ -70,17 +76,20 @@ def write_briefing() -> str:
             env=os.environ | {"PYTHONUTF8": "1"},
             creationflags=NO_WINDOW,
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
+        saved_chat((e.stderr or b"").decode("utf-8", "replace"), delete=True)
         raise Failed(f"The model did not finish within {MINUTES} minutes.") from None
     text = done.stdout.decode("utf-8", "replace").strip()
     said = done.stderr.decode("utf-8", "replace").strip()
+    chat = saved_chat(said, delete=bool(done.returncode or not text))
     if done.returncode or not text:
+        said = SAVED.sub("", said).strip()
         if "No module named llmc" in said:
             said = f"llmc is not installed in {sys.executable}. Start this script with the Python that has it."
         raise Failed(said[-600:] or "llmc gave no answer.")
     # Before it, the model may have written what it was about to look up.
     starts = [m.start() for m in re.finditer(r"^\W*Needs you\W", text, re.M | re.I)]
-    return text[starts[-1] :] if starts else text
+    return text[starts[-1] :] if starts else text, chat
 
 
 def count(text: str) -> int | None:
@@ -88,11 +97,35 @@ def count(text: str) -> int | None:
     return int(found[1]) if found else None
 
 
-def save(text: str) -> Path:
+def saved_chat(said: str, delete: bool) -> str:
+    """The ID that llmc printed; none if saving chats is off. A failed briefing is not kept."""
+    found = SAVED.search(said)
+    if found and delete:
+        forget_chat(found[1], float("inf"))
+    return found[1] if found else ""
+
+
+def forget_chat(chat: str, before: float) -> None:
+    """Delete the chat of an old briefing, unless the user has continued it since."""
+    from llmc import store
+    from llmc.errors import LlmcError
+
+    try:
+        if store.load(chat).info.updated < before:
+            store.delete(chat)
+    except LlmcError:  # the user deleted it already
+        pass
+
+
+def save(text: str, chat: str) -> Path:
+    before = time.time() - KEEP_DAYS * 86400
     for old in FOLDER.glob("briefing-*.txt"):
-        if time.time() - old.stat().st_mtime > KEEP_DAYS * 86400:
+        if old.stat().st_mtime < before:
+            if found := re.search(r"-chat-([0-9a-f]{8})$", old.stem):
+                forget_chat(found[1], before)
             old.unlink(missing_ok=True)
-    file = FOLDER / f"briefing-{datetime.now():%Y-%m-%d-%H%M}.txt"
+    ending = f"-chat-{chat}" if chat else ""
+    file = FOLDER / f"briefing-{datetime.now():%Y-%m-%d-%H%M}{ending}.txt"
     file.write_text(text + "\n", encoding="utf-8-sig")
     return file
 
@@ -110,26 +143,27 @@ def show(title: str, text: str, question: bool) -> bool:
 def once() -> int:
     FOLDER.mkdir(parents=True, exist_ok=True)
     try:
-        text = write_briefing()
+        text, chat = write_briefing()
     except Failed as e:
         show("llmc briefing", f"There is no briefing this time.\n\n{e}", False)
         return 1
-    file = save(text)
+    file = save(text, chat)
     number = count(text)
     news = {None: "", 0: "Nothing needs you today.", 1: "1 thing needs you today."}
     news = news.get(number, f"{number} things need you today.")
     if show("llmc briefing", f"Your briefing is ready. {news}\n\nOpen it now?", True):
-        os.startfile(file)
+        if chat:  # in the window of llmc gui, to ask questions about it
+            subprocess.Popen([python("pythonw"), "-P", "-m", "llmc.window", "--resume", chat], cwd=FOLDER)
+        else:
+            os.startfile(file)
     return 0
 
 
 def task_xml(times: list[str]) -> str:
-    program = Path(sys.executable)
-    quiet = program.with_name("pythonw.exe")  # the same Python, without a black window
     triggers = "".join(TRIGGER.format(day=f"{datetime.now():%Y-%m-%d}", time=t) for t in times)
     return TASK_XML.format(
         triggers=triggers,
-        program=escape(str(quiet if quiet.is_file() else program)),
+        program=escape(python("pythonw")),
         arguments=escape(f'"{Path(__file__).resolve()}"'),
     )
 

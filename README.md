@@ -133,6 +133,14 @@ audio_model = "whisper"
 
 `llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, [pictures](#pictures), [recordings](#recordings), text file attachments and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.
 
+**As an app with an icon:** `llmc gui --app` opens a window of its own, without tabs, using Edge or Chrome. Closing the window quits `llmc`. On Windows, this puts an icon for it on the desktop:
+
+```powershell
+llmc gui --shortcut
+```
+
+Run it in the folder where the tools should work, with the options you want, such as `--tools`. Right-click the icon to pin it to Start or the taskbar. The icon belongs to this Python: make it again if you move or recreate the virtual environment. `LLMC_API_KEY` must be a permanent variable of your Windows account, not only set in one window.
+
 - Tools work in the folder you start it in.
 - Chats are saved and listed on the left; click one to continue it. Under each of your messages, **Use again** puts it back in the message box and **Save prompt** keeps it under a name. See [Saved chats and prompts](#saved-chats-and-prompts).
 - Reloading the page keeps the conversation, unless a reply is being written: that reply is stopped.
@@ -142,7 +150,7 @@ audio_model = "whisper"
 
 ## Saved chats and prompts
 
-Chats from `llmc chat` and `llmc gui`, and questions you type for `llmc ask`, are saved on this computer. `ask` saves nothing when its input or output is piped or redirected, as in scripts.
+Chats from `llmc chat` and `llmc gui`, and questions you type for `llmc ask`, are saved on this computer. `ask` saves nothing when its input or output is piped or redirected, as in scripts, unless you add `--save-as TITLE`. `llmc gui --resume ID` opens a saved chat in the GUI.
 
 | In the terminal | In `llmc chat` | |
 |---|---|---|
@@ -482,7 +490,7 @@ command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow",
 
 ### Example: a daily briefing
 
-The [briefing agent](examples/agents/briefing.md) looks through your emails and calendar and writes down what needs you today. [A small script](examples/briefing/briefing.py) runs it at fixed times and opens a window when the briefing is ready.
+The [briefing agent](examples/agents/briefing.md) looks through your emails and calendar and writes down what needs you today. [A small script](examples/briefing/briefing.py) runs it at fixed times and tells you when the briefing is ready. **Yes** opens it as a chat in the GUI, where you can ask about it.
 
 **1. Set up Outlook** as in [the example above](#example-read-outlook-emails-and-calendars), with `--calendar`. Then copy the agent and the script from the `llmc` repo folder:
 
@@ -507,7 +515,8 @@ python "$HOME\.llmc\briefing\briefing.py" --schedule 08:30 13:00
 - **It reads emails without asking you**, because nobody is there to ask. In return it can use only the five Outlook tools, which cannot send or change anything. An email can still mislead the summary, so check in Outlook before you act on it. Do not add tools to this agent that send, write or open web pages.
 - It runs while you are signed in to Windows. A time missed because the computer was off is made up for later.
 - If you use an API key, `LLMC_API_KEY` must be a permanent variable of your Windows account, not only set in one window.
-- Briefings are text files in `~/.llmc/briefings`, not encrypted, and are deleted after 14 days.
+- Each briefing is saved as a chat, with the text of the emails it read, and as a text file in `~/.llmc/briefings`. Neither is encrypted. The script deletes both after 14 days, except chats you continued since. If saving chats is off, **Yes** opens the text file.
+- The GUI asks before it reads more emails, even though the scheduled briefing does not.
 - Teams chats and tickets appear only as far as they reach you by email.
 
 ### Example: ServiceNow tickets

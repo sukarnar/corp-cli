@@ -9,6 +9,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
+from llmc import store
 from test_llmc import isolated, run  # noqa: F401
 from test_outlook_server import email, event, fake, mailbox
 from test_outlook_server import server as outlook
@@ -20,6 +21,7 @@ spec = importlib.util.spec_from_file_location("briefing", SCRIPT)
 briefing = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(briefing)
 
+NOW = time.time()
 windows = pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
 
 
@@ -31,6 +33,14 @@ def shown(monkeypatch, tmp_path):
     monkeypatch.setattr(briefing, "show", lambda title, text, question: out.append(text) or question)
     monkeypatch.setattr(os, "startfile", lambda file: out.append(Path(file)), raising=False)
     monkeypatch.setattr(sys, "argv", ["briefing.py"])
+    real = subprocess.Popen
+
+    def popen(command, **kwargs):
+        if "llmc.window" in command:
+            return out.append(command)
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(briefing.subprocess, "Popen", popen)
     return out
 
 
@@ -69,6 +79,13 @@ def test_through_llmc(llm, shown, tmp_path, monkeypatch):  # noqa: F811
     assert "Denied" in results[3] and not (briefing.FOLDER / "x.txt").exists()
     message, file = shown
     assert "1 thing needs you today" in message and "Budget" not in message
+    # "Yes" opened the saved chat, with the agent and what it read
+    assert file[1:-1] == ["-P", "-m", "llmc.window", "--resume"]
+    monkeypatch.setattr(store.config, "user_path", lambda: settings)
+    chat = store.load(file[-1])
+    assert chat.info.title.startswith("Briefing 20") and chat.info.agent == "briefing"
+    assert any("Body of Budget by noon" in str(m["content"]) for m in chat.messages)
+    (file,) = briefing.FOLDER.glob(f"briefing-*-chat-{chat.info.id}.txt")
     assert file.read_text(encoding="utf-8-sig").startswith("Needs you: 1") and "größe" in file.read_text(encoding="utf-8-sig")
 
 
@@ -116,6 +133,42 @@ def test_old_briefings_are_deleted(shown, monkeypatch):
     briefing.main()
     names = {f.name for f in briefing.FOLDER.iterdir()}
     assert "briefing-old.txt" not in names and {"briefing-new.txt", "mine.txt"} <= names
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_failed_briefings_leave_no_chat(shown, monkeypatch, tmp_path, slow):
+    monkeypatch.setattr(store.config, "user_path", lambda: tmp_path / "c" / "config.toml")
+    chat = store.Chat()
+    chat.save("s", "m", None)
+    said = f"Saved as chat {chat.info.id}\nerror: the server is gone\n"
+    answer(monkeypatch, err=said, code=4)
+    if slow:
+
+        def run(*args, **kwargs):
+            raise subprocess.TimeoutExpired("llmc", 1, stderr=said.encode())
+
+        monkeypatch.setattr(briefing.subprocess, "run", run)
+    assert briefing.main() == 1 and "Saved as" not in shown[0]
+    assert store.recent() == []
+
+
+def test_old_chats_are_deleted_too(shown, monkeypatch, tmp_path):
+    monkeypatch.setattr(store.config, "user_path", lambda: tmp_path / "c" / "config.toml")
+    briefing.FOLDER.mkdir()
+    ids = {}
+    for name, days in (("old", 20), ("continued", 1), ("other", 20)):
+        chat = store.Chat()
+        monkeypatch.setattr(store.time, "time", lambda days=days: NOW - days * 86400)
+        chat.save("s", "m", None)
+        ids[name] = chat.info.id
+        if name != "other":  # a chat of the user, not a briefing
+            file = briefing.FOLDER / f"briefing-2026-01-01-0830-chat-{chat.info.id}.txt"
+            file.write_text("x")
+            os.utime(file, (NOW - 20 * 86400,) * 2)
+    monkeypatch.setattr(store.time, "time", lambda: NOW)
+    answer(monkeypatch, "Needs you: 0")
+    assert briefing.main() == 0
+    assert {i.id for i in store.recent()} == {ids["continued"], ids["other"]}
 
 
 def test_schedule(monkeypatch, capsys):

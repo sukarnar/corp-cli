@@ -19,7 +19,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, agent, agents, doctor, store
+from . import __version__, agent, agents, doctor, store, window
 from .client import Client
 from .config import Config
 from .errors import LlmcError
@@ -32,10 +32,11 @@ PAGES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/icon.ico": ("icon.ico", "image/x-icon"),
 }
 MAX_BODY = 140_000_000  # recordings of 100 MB, as base64
 CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; "
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
@@ -615,21 +616,42 @@ def serve(
     start_model: str | None,
     hub: Hub | None,
     warnings: list[str],
+    app: bool = False,
+    resume: str | None = None,
 ) -> int:
+    session = Session(cfg, skills, allow, options, crew, start_agent, start_model, hub, warnings)
+    if resume:
+        session.warnings = session.warnings + session.open({"id": resume})["notes"]
+    own = None
     try:
-        session = Session(cfg, skills, allow, options, crew, start_agent, start_model, hub, warnings)
-        server = Server(session, port)
+        if app:
+            try:
+                server = Server(session, port or window.PORT)
+                own = window.Window(first=True)
+            except OSError:  # another window is open
+                server = Server(session, port)
+                own = window.Window(first=False)
+        else:
+            server = Server(session, port)
     except OSError as e:
         raise LlmcError(f"cannot use port {port}: {e.strerror or e}") from None
     print(f"llmc is running at {server.address}", flush=True)
     print("Keep this address private. Press Ctrl+C here to quit.", flush=True)
-    if browser:
-        webbrowser.open(server.address)
     try:
+        if own:
+            own.open(server.address)
+            threading.Thread(target=lambda: (own.wait(), server.shutdown()), daemon=True).start()
+        elif browser:
+            webbrowser.open(server.address)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.session.stop()
         server.server_close()
+        crashed = own and own.proc and own.proc.poll()  # None if it still runs, as after Ctrl+C
+        if own:
+            own.close()
+    if crashed:
+        raise LlmcError(f"the browser window ended unexpectedly (code {crashed})")
     return 0
