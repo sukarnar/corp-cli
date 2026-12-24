@@ -547,6 +547,29 @@ Do not use `--headless`, because you sign in yourself in the browser window.
 - It acts as you: tickets and comments carry your name, and it sees what you see.
 - The browser is a fresh one. If your company only lets known browsers sign in, this will not work; ask IT for API access instead.
 
+### Example: FlexDeploy builds and deployments
+
+The [flexdeploy agent](examples/agents/flexdeploy.md) answers questions such as "which version is in TEST?" or "why did the last deployment fail?", and submits builds and deployments. It works like the ServiceNow example above: the browser server and a [skill](examples/skills/flexdeploy/SKILL.md). Check first that your company allows this.
+
+**1. Set up the browser server** as in [its example](#example-a-web-browser), then copy the agent and the skill from the `llmc` repo folder:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.llmc\skills" | Out-Null
+Copy-Item examples\agents\flexdeploy.md "$HOME\.llmc\agents\"
+Copy-Item -Recurse -Force examples\skills\flexdeploy "$HOME\.llmc\skills\"
+```
+
+**2. Edit the first section** of `~/.llmc/skills/flexdeploy/SKILL.md`: the address, as your browser shows it after you open FlexDeploy, and the names of your production environments.
+
+**3. Allow the site** in the `[mcp.web]` section, next to the ones you already have. Give only the name, without `https://` and port. Add the sites of your sign-in page if it is a different one, as for ServiceNow. Do not use `--headless`.
+
+**4. Use it in a chat,** `llmc chat --agent flexdeploy` or the GUI. Start with a question that only looks: "Show the last five executions of project X".
+
+- **It is told to leave production to you,** and also approvals, rollbacks, Force Deploy and scheduled tasks. These are only instructions to the model. What really protects you is your approval of each click, and the permissions of your FlexDeploy account. So do not choose "always allow" for `web_browser_click`, and do not set `trust` for it.
+- The approval of the last click only says "Submit". Compare the project, version and environment in the browser window before you say yes.
+- It cannot read logs that FlexDeploy only offers as a download. Download the log and attach it to the chat.
+- The steps follow the FlexDeploy 9.0 documentation. If your version names things differently, write that under "Notes" in the skill.
+
 ### Example: local Git repositories
 
 The [git agent](examples/agents/git.md) explains changes and history, writes commit messages, commits, makes or switches branches, and fetches, pulls and pushes. It uses [a small Python server](examples/mcp/git_server.py) and the Git on your computer; there is nothing to install with pip. It does not work if IT set `mcp_read_only`.

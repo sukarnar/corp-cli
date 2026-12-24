@@ -69,7 +69,7 @@ def test_allow_is_required():
 
 
 def test_agents_name_every_tool():
-    for agent, more in (("browser", set()), ("servicenow", {"load_skill"})):
+    for agent, more in (("browser", set()), ("servicenow", {"load_skill"}), ("flexdeploy", {"load_skill"})):
         text = (SERVER.parent.parent / "agents" / f"{agent}.md").read_text(encoding="utf-8")
         listed = text.split("tools: ")[1].split("\n")[0].split(", ")
         assert set(listed) == {f"web_{name}" for name in server.TOOLS} | more
@@ -316,15 +316,21 @@ def test_works_through_llmc(llm, sites, tmp_path):  # noqa: F811
 
 
 @real
-def test_servicenow_agent_through_llmc(llm, sites, tmp_path):  # noqa: F811
+@pytest.mark.parametrize(
+    ("agent", "rule", "path", "seen"),
+    [
+        ("servicenow", "Before you save", "/incident_list.do?sysparm_query=number=INC0010001", "VPN is slow"),
+        ("flexdeploy", "Before you submit", "/two", "Page two"),
+    ],
+)
+def test_site_agent_through_llmc(llm, sites, tmp_path, agent, rule, path, seen):  # noqa: F811
     good, _ = sites
     good.saved, good.signed_in = [], True
     command = [sys.executable, str(SERVER), "--allow", "site.localhost", "--headless"]
     write_user(tmp_path, f"[mcp.web]\ncommand = {json.dumps(command)}")
     for kind in ("agents", "skills"):
         shutil.copytree(SERVER.parent.parent / kind, tmp_path / ".llmc" / kind)
-    url = good.url + "/incident_list.do?sysparm_query=number=INC0010001"
-    script = [("load_skill", {"name": "servicenow"})], [("web_browser_navigate", {"url": url})]
-    args = ("ask", "go", "--agent", "servicenow", "--allow", "web_browser_navigate")
+    script = [("load_skill", {"name": agent})], [("web_browser_navigate", {"url": good.url + path})]
+    args = ("ask", "go", "--agent", agent, "--allow", "web_browser_navigate")
     (code, _, _), results = llm(*script, "ok", args=args)
-    assert code == 0 and "Before you save" in results[0] and "VPN is slow" in results[1]
+    assert code == 0 and rule in results[0] and seen in results[1]
