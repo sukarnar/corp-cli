@@ -627,6 +627,15 @@ The [outlook-writer agent](examples/agents/outlook-writer.md) can also save new 
 - It cannot change or delete a draft. A correction makes a second one; delete the first in Outlook.
 - Drafts have no attachments, and new emails have no signature.
 
+#### Let it book your calendar
+
+The [outlook-calendar agent](examples/agents/outlook-calendar.md) can look at your calendar and add entries to it. Copy it and the server as above, add `"--book"` at the end of `command` in the `[mcp.outlook]` section, and restart `llmc`. You can use it together with `"--drafts"`. Then try `llmc chat --agent outlook-calendar` and "Book 30 minutes on Thursday at 14:00 to prepare the budget."
+
+- Entries go into the first calendar after `--calendar`. `llmc` asks before each one and shows the day, the time and who is invited. Do not add `book` to `trust`.
+- **Invitations are not sent.** A meeting with other people is saved in your calendar only. Open it in Outlook, check it and click **Send**.
+- If the time overlaps with something else, nothing is booked until you agree.
+- It sees when you are free, not when others are; use the Scheduling Assistant in Outlook for that. It cannot book repeating meetings, add a Teams link, or change or delete entries.
+
 ### Handing work to other agents
 
 With tools on, the model can give a task to one of your agents with the `run_agent` tool and gets back only the answer. The `description` tells it which agent to choose, so make it specific. This keeps long file contents out of the main conversation, and lets you mix models.

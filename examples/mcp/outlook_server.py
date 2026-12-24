@@ -3,11 +3,13 @@
     python outlook_server.py --folder Inbox "Inbox/Projects" "Team mailbox/Inbox"
     python outlook_server.py --folder Inbox --calendar Calendar "Team mailbox/Calendar"
     python outlook_server.py --folder Inbox --drafts
+    python outlook_server.py --calendar Calendar --book
     python outlook_server.py --list        shows the names of your folders and calendars
 
 Only the folders after --folder and --calendar can be read, without those below them.
 With --drafts it can also save new emails and answers in the Drafts folder, for you to
-check and send. It cannot send, change or delete a draft, delete, move, mark as read, accept, or open attachments. The new
+check and send. With --book it can add entries to the first calendar after --calendar;
+invitations are saved there, not sent. It cannot send, change or delete a draft, delete, move, mark as read, accept, or open attachments. The new
 Outlook does not offer this; it needs the classic one, and Windows PowerShell.
 """
 
@@ -23,10 +25,11 @@ from pathlib import Path
 MAX_BODY = 15_000
 MAX_DRAFT = 20_000
 SECONDS = 60  # for looking through a folder
-# The one program that talks to Outlook. It is always the same text: what the model
+LONGEST = 24 * 60  # minutes of a new entry in the calendar
+# The program that looks things up in Outlook. It is always the same text: what the model
 # asks for arrives as data on standard input, never as part of the program.
 # There are no double quotes in it, because Windows would need them escaped.
-SCRIPT = r"""
+HEAD = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $ask = [Console]::In.ReadToEnd() | ConvertFrom-Json
@@ -49,6 +52,8 @@ function Tree($folder, $path, $depth, $type) {
 }
 # Protected by the sender or the company: rights management, or encrypted.
 function Locked($m) { ($m.Permission -and $m.Permission -ne 0) -or ($m.MessageClass -like 'IPM.Note.SMIME' ) -or ($m.MessageClass -like '*rpmsg*') }
+"""
+SCRIPT = HEAD + r"""
 try {
   $ns = (New-Object -ComObject Outlook.Application).GetNamespace('MAPI')
   $out = @{}
@@ -205,6 +210,30 @@ try {
 ConvertTo-Json -InputObject $out -Compress
 """
 
+# Used only with --book. It saves an entry in the calendar; it never sends an invitation.
+BOOK = HEAD + r"""
+try {
+  $ns = (New-Object -ComObject Outlook.Application).GetNamespace('MAPI')
+  $out = @{}
+  $folder = Folder $ask.folder
+  $new = $folder.Items.Add(1)
+  $new.Subject = $ask.subject
+  $new.Start = [DateTime]::ParseExact($ask.start, 'yyyy-MM-dd HH:mm', $inv)
+  if ($ask.allday) { $new.AllDayEvent = $true } else { $new.Duration = [int]$ask.minutes }
+  $new.Location = $ask.place
+  $new.Body = $ask.body.Replace([string][char]10, [string][char]13 + [char]10)
+  if (@($ask.people).Count) {
+    # 1 makes it a meeting, which Outlook shows as not sent yet
+    $new.MeetingStatus = 1
+    foreach ($p in $ask.people) { $r = $new.Recipients.Add($p); $r.Type = 1 }
+  }
+  $new.Save()
+  $out.when = ([DateTime]$new.Start).ToString('yyyy-MM-dd HH:mm', $inv)
+  $out.end = ([DateTime]$new.End).ToString('yyyy-MM-dd HH:mm', $inv)
+} catch { $out = @{ error = $_.Exception.Message } }
+ConvertTo-Json -InputObject $out -Compress
+"""
+
 TEXT = {"type": "string"}
 DAY = {"type": "string", "description": "YYYY-MM-DD"}
 TOOLS = {
@@ -278,6 +307,24 @@ DRAFTS = {
         ["number", "subject", "body"],
     ),
 }
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+BOOKING = {
+    "book": (
+        "Add an entry to the user's own calendar. With people it is a meeting whose invitations are NOT sent; "
+        "the user sends them in Outlook.",
+        {
+            "subject": TEXT,
+            "weekday": {"type": "string", "enum": list(DAYS), "description": "The weekday of start, as a check"},
+            "start": {"type": "string", "description": "YYYY-MM-DD HH:MM in the user's time; only YYYY-MM-DD for all day"},
+            "minutes": {"type": "integer", "description": "How long; default 30"},
+            "place": TEXT,
+            "text": {"type": "string", "description": "A description or agenda"},
+            "people": PEOPLE,
+            "overlap": {"type": "boolean", "description": "true only if the user agreed that it overlaps"},
+        },
+        ["subject", "weekday", "start"],
+    ),
+}
 BUSY = {0: "free", 1: "tentative", 3: "out of office", 4: "working elsewhere"}
 ANSWER = {2: "you answered maybe", 4: "you declined", 5: "you have not answered"}
 
@@ -328,8 +375,8 @@ def outlook(ask: dict, script: str = "") -> dict:
 
 
 class Mail:
-    def __init__(self, folders: list[str], calendars: list[str], drafts: bool = False):
-        self.tools = TOOLS | DRAFTS if drafts else TOOLS
+    def __init__(self, folders: list[str], calendars: list[str], drafts: bool = False, book: bool = False):
+        self.tools = TOOLS | (DRAFTS if drafts else {}) | (BOOKING if book else {})
         self.folders = folders
         self.calendars = calendars
         self.found: list[dict] = []  # every email and event shown so far; its number is the place + 1
@@ -462,15 +509,63 @@ class Mail:
         return "\n".join(lines) + clean(out["body"])
 
     def draft(self, args: dict) -> str:
-        people = {}
-        for key in ("to", "cc"):
-            given = args.get(key) or []
-            people[key] = [str(p).strip() for p in (given if isinstance(given, list) else [given])]
-            for p in people[key]:
-                if not re.fullmatch(r"[^\s@;,<>\"]+@[^\s@;,<>\"]+", p):
-                    raise Problem(f"{key} must be a list of email addresses; {p[:100]!r} is not one. Ask the user")
+        people = {key: self.addresses(args, key) for key in ("to", "cc")}
         ask = {"do": "new", "to": "; ".join(people["to"]), "cc": "; ".join(people["cc"])}
         return self.saved(outlook(ask | {"subject": one_line(args.get("subject")), "body": self.body(args)}, DRAFT))
+
+    def addresses(self, args: dict, key: str) -> list[str]:
+        given = args.get(key) or []
+        people = [str(p).strip() for p in (given if isinstance(given, list) else [given])]
+        for p in people:
+            if not re.fullmatch(r"[^\s@;,<>\"]+@[^\s@;,<>\"]+", p):
+                raise Problem(f"{key} must be a list of email addresses; {p[:100]!r} is not one. Ask the user")
+        return people
+
+    def book(self, args: dict) -> str:
+        now = datetime.now()
+        text, today = str(args.get("start") or "").strip().replace("T", " "), f"Today is {now:%A, %Y-%m-%d}."
+        allday = len(text) == 10
+        try:
+            start = datetime.strptime(text, "%Y-%m-%d" if allday else "%Y-%m-%d %H:%M")
+        except ValueError:
+            raise Problem("start must look like 2026-01-31 14:00, or 2026-01-31 for all day") from None
+        if DAYS[start.weekday()] != args.get("weekday"):
+            raise Problem(f"{start.date()} is a {DAYS[start.weekday()]}. {today} Check which day the user means")
+        if start < (now.replace(hour=0, minute=0, second=0, microsecond=0) if allday else now):
+            raise Problem(f"{text} is in the past. {today}")
+        minutes = LONGEST if allday else args.get("minutes") or 30
+        if not isinstance(minutes, int) or not 0 < minutes <= LONGEST:
+            raise Problem(f"minutes must be a number from 1 to {LONGEST}")
+        subject, people = one_line(args.get("subject")), self.addresses(args, "people")
+        if not subject:
+            raise Problem("subject is missing")
+        body = str(args.get("text") or "").replace("\r\n", "\n").strip()
+        if len(body) > MAX_DRAFT:
+            raise Problem(f"text must have at most {MAX_DRAFT} characters")
+        folder = self.calendars[0]
+        if not allday and args.get("overlap") is not True:
+            self.check_free(folder, start, start + timedelta(minutes=minutes))
+        ask = {"folder": folder, "subject": subject, "start": f"{start:%Y-%m-%d %H:%M}", "minutes": minutes}
+        ask |= {"allday": allday, "place": one_line(args.get("place")), "body": body, "people": people}
+        out = outlook(ask, BOOK)
+        when = f"{start:%A, %Y-%m-%d} all day" if allday else f"{out['when']} until {out['end']}"
+        said = f"Added to {folder}: {json.dumps(subject, ensure_ascii=False)}, {when}."
+        if people:
+            said += f"\nThe invitations to {', '.join(people)} were NOT sent. The user must open the meeting in Outlook and click Send."
+        return said
+
+    def check_free(self, folder: str, start: datetime, end: datetime) -> None:
+        ask = {"do": "calendar", "folder": folder, "seconds": SECONDS, "since": str(start.date())}
+        busy = []
+        for e in outlook(ask | {"before": str(end.date() + timedelta(days=1))})["events"]:
+            # Free, cancelled and declined entries do not count.
+            if e["busy"] == 0 or e["meeting"] in (5, 7) or e["answer"] == 4:
+                continue
+            if datetime.fromisoformat(e["when"]) < end and datetime.fromisoformat(e["end"]) > start:
+                name = "a private appointment" if e["private"] else json.dumps(one_line(e["subject"]), ensure_ascii=False)
+                busy.append(f"{name} ({e['when']} until {e['end']})")
+        if busy:
+            raise Problem(f"Nothing was booked: it overlaps with {', '.join(busy)}. Ask the user; if they agree, use overlap")
 
     def draft_reply(self, args: dict) -> str:
         email = self.pick(args, "email", "search")
@@ -564,6 +659,7 @@ def main() -> None:
     parser.add_argument("--folder", nargs="+", default=[], metavar="FOLDER", help="mail folders to allow")
     parser.add_argument("--calendar", nargs="+", default=[], metavar="CALENDAR", help="calendars to allow")
     parser.add_argument("--drafts", action="store_true", help="also allow saving drafts, which are never sent")
+    parser.add_argument("--book", action="store_true", help="also allow new entries in the first calendar")
     parser.add_argument("--list", action="store_true", help="show the names of all folders and calendars")
     args = parser.parse_args()
     if args.list:
@@ -575,8 +671,10 @@ def main() -> None:
         return
     if not args.folder and not args.calendar:
         parser.error("give --folder, --calendar or --list")
+    if args.book and not args.calendar:
+        parser.error("--book needs --calendar")
     folders, calendars = ([f.replace("\\", "/").strip("/") for f in names] for names in (args.folder, args.calendar))
-    mail = Mail(folders, calendars, args.drafts)
+    mail = Mail(folders, calendars, args.drafts, args.book)
     for line in sys.stdin.buffer:
         try:
             message = json.loads(line)

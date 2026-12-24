@@ -34,6 +34,13 @@ function MakeItems($mails) {
     }
     if ($f -ne '[UnRead] = True') { throw 'bad filter' }; MakeItems @($this.list | Where-Object UnRead) }
   Method $o Sort { param($by, $down) if ($by -notin '[ReceivedTime]', '[Start]') { throw 'bad sort' }; $this.by = $by; $this.list = @($this.list | Sort-Object $by.Trim('[]') -Descending:([bool]$down)) }
+  Method $o Add { param($n) if ($n -ne 1) { throw 'bad kind' }
+    $a = [pscustomobject]@{ Subject = ''; Start = [DateTime]0; Duration = 30; AllDayEvent = $false; Location = ''; Body = ''; MeetingStatus = 0; Recipients = [pscustomobject]@{ all = New-Object Collections.ArrayList } }
+    $a | Add-Member ScriptProperty End { $this.Start.AddMinutes($this.Duration) }
+    Method $a.Recipients Add { param($p) $r = [pscustomobject]@{ Name = $p; Type = 0 }; [void]$this.all.Add($r); $r }
+    Method $a Save { [IO.File]::AppendAllText('DATA.booked', (@{ subject = $this.Subject; start = $this.Start.ToString('s'); minutes = $this.Duration; allday = $this.AllDayEvent
+      place = $this.Location; body = $this.Body; meeting = $this.MeetingStatus; people = @($this.Recipients.all | ForEach-Object { $_.Name + ' ' + $_.Type }) } | ConvertTo-Json -Compress) + [char]10) }
+    $a }
   Method $o GetFirst { $this.at = 0; if ($this.list.Count) { $this.list[0] } }
   Method $o GetNext { $this.at++; if ($this.at -lt $this.list.Count) { $this.list[$this.at] } }
   $o
@@ -107,7 +114,7 @@ def mailbox(mails, events=(), **more):
     return {"stores": [mine, team], **more}
 
 
-REAL, REAL_DRAFT = server.SCRIPT, server.DRAFT
+REAL, REAL_DRAFT, REAL_BOOK = server.SCRIPT, server.DRAFT, server.BOOK
 
 
 def fake(tmp_path, data, script=None):
@@ -118,10 +125,11 @@ def fake(tmp_path, data, script=None):
 
 @pytest.fixture
 def box(monkeypatch, tmp_path):
-    def setup(*mails, folders=("Inbox",), calendars=("Calendar",), drafts=False, **more):
+    def setup(*mails, folders=("Inbox",), calendars=("Calendar",), drafts=False, book=False, **more):
         monkeypatch.setattr(server, "SCRIPT", fake(tmp_path, mailbox(mails, **more)))
         monkeypatch.setattr(server, "DRAFT", fake(tmp_path, mailbox(mails, **more), REAL_DRAFT))
-        mail = server.Mail(list(folders), list(calendars), drafts)
+        monkeypatch.setattr(server, "BOOK", fake(tmp_path, mailbox(mails, **more), REAL_BOOK))
+        mail = server.Mail(list(folders), list(calendars), drafts, book)
 
         def use(tool, **args):
             text, failed = server.call(mail, tool, args)
@@ -348,6 +356,71 @@ def test_agent_names_every_tool():
     text = (SERVER.parent.parent / "agents" / "outlook-writer.md").read_text(encoding="utf-8")
     listed = text.split("tools: ")[1].split("\n")[0].split(", ")
     assert set(listed) == {f"outlook_{name}" for name in server.TOOLS | server.DRAFTS}
+
+
+def test_calendar_agent_only_books():
+    text = (SERVER.parent.parent / "agents" / "outlook-calendar.md").read_text(encoding="utf-8")
+    listed = text.split("tools: ")[1].split("\n")[0].split(", ")
+    assert listed == ["outlook_calendar", "outlook_read_event", *(f"outlook_{name}" for name in server.BOOKING)]
+    names = {t["name"] for t in server.answer(server.Mail([], ["Calendar"]), {"method": "tools/list"})["result"]["tools"]}
+    assert "book" not in names
+    ask = {"method": "tools/call", "params": {"name": "book", "arguments": {}}}
+    assert "error" in server.answer(server.Mail([], ["Calendar"], True), ask)
+    script = server.BOOK
+    assert '"' not in script and script.isascii()
+    for word in ("Send", "Forward", "Respond", "Delete", "Move", "Display", "Copy", "Invoke", "iex", "Quit"):
+        assert not re.search(rf"\.{word}\w*\s*\(|\b{word}-", script), word
+
+
+@windows
+def test_book(box, tmp_path):
+    day = date.today() + timedelta(days=1)
+    monday = f"{day:%A}"
+    use = box(
+        book=True,
+        events=[
+            event(1, "Planning", 1, 9, 10),
+            event(2, "Doctor", 1, 16, 17, Sensitivity=2),
+            event(3, "Declined", 1, 11, 12, ResponseStatus=4),
+            event(4, "Info", 1, 0, 24, AllDayEvent=True, BusyStatus=0),
+        ],
+    )
+    text = use("book", subject="Prepare $(1) 'größe'", weekday=monday, start=f"{day} 11:00", place="Room 1", text="a\nb")
+    assert f"{day} 11:00 until {day} 11:30" in text and "invitations" not in text
+    text = use("book", subject="Team", weekday=monday, start=f"{day}T10:00", minutes=60, people=["ann@corp.example", "bob@corp.example"])
+    assert "NOT sent" in text and "bob@corp.example" in text
+    assert "all day" in use("book", subject="Holiday", weekday=monday, start=str(day))
+    text = use.fails("book", subject="Clash", weekday=monday, start=f"{day} 09:30")
+    assert "Nothing was booked" in text and '"Planning"' in text and "Info" not in text
+    text = use.fails("book", subject="Clash", weekday=monday, start=f"{day} 15:45")
+    assert "private appointment" in text and "Doctor" not in text
+    use("book", subject="Clash", weekday=monday, start=f"{day} 09:30", overlap=True)
+    booked = [json.loads(x) for x in (tmp_path / "mailbox.json.booked").read_text(encoding="utf-8").splitlines()]
+    first, team, holiday, clash = booked
+    assert first["subject"] == "Prepare $(1) 'größe'" and first["start"] == f"{day}T11:00:00" and first["minutes"] == 30
+    assert first["body"] == "a\r\nb" and first["place"] == "Room 1" and first["meeting"] == 0 and first["people"] == []
+    assert team["meeting"] == 1 and team["people"] == ["ann@corp.example 1", "bob@corp.example 1"] and team["minutes"] == 60
+    assert holiday["allday"] and not team["allday"] and clash["subject"] == "Clash"
+
+
+def test_bad_bookings(monkeypatch):
+    monkeypatch.setattr(server, "outlook", lambda *a: pytest.fail("must not get here"))
+    mail = server.Mail([], ["Calendar"], book=True)
+    day, past = date.today() + timedelta(days=1), date.today() - timedelta(days=1)
+    good = {"subject": "s", "weekday": f"{day:%A}", "start": f"{day} 10:00"}
+    for bad, said in (
+        ({"weekday": f"{past:%A}"}, f"{day} is a {day:%A}"),
+        ({"weekday": f"{past:%A}", "start": f"{past} 10:00"}, "in the past"),
+        ({"weekday": f"{past:%A}", "start": str(past)}, "in the past"),
+        ({"start": "tomorrow"}, "must look like"),
+        ({"start": None}, "must look like"),
+        ({"minutes": 5000}, "minutes must"),
+        ({"minutes": "60"}, "minutes must"),
+        ({"people": ["Ann"]}, "email addresses"),
+        ({"subject": " "}, "subject is missing"),
+    ):
+        text, failed = server.call(mail, "book", good | bad)
+        assert failed and said in text, (bad, text)
 
 
 def saved(tmp_path):

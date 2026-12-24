@@ -289,12 +289,12 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
             f.write("\n" + text[start : text.index("```", start)])
     shutil.copytree(EXAMPLES / "agents", tmp_path / ".llmc" / "agents")
     found, warnings = agents.discover()
-    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare", "apex", "plsql-tester", "browser", "git", "outlook", "servicenow", "briefing", "outlook-writer"}
+    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare", "apex", "plsql-tester", "browser", "git", "outlook", "servicenow", "briefing", "outlook-writer", "outlook-calendar"}
     assert set(found) == names and warnings == []
     skill = {"s": skills.Skill("s", "d", "b", work, "user")}
     # Their tools come from servers that are not running here; their own tests check them.
     assert {"web", "git", "outlook"} <= set(config.load().mcp_servers)
-    for name in ("browser", "git", "outlook", "servicenow", "briefing", "outlook-writer"):
+    for name in ("browser", "git", "outlook", "servicenow", "briefing", "outlook-writer", "outlook-calendar"):
         found.pop(name)
     for a in found.values():
         assert set(tools.Toolbox(config.load(), skill, only=a.tools, crew=found).tools) == set(a.tools)
