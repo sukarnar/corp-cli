@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -73,6 +74,11 @@ def test_agents_name_every_tool():
         text = (SERVER.parent.parent / "agents" / f"{agent}.md").read_text(encoding="utf-8")
         listed = text.split("tools: ")[1].split("\n")[0].split(", ")
         assert set(listed) == {f"web_{name}" for name in server.TOOLS} | more
+
+
+def test_flexdeploy_skill_names_real_tools():
+    text = (SERVER.parent.parent / "skills" / "flexdeploy" / "SKILL.md").read_text(encoding="utf-8")
+    assert set(re.findall(r"web_(browser_\w+)", text)) == set(server.TOOLS)
 
 
 def test_never_downloads_a_browser():

@@ -559,7 +559,7 @@ Copy-Item examples\agents\flexdeploy.md "$HOME\.llmc\agents\"
 Copy-Item -Recurse -Force examples\skills\flexdeploy "$HOME\.llmc\skills\"
 ```
 
-**2. Edit the first section** of `~/.llmc/skills/flexdeploy/SKILL.md`: the address, as your browser shows it after you open FlexDeploy, and the names of your production environments.
+**2. Edit the first section** of `~/.llmc/skills/flexdeploy/SKILL.md`: the whole address, as your browser shows it when you open FlexDeploy (such as `https://flexdeploy.corp.example:8000/flexdeploy`), and the names of your production environments.
 
 **3. Allow the site** in the `[mcp.web]` section, next to the ones you already have. Give only the name, without `https://` and port. Add the sites of your sign-in page if it is a different one, as for ServiceNow. Do not use `--headless`.
 
