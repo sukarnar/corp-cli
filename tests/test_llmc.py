@@ -726,3 +726,24 @@ def test_speech_at_its_own_endpoint(serve, run, tmp_path):
     srv.item = {"result": "hi", "language": "en"}
     code, _, err = run("transcribe", tmp_path / "a.wav")
     assert code == 1 and "result, language" in err
+
+
+@pytest.mark.parametrize(
+    "given,used",
+    [
+        ("https://s.test/transcribe", "https://s.test/transcribe"),
+        ("https://s.test/v1/transcribe/", "https://s.test/v1/transcribe"),
+        ("https://s.test/asr", "https://s.test/asr"),
+        ("https://s.test/w/v1", "https://s.test/w/v1/audio/transcriptions"),
+        ("https://s.test/v1/audio/transcriptions", "https://s.test/v1/audio/transcriptions"),
+        ("https://s.test", "https://s.test/audio/transcriptions"),
+    ],
+)
+def test_speech_address_is_used_as_written(given, used):
+    assert config.load({"audio_base_url": given}).for_audio().base_url == used
+
+
+def test_setting_below_models_is_refused(tmp_path, run):
+    write_user(tmp_path, '[models]\ng = "/genai/g"\naudio_base_url = "https://s.test/transcribe"\n')
+    code, _, err = run("config", "show")
+    assert code == 2 and "audio_base_url is a setting" in err and "above" in err

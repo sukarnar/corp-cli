@@ -34,6 +34,7 @@ class Client:
         self._sock: socket.socket | None = None
         self._aborted = False
         self._worker: Client | None = None
+        self.for_speech = False
 
     def fresh(self) -> Client:
         """A copy for another request. Reuses the loaded certificates and key."""
@@ -44,6 +45,7 @@ class Client:
     def for_audio(self) -> Client:
         """A client for the speech model, which can be on another server."""
         other, cfg = self.fresh(), self.cfg.for_audio()
+        other.for_speech = True
         if cfg is not self.cfg:
             cfg.check_endpoint()
             other.cfg, other.url = cfg, urlsplit(cfg.base_url)
@@ -160,14 +162,14 @@ class Client:
             )
         if 300 <= resp.status < 400:
             return LlmcError(message, f"Redirects are not followed ({resp.getheader('Location')}).")
-        if resp.status in (400, 422) and "transcri" in path.rpartition("/")[2]:
+        if resp.status in (400, 422) and self.for_speech:
             hint = f"If the server wants another field than {self.cfg.audio_field!r}, set audio_field."
             return LlmcError(message, hint)
         if resp.status == 413:
             return LlmcError(message, "This is more than the server accepts. Split the file or make it smaller.")
         if resp.status == 400 and "tool" in detail.lower():
             return LlmcError(message, "This model or server may not support tools: use --no-tools.")
-        if resp.status == 404 and "transcri" in path.rpartition("/")[2]:
+        if resp.status == 404 and self.for_speech:
             address = f"{self.url.scheme}://{self.url.netloc}{path}"
             return LlmcError(message, f"Check audio_base_url and the model name. The address was {address}")
         if resp.status == 404 and self.cfg.per_model:

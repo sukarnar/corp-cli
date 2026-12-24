@@ -123,7 +123,7 @@ audio_base_url = "https://speech.corp.example/transcribe"
 audio_model = "whisper"
 ```
 
-- An address that ends in a name like `/transcribe` is used as it is. To any other, such as `https://speech.corp.example/v1`, `llmc` adds `/audio/transcriptions`. `{model}` works as in `base_url`.
+- The address is used exactly as you write it. Only if it ends in a version, such as `https://speech.corp.example/v1`, or has nothing after the host name, `llmc` adds `/audio/transcriptions`. `llmc doctor` shows the result. `{model}` works as in `base_url`.
 - The recording is sent as the form field `file`, with the model name as `model`. If the server wants another name for the recording, set it: `audio_field = "audio"`. The reply can be plain text, or JSON with `text`, `transcription` or `transcript`.
 - On the same host as `base_url`, the same key is used. For another host, put its key in the `LLMC_AUDIO_API_KEY` environment variable. To use your normal key there too, set `audio_api_key_env = "LLMC_API_KEY"`.
 - The key is sent in the same header as for `base_url`, unless you set `audio_api_key_header`.

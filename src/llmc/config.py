@@ -189,12 +189,13 @@ class Config:
         if not self.audio_base_url:
             return self
         url = self.audio_base_url.rstrip("/")
-        if "transcri" not in url.rpartition("/")[2]:  # such as /transcribe: already complete
-            url += "/audio/transcriptions"
         # The key of one server is never sent to another, unless the user says so.
         try:
-            same = urlsplit(url).hostname == urlsplit(self.base_url).hostname
-        except ValueError:
+            there = urlsplit(url)
+            same = there.hostname == urlsplit(self.base_url).hostname
+            if re.search(r"^$|/v\d+$", there.path):  # an API, not yet the address for speech
+                url += "/audio/transcriptions"
+        except ValueError:  # reported by check_endpoint
             same = False
         return replace(
             self,
@@ -300,6 +301,11 @@ def _flatten(table: dict, where: str, base: Path) -> dict:
             raise ConfigError(
                 f"{where}: models must be a list of names, or a table of alias = name",
                 'Put aliases that contain a dot in quotes: "gemma-3.1" = "NAME"',
+            )
+        if misplaced := [name for name in real if name in SETTINGS]:
+            raise ConfigError(
+                f"{where} [models]: {', '.join(misplaced)} is a setting, not a model",
+                "Move it to the top of the file, above the first [section].",
             )
         out["models"], out["model_names"] = list(names), real
     for key in PATHS:
