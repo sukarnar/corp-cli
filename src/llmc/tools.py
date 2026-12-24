@@ -56,6 +56,7 @@ class Tool:
     review: Callable[..., str | None]
     repeatable: bool = True  # may be approved once for the whole session
     raw_schema: dict | None = None  # of an MCP tool, whose server checks the arguments
+    every_time: bool = False  # not even --allow lets it run without asking
 
     def schema(self) -> dict:
         if self.raw_schema is not None:
@@ -215,7 +216,7 @@ class Toolbox:
                 raise ToolError(f"there is no tool named {name!r}")
             args = self._arguments(tool, arguments)
             details = tool.review(**args)
-            if details is not None and name not in self.allowed:
+            if details is not None and (tool.every_time or name not in self.allowed):
                 if not self.ask and (not sys.stdin or not sys.stdin.isatty()):
                     return "denied", (
                         f"Denied: {name} needs approval and nobody is there to give it. "
@@ -551,6 +552,7 @@ class Toolbox:
             lambda **args: server.review(tool, args, self.model),
             server.repeatable(tool),
             server.schema(tool),
+            server.every_time(tool),
         )
 
     def _custom(self, name: str, spec: dict) -> Tool:

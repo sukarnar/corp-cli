@@ -3,13 +3,15 @@
     python outlook_server.py --folder Inbox "Inbox/Projects" "Team mailbox/Inbox"
     python outlook_server.py --folder Inbox --calendar Calendar "Team mailbox/Calendar"
     python outlook_server.py --folder Inbox --drafts
+    python outlook_server.py --folder Inbox --drafts --send
     python outlook_server.py --calendar Calendar --book
     python outlook_server.py --list        shows the names of your folders and calendars
 
 Only the folders after --folder and --calendar can be read, without those below them.
 With --drafts it can also save new emails and answers in the Drafts folder, for you to
-check and send. With --book it can add entries to the first calendar after --calendar;
-invitations are saved there, not sent. It cannot send, change or delete a draft, delete, move, mark as read, accept, or open attachments. The new
+check and send. With --send as well, it can send the drafts it saved itself since it was
+started, and llmc asks about each one. With --book it can add entries to the first calendar after --calendar;
+invitations are saved there, not sent. It cannot change or delete a draft, delete, move, mark as read, accept, or open attachments. The new
 Outlook does not offer this; it needs the classic one, and Windows PowerShell.
 """
 
@@ -167,8 +169,19 @@ try {
 ConvertTo-Json -InputObject $out -Compress -Depth 5
 """
 
+# Who gets an email, with real addresses: a name alone can be misleading.
+PEOPLE_OF = r"""
+function People($m) {
+  foreach ($r in $m.Recipients) {
+    $a = [string]$r.Address
+    if ($a -notlike '*@*') { try { $a = [string]$r.AddressEntry.GetExchangeUser().PrimarySmtpAddress } catch { $a = '' } }
+    if (-not $a) { $a = [string]$r.Name }
+    @('From', 'To', 'Cc', 'Bcc')[[int]$r.Type] + ': ' + $a
+  }
+}
+"""
 # Used only with --drafts, for the same reasons in the same style. It saves; it never sends.
-DRAFT = r"""
+DRAFT = PEOPLE_OF + r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $ask = [Console]::In.ReadToEnd() | ConvertFrom-Json
@@ -205,6 +218,33 @@ try {
     $out.to = [string]$draft.To
     $out.cc = [string]$draft.CC
     $out.subject = [string]$draft.Subject
+    if ($ask.sendable) {
+      $out.people = @(People $draft)
+      $out.id = [string]$draft.EntryID
+      $out.store = [string]$draft.Parent.StoreID
+    }
+  }
+} catch { $out = @{ error = $_.Exception.Message } }
+ConvertTo-Json -InputObject $out -Compress
+"""
+
+# Used only with --send. It sends one draft, if it still goes to the people the user approved.
+SEND = PEOPLE_OF + r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$ask = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$out = @{}
+try {
+  $app = New-Object -ComObject Outlook.Application
+  $ns = $app.GetNamespace('MAPI')
+  # Without a window, Outlook would close again and leave the email in the Outbox.
+  if ($app.Explorers.Count -eq 0) { $out.closed = $true }
+  else {
+    $m = $ns.GetItemFromID($ask.id, $ask.store)
+    $now = @(People $m) -join '|'
+    if ($m.Sent) { $out.sent = $true }
+    elseif ($now -cne (@($ask.people) -join '|') -or [string]$m.Subject -cne $ask.subject) { $out.changed = $true }
+    else { $m.Send(); $out.done = $true }
   }
 } catch { $out = @{ error = $_.Exception.Message } }
 ConvertTo-Json -InputObject $out -Compress
@@ -307,6 +347,22 @@ DRAFTS = {
         ["number", "subject", "body"],
     ),
 }
+SENDING = {
+    "send_draft": (
+        "Send one draft that draft or draft_reply saved. This cannot be undone. Only after the user, having seen "
+        "the draft, asked in the chat to send it.",
+        {
+            "number": {"type": "integer", "description": "The number that draft or draft_reply gave it"},
+            "recipients": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Exactly as draft or draft_reply listed them. The user reads this before approving.",
+            },
+            "subject": {"type": "string", "description": "Exactly as draft or draft_reply gave it"},
+        },
+        ["number", "recipients", "subject"],
+    ),
+}
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 BOOKING = {
     "book": (
@@ -375,8 +431,10 @@ def outlook(ask: dict, script: str = "") -> dict:
 
 
 class Mail:
-    def __init__(self, folders: list[str], calendars: list[str], drafts: bool = False, book: bool = False):
-        self.tools = TOOLS | (DRAFTS if drafts else {}) | (BOOKING if book else {})
+    def __init__(self, folders: list[str], calendars: list[str], drafts=False, book=False, send=False):
+        self.tools = TOOLS | (DRAFTS if drafts else {}) | (BOOKING if book else {}) | (SENDING if send else {})
+        self.sendable = send
+        self.drafts: list[dict | None] = []  # saved so far; None once sent
         self.folders = folders
         self.calendars = calendars
         self.found: list[dict] = []  # every email and event shown so far; its number is the place + 1
@@ -510,7 +568,9 @@ class Mail:
 
     def draft(self, args: dict) -> str:
         people = {key: self.addresses(args, key) for key in ("to", "cc")}
-        ask = {"do": "new", "to": "; ".join(people["to"]), "cc": "; ".join(people["cc"])}
+        if not people["to"]:
+            raise Problem("to is missing")
+        ask = {"do": "new", "sendable": self.sendable, "to": "; ".join(people["to"]), "cc": "; ".join(people["cc"])}
         return self.saved(outlook(ask | {"subject": one_line(args.get("subject")), "body": self.body(args)}, DRAFT))
 
     def addresses(self, args: dict, key: str) -> list[str]:
@@ -569,7 +629,7 @@ class Mail:
 
     def draft_reply(self, args: dict) -> str:
         email = self.pick(args, "email", "search")
-        ask = {"do": "reply", "id": email["id"], "store": email["store"], "all": args.get("all") is True}
+        ask = {"do": "reply", "sendable": self.sendable, "id": email["id"], "store": email["store"], "all": args.get("all") is True}
         out = outlook(ask | {"body": self.body(args)}, DRAFT)
         if out.get("locked"):
             raise Problem("this email is encrypted or protected, so only the user may answer it, in Outlook")
@@ -582,9 +642,40 @@ class Mail:
         return text
 
     def saved(self, out: dict) -> str:
+        if self.sendable:
+            self.drafts.append(out)
+            people = json.dumps(out["people"], ensure_ascii=False)
+            subject = json.dumps(out["subject"], ensure_ascii=False)
+            return (
+                f"Saved in the Drafts folder of Outlook as draft {len(self.drafts)}. It was NOT sent.\n"
+                f"recipients: {people}\nsubject: {subject}\n"
+                "Show the user the recipients, the subject and the text, and ask whether to send it."
+            )
         lines = ["Saved in the Drafts folder of Outlook. It was NOT sent; only the user can do that."]
         lines += [f"{k}: {one_line(out[v])}" for k, v in (("To", "to"), ("Cc", "cc"), ("Subject", "subject")) if out[v]]
         return "\n".join(lines)
+
+    def send_draft(self, args: dict) -> str:
+        number = args.get("number")
+        if not isinstance(number, int) or not 1 <= number <= len(self.drafts):
+            raise Problem("number must be that of a draft saved in this session. The user can send others in Outlook")
+        draft = self.drafts[number - 1]
+        if not draft:
+            raise Problem(f"draft {number} was sent already")
+        # What the user approved must be what is sent.
+        if args.get("recipients") != draft["people"] or args.get("subject") != draft["subject"]:
+            right = json.dumps({"recipients": draft["people"], "subject": draft["subject"]}, ensure_ascii=False)
+            raise Problem(f"Not sent: draft {number} has {right}. Give exactly that")
+        self.drafts[number - 1] = None  # before sending: if the answer gets lost, it must not go out twice
+        out = outlook({k: draft[k] for k in ("id", "store", "people", "subject")}, SEND)
+        if out.get("sent"):
+            raise Problem(f"draft {number} was sent already")
+        if out.get("changed"):
+            raise Problem("Not sent: its recipients or subject were changed in Outlook. The user should send it there")
+        if out.get("closed"):
+            self.drafts[number - 1] = draft
+            raise Problem("Not sent: Outlook must be open. Ask the user to open it")
+        return f"Given to Outlook to send: {json.dumps(draft['subject'], ensure_ascii=False)}, {', '.join(draft['people'])}."
 
     def number(self, new: dict) -> int:
         """The number of an email or event, which it keeps when it is found again."""
@@ -644,6 +735,8 @@ def answer(mail: Mail, message: dict) -> dict:
             for name, (text, properties, required) in mail.tools.items()
         ]
         for tool in tools:
+            if tool["name"] in SENDING:  # llmc then ignores trust, --allow and "always allow"
+                tool["_meta"] = {"llmc/ask": "every time"}
             for key, names in (("folder", mail.folders), ("calendar", mail.calendars)):
                 if key in tool["inputSchema"]["properties"] and names:
                     tool["inputSchema"]["properties"][key] = {"type": "string", "enum": names}
@@ -659,6 +752,7 @@ def main() -> None:
     parser.add_argument("--folder", nargs="+", default=[], metavar="FOLDER", help="mail folders to allow")
     parser.add_argument("--calendar", nargs="+", default=[], metavar="CALENDAR", help="calendars to allow")
     parser.add_argument("--drafts", action="store_true", help="also allow saving drafts, which are never sent")
+    parser.add_argument("--send", action="store_true", help="also allow sending those drafts, one yes for each")
     parser.add_argument("--book", action="store_true", help="also allow new entries in the first calendar")
     parser.add_argument("--list", action="store_true", help="show the names of all folders and calendars")
     args = parser.parse_args()
@@ -671,10 +765,12 @@ def main() -> None:
         return
     if not args.folder and not args.calendar:
         parser.error("give --folder, --calendar or --list")
+    if args.send and not args.drafts:
+        parser.error("--send needs --drafts")
     if args.book and not args.calendar:
         parser.error("--book needs --calendar")
     folders, calendars = ([f.replace("\\", "/").strip("/") for f in names] for names in (args.folder, args.calendar))
-    mail = Mail(folders, calendars, args.drafts, args.book)
+    mail = Mail(folders, calendars, args.drafts, args.book, args.send)
     for line in sys.stdin.buffer:
         try:
             message = json.loads(line)

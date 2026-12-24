@@ -305,10 +305,18 @@ class Server:
         return "\n".join(lines)
 
     def trusts(self, tool: dict) -> bool:
-        return plain(tool["name"]) in map(plain, self.spec["trust"])
+        return plain(tool["name"]) in map(plain, self.spec["trust"]) and not self.every_time(tool)
+
+    @staticmethod
+    def every_time(tool: dict) -> bool:
+        """The server can demand a yes for every call, for what cannot be undone."""
+        meta = tool.get("_meta")
+        return isinstance(meta, dict) and meta.get("llmc/ask") == "every time"
 
     def repeatable(self, tool: dict) -> bool:
         """"Always allow" is not offered for SQL that could change data."""
+        if self.every_time(tool):
+            return False
         return self.spec["read_only"] or plain(tool["name"]) not in RUNS_ANYTHING
 
     def _target(self, tool: dict, args: dict) -> dict:

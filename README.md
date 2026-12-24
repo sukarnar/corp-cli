@@ -627,6 +627,15 @@ The [outlook-writer agent](examples/agents/outlook-writer.md) can also save new 
 - It cannot change or delete a draft. A correction makes a second one; delete the first in Outlook.
 - Drafts have no attachments, and new emails have no signature.
 
+#### Let it send those drafts
+
+The [outlook-sender agent](examples/agents/outlook-sender.md) does the same as outlook-writer, and can then send the draft. Copy it and the server as above, and add `"--drafts", "--send"` at the end of `command`. Update `llmc` too: older versions would offer "always allow" for sending. Check first that your company allows this.
+
+- **Every email needs your yes in `llmc`**, which shows the real addresses and the subject. `trust`, `--allow` and "always allow" do not work for sending. The text was shown when you approved the draft.
+- It can only send drafts it saved itself since `llmc` was started, not your other drafts, and no meeting invitations.
+- If you changed the recipients or the subject in Outlook, it does not send. Changes to the text are sent as they are.
+- Outlook must be open. A sent email cannot be taken back.
+
 #### Let it book your calendar
 
 The [outlook-calendar agent](examples/agents/outlook-calendar.md) can look at your calendar and add entries to it. Copy it and the server as above, add `"--book"` at the end of `command` in the `[mcp.outlook]` section, and restart `llmc`. You can use it together with `"--drafts"`. Then try `llmc chat --agent outlook-calendar` and "Book 30 minutes on Thursday at 14:00 to prepare the budget."

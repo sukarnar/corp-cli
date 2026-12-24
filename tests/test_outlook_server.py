@@ -60,7 +60,14 @@ function MakeFolder($d) {
     UnReadItemCount = @($mails | Where-Object UnRead).Count; Folders = @(foreach ($f in $d.folders) { MakeFolder $f }) }
 }
 function MakeDraft($values) {
-  $d = [pscustomobject](@{ To = ''; CC = ''; Subject = ''; Body = ''; HTMLBody = ''; BodyFormat = 1 } + @{})
+  $d = [pscustomobject](@{ To = ''; CC = ''; Subject = ''; Body = ''; HTMLBody = ''; BodyFormat = 1; EntryID = 'd1'; Parent = [pscustomobject]@{ StoreID = 's1' } })
+  $d | Add-Member ScriptProperty Recipients {
+    $n = 0
+    foreach ($list in $this.To, $this.CC) { $n++; foreach ($p in ($list -split '; ' | Where-Object { $_ })) {
+      $user = [pscustomobject]@{ PrimarySmtpAddress = 'ann@corp.example' }
+      $entry = [pscustomobject]@{ user = $user }; Method $entry GetExchangeUser { $this.user }
+      [pscustomobject]@{ Type = $n; Name = $p; Address = $(if ($p -like '*@*') { $p } else { '/O=CORP' }); AddressEntry = $entry } } }
+  }
   foreach ($k in $values.Keys) { $d.$k = $values[$k] }
   Method $d Save { [IO.File]::AppendAllText('DATA.drafts', ($this | Select-Object To, CC, Subject, Body, HTMLBody | ConvertTo-Json -Compress) + [char]10) }
   $d
@@ -73,7 +80,13 @@ function New-Object {
   Method $ns.DefaultStore GetRootFolder { $stores[0] }
   Method $ns GetDefaultFolder { param($n) if ($n -eq 6) { $stores[0].Folders[0] } elseif ($n -eq 5) { $stores[0].Folders[1] } elseif ($n -eq 9) { $stores[0].Folders[3] } else { throw 'bad folder' } }
   Method $ns GetItemFromID { param($id, $store) if ($store -ne 's1') { throw 'bad store' }; $all[$id] }
-  $app = [pscustomobject]@{}
+  $app = [pscustomobject]@{ Explorers = [pscustomobject]@{ Count = $(if ($data.closed) { 0 } else { 1 }) } }
+  if ($data.draft) {
+    $d = MakeDraft @{ To = $data.draft.to; Subject = $data.draft.subject }
+    $d | Add-Member Sent ([bool]$data.draft.sent)
+    Method $d Send { [IO.File]::AppendAllText('DATA.sent', $this.To + '|' + $this.Subject + [char]10) }
+    $all['d1'] = $d
+  }
   Method $app CreateItem { param($n) if ($n -ne 0) { throw 'bad kind' }; MakeDraft @{ BodyFormat = 1 } }
   Method $app GetNamespace { param($n) if ($n -ne 'MAPI') { throw 'bad name' }; $fakeNs }
   $app
@@ -114,7 +127,7 @@ def mailbox(mails, events=(), **more):
     return {"stores": [mine, team], **more}
 
 
-REAL, REAL_DRAFT, REAL_BOOK = server.SCRIPT, server.DRAFT, server.BOOK
+REAL, REAL_DRAFT, REAL_BOOK, REAL_SEND = server.SCRIPT, server.DRAFT, server.BOOK, server.SEND
 
 
 def fake(tmp_path, data, script=None):
@@ -125,11 +138,12 @@ def fake(tmp_path, data, script=None):
 
 @pytest.fixture
 def box(monkeypatch, tmp_path):
-    def setup(*mails, folders=("Inbox",), calendars=("Calendar",), drafts=False, book=False, **more):
+    def setup(*mails, folders=("Inbox",), calendars=("Calendar",), drafts=False, book=False, send=False, **more):
         monkeypatch.setattr(server, "SCRIPT", fake(tmp_path, mailbox(mails, **more)))
         monkeypatch.setattr(server, "DRAFT", fake(tmp_path, mailbox(mails, **more), REAL_DRAFT))
         monkeypatch.setattr(server, "BOOK", fake(tmp_path, mailbox(mails, **more), REAL_BOOK))
-        mail = server.Mail(list(folders), list(calendars), drafts, book)
+        mail = server.Mail(list(folders), list(calendars), drafts, book, send)
+        monkeypatch.setattr(server, "SEND", fake(tmp_path, mailbox(mails, **more), REAL_SEND))
 
         def use(tool, **args):
             text, failed = server.call(mail, tool, args)
@@ -423,6 +437,77 @@ def test_bad_bookings(monkeypatch):
         assert failed and said in text, (bad, text)
 
 
+def sent(tmp_path):
+    file = tmp_path / "mailbox.json.sent"
+    return file.read_text(encoding="utf-8").splitlines() if file.exists() else []
+
+
+@windows
+def test_send_draft(box, tmp_path):
+    use = box(email(1, "Lunch", html=""), drafts=True, send=True, draft={"to": "Ann Größe", "subject": "RE: Lunch"})
+    assert "saved in this session" in use.fails("send_draft", number=1, recipients=[], subject="RE: Lunch")
+    use("search", folder="Inbox")
+    text = use("draft_reply", number=1, subject="Lunch", body="Yes")
+    assert "as draft 1" in text and '["To: ann@corp.example"]' in text and sent(tmp_path) == []
+    good = {"number": 1, "recipients": ["To: ann@corp.example"], "subject": "RE: Lunch"}
+    for bad in ({"recipients": ["To: Ann Größe"]}, {"recipients": []}, {"subject": "Lunch"}):
+        assert "Not sent" in use.fails("send_draft", **(good | bad))
+    assert "Given to Outlook" in use("send_draft", **good) and sent(tmp_path) == ["Ann Größe|RE: Lunch"]
+    assert "sent already" in use.fails("send_draft", **good) and len(sent(tmp_path)) == 1
+
+
+@windows
+@pytest.mark.parametrize(
+    ("now", "more", "said"),
+    [
+        ({"to": "eve@evil.example", "subject": "Hi"}, {}, "changed in Outlook"),
+        ({"to": "bob@corp.example", "subject": "Hi!"}, {}, "changed in Outlook"),
+        ({"to": "bob@corp.example", "subject": "Hi", "sent": True}, {}, "sent already"),
+        ({"to": "bob@corp.example", "subject": "Hi"}, {"closed": True}, "must be open"),
+    ],
+)
+def test_not_sent(box, tmp_path, now, more, said):
+    use = box(drafts=True, send=True, draft=now, **more)
+    use("draft", to=["bob@corp.example"], subject="Hi", body="x")
+    assert said in use.fails("send_draft", number=1, recipients=["To: bob@corp.example"], subject="Hi")
+    assert sent(tmp_path) == []
+
+
+def test_sending_needs_the_permission():
+    tools = lambda *a: {t["name"]: t for t in server.answer(server.Mail(["Inbox"], [], *a), {"method": "tools/list"})["result"]["tools"]}  # noqa: E731
+    assert "send_draft" not in tools(True, True)
+    found = tools(True, False, True)
+    assert [n for n, t in found.items() if "_meta" in t] == ["send_draft"]
+    text = (SERVER.parent.parent / "agents" / "outlook-sender.md").read_text(encoding="utf-8")
+    listed = text.split("tools: ")[1].split("\n")[0].split(", ")
+    assert set(listed) == {f"outlook_{name}" for name in found}
+    assert server.SEND.count(".Send()") == 1 and '"' not in server.SEND
+    for script in (server.SCRIPT, server.DRAFT, server.BOOK):
+        assert not re.search(r"\.Send\w*\s*\(", script)
+
+
+@windows
+def test_sending_always_asks(llm, tmp_path, approve):  # noqa: F811
+    """Neither trust nor --allow nor "always" lets an email go out without a yes."""
+    start = tmp_path / "start.py"
+    data = mailbox([], draft={"to": "ann@corp.example", "subject": "Hi"})
+    start.write_text(
+        f"import sys\nsys.path.insert(0, {str(SERVER.parent)!r})\nimport outlook_server as s\n"
+        f"s.DRAFT = {fake(tmp_path, data, REAL_DRAFT)!r}\ns.SEND = {fake(tmp_path, data, REAL_SEND)!r}\ns.main()\n",
+        encoding="utf-8",
+    )
+    command = json.dumps([sys.executable, "-B", str(start), "--folder", "Inbox", "--drafts", "--send"])
+    write_user(tmp_path, f'[mcp.outlook]\ncommand = {command}\ntrust = ["draft", "send_draft"]')
+    shutil.copytree(SERVER.parent.parent / "agents", tmp_path / ".llmc" / "agents")
+    asked = approve("always", "no")
+    draft = [("outlook_draft", {"to": ["ann@corp.example"], "subject": "Hi", "body": "x"})]
+    send = lambda n: [("outlook_send_draft", {"number": n, "recipients": ["To: ann@corp.example"], "subject": "Hi"})]  # noqa: E731
+    args = ("ask", "go", "--agent", "outlook-sender", "--allow", "outlook_send_draft")
+    (code, _, _), results = llm(draft, draft, send(1), send(2), "done", args=args)
+    assert code == 0 and "Given to Outlook" in results[2] and "declined" in results[3]
+    assert len(asked) == 2 and "To: ann@corp.example" in asked[1][1] and len(sent(tmp_path)) == 1
+
+
 def saved(tmp_path):
     file = tmp_path / "mailbox.json.drafts"
     return [json.loads(x) for x in file.read_text(encoding="utf-8").splitlines()] if file.exists() else []
@@ -473,8 +558,8 @@ def test_drafts_need_the_permission(monkeypatch):
 def test_draft_script_cannot_send():
     script = server.DRAFT
     assert '"' not in script and script.isascii()
-    for word in ("Send", "Forward", "Respond", "Delete", "Move", "Display", "Copy", "Invoke", "iex", "Quit", "Attachments", "BCC"):
-        assert not re.search(rf"\b{word}", script, re.I), word
+    for word in ("Send", "Forward", "Respond", "Delete", "Move", "Display", "Copy", "Invoke", "iex", "Quit", "Attachments", r"BCC ="):
+        assert not re.search(rf"\b{word}\b", script, re.I), word
     assert script.count(".Save()") == 1
 
 
