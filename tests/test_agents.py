@@ -291,9 +291,9 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
     names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare", "apex", "plsql-tester", "browser"}
     assert set(found) == names and warnings == []
     skill = {"s": skills.Skill("s", "d", "b", work, "user")}
-    # The browser's tools come from a server that is not running here.
-    web = found.pop("browser").tools
-    assert {f"web_{t}" for t in config.load().mcp_servers["web"]["tools"]} == set(web)
+    # The browser's tools come from a server that is not running here; test_browser.py checks them.
+    assert "web" in config.load().mcp_servers
+    found.pop("browser")
     for a in found.values():
         assert set(tools.Toolbox(config.load(), skill, only=a.tools, crew=found).tools) == set(a.tools)
     assert not {"write_file", "edit_file", "run_command"} & set(found["reviewer"].tools)

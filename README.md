@@ -451,32 +451,34 @@ Read the expected values yourself: a model may take them from the code, and then
 
 ### Example: a web browser
 
-The [browser agent](examples/agents/browser.md) opens web pages, reads them and fills in simple forms. It uses Microsoft's [Playwright MCP server](https://github.com/microsoft/playwright-mcp) with the Edge on your computer, and needs Node.js 20 or later. Check first that your company allows this. It does not work if IT set `mcp_read_only`.
+The [browser agent](examples/agents/browser.md) opens web pages, reads them and fills in simple forms. It uses the Edge on your computer through [a small Python server](examples/mcp/browser_server.py) and the [pyagentbrowser](https://github.com/peter-gy/pyagentbrowser) package. You do not need Node.js. Check first that your company allows this: the package is still marked alpha, and one person maintains it. It does not work if IT set `mcp_read_only`.
 
-**1. Install the server, and copy the agent** from the `llmc` repo folder. Version 0.0.88 is the one tested with `llmc`:
+**1. Install the package, and copy the server and the agent** from the `llmc` repo folder. Version 0.45.1 is the one tested with `llmc`:
 
 ```powershell
-npm install --prefix "$HOME\.llmc\browser" @playwright/mcp@0.0.88
-New-Item -ItemType Directory -Force "$HOME\.llmc\agents" | Out-Null
+python -m pip install pyagentbrowser==0.45.1
+New-Item -ItemType Directory -Force "$HOME\.llmc\agents", "$HOME\.llmc\browser" | Out-Null
+Copy-Item examples\mcp\browser_server.py "$HOME\.llmc\browser\"
 Copy-Item examples\agents\browser.md "$HOME\.llmc\agents\"
 ```
 
-**2. Add the server** at the end of the configuration file:
+If pip reports a certificate error, update pip to 24.2 or later, which uses the Windows certificate store, or add `--cert` with your company's `.pem` file.
+
+**2. Add the server** at the end of the configuration file, with the sites it may use:
 
 ```toml
 [mcp.web]
-command = ["node", '%USERPROFILE%\.llmc\browser\node_modules\@playwright\mcp\cli.js', "--browser", "msedge", "--isolated", "--image-responses", "omit", "--codegen", "none", "--output-dir", '%USERPROFILE%\.llmc\browser\output']
-tools = ["browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_click", "browser_type", "browser_wait_for", "browser_close"]
+command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow", "example.com", "*.corp.example"]
 ```
 
-`--isolated` starts with an empty profile, without your own sign-ins. The `tools` list leaves out file uploads and running code. Add `"--headless"` to hide the window.
+`python` must be the one you installed the package with; if in doubt, give its full path, which `python -c "import sys; print(sys.executable)"` prints. `*.corp.example` means `corp.example` and every site below it. Add `"--headless"` to hide the window.
 
 **3. Try it:** `llmc ask --agent browser "Open https://example.com and tell me what the page says"`
 
-- **Read each approval.** A web page can contain text that tries to mislead the model. The rules in the agent file are only instructions; your approval is the protection.
-- Do not add these tools to `trust`. Even `browser_snapshot` can save a file in your user folder.
-- Sites cannot be limited reliably. Playwright says that its own `--allowed-origins` is not a security boundary.
-- What the pages show goes to your LLM server. Copies stay in the `output` folder until you delete them.
+- Only the sites after `--allow` can be reached, also by links, redirects and what a page loads itself. If a page looks incomplete, its text names the sites that were left out.
+- **Read each approval.** A web page can contain text that tries to mislead the model. The server checks that `element` is the real name of what gets clicked, but a page chooses its own names.
+- The browser starts without your sign-ins and forgets everything at the end. Password fields are refused, questions such as "Delete it?" are answered with Cancel, and downloads are deleted.
+- What the pages show goes to your LLM server.
 
 ### Handing work to other agents
 
