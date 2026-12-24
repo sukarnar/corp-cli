@@ -409,6 +409,46 @@ folder = "Folder that holds application.apx, relative to the working folder, suc
 
 The agent reads a lot of documentation. If the model forgets its instructions, raise its context length. A file that passes the check can still do the wrong thing, so test the application before you use it.
 
+### Example: test PL/SQL code
+
+The [plsql-tester agent](examples/agents/plsql-tester.md) writes test scripts for PL/SQL code and runs them with SQLcl. How to write them is in the [plsql-tests skill](examples/skills/plsql-tests/SKILL.md), which you can change to your own rules. No test framework is needed, and nothing is installed in the database.
+
+**Use a development database, never production.** Tests run your code, so this is not read-only. The tool rolls back at the end, but it cannot undo a `COMMIT` inside the code you test, or anything that code sends out. Used sequence numbers are gone too.
+
+**1. Save a connection in SQLcl** for an account that may run the code and change the tables it uses, but no more. Save the password too, because the tool cannot ask for it: `conn -save dev_test -savepwd test_user@//devserver:1521/service`
+
+**2. Copy the skill, the agent and the tool** from the `llmc` repo folder:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.llmc\skills", "$HOME\.llmc\agents", "$HOME\.llmc\tools" | Out-Null
+Copy-Item -Recurse -Force examples\skills\plsql-tests "$HOME\.llmc\skills\"
+Copy-Item examples\agents\plsql-tester.md "$HOME\.llmc\agents\"
+Copy-Item examples\tools\plsql_test_tool.py "$HOME\.llmc\tools\"
+```
+
+**3. Add the tool** at the end of the configuration file, with your paths to Python and SQLcl, and your connection as the last part:
+
+```toml
+[tools.plsql_test]
+description = "Run a PL/SQL test script in the development database and roll back. Returns the RESULT line and every PASS, FAIL and ERROR."
+command = ['C:\path\to\python.exe', '%USERPROFILE%\.llmc\tools\plsql_test_tool.py', 'C:\sqlcl\bin\sql.exe', 'dev_test']
+
+[tools.plsql_test.parameters]
+file = "Test script, relative to the working folder, such as tests/test_order_api.sql"
+```
+
+**4. Start the agent** in the folder with your PL/SQL source files:
+
+```
+llmc ask --agent plsql-tester "Write and run tests for order_api.pkb"
+```
+
+You approve each script when it is written and again when it runs. The AI cannot choose the connection. The tool accepts only one PL/SQL block per file, and refuses `COMMIT`, `EXECUTE IMMEDIATE` and Oracle packages that reach outside the database. A run is stopped after 120 seconds.
+
+If the source is only in the database and you have set up the `oracle` server above, add `oracle_connect, oracle_run-sql, oracle_run-sqlcl` to the agent's `tools:` line. It can then read the code with `DDL`.
+
+Read the expected values yourself: a model may take them from the code, and then the test repeats the mistake.
+
 ### Handing work to other agents
 
 With tools on, the model can give a task to one of your agents with the `run_agent` tool and gets back only the answer. The `description` tells it which agent to choose, so make it specific. This keeps long file contents out of the main conversation, and lets you mix models.

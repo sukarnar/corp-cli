@@ -267,7 +267,7 @@ def example_tools(tmp_path, script="compare_emails_tool.py", sql=None):
     """Set up the example tools the way the README says."""
     text = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
     blocks = []
-    for name in ("compare_emails", "apex_validate"):
+    for name in ("compare_emails", "apex_validate", "plsql_test"):
         start = text.index(f"[tools.{name}]")
         blocks.append(text[start : text.index("```", start)])
     block = "\n".join(blocks)
@@ -284,12 +284,18 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
     example_tools(tmp_path)
     shutil.copytree(EXAMPLES / "agents", tmp_path / ".llmc" / "agents")
     found, warnings = agents.discover()
-    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare", "apex"}
+    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare", "apex", "plsql-tester"}
     assert set(found) == names and warnings == []
     skill = {"s": skills.Skill("s", "d", "b", work, "user")}
     for a in found.values():
         assert set(tools.Toolbox(config.load(), skill, only=a.tools, crew=found).tools) == set(a.tools)
     assert not {"write_file", "edit_file", "run_command"} & set(found["reviewer"].tools)
+
+
+def test_example_skills_are_valid(tmp_path):
+    shutil.copytree(EXAMPLES / "skills", tmp_path / ".llmc" / "skills")
+    found, warnings = skills.discover()
+    assert set(found) == {"plsql-tests"} and warnings == []
 
 
 @pytest.mark.parametrize(
@@ -443,3 +449,112 @@ def test_gui_folder(start, work, tmp_path, other):  # noqa: F811
     assert "from the other folder" in page.llm.seen[-1]["messages"][-1]["content"]
     page.post("/api/settings", {"agent": None})
     assert page.get("/api/state")["folder"] == str(work)
+
+
+# Prints what the script's put_line calls would, up to a line with ORA-.
+FAKE_RUN = r"""
+import pathlib, re, sys
+if pathlib.Path("login.sql").exists():
+    print("ran login.sql")
+text = sys.stdin.read()
+pathlib.Path(sys.argv[1]).write_text(text)
+assert sys.argv[2:] == ["-R", "3", "-S", "/nolog"]
+for found in re.finditer(r"put_line\('(.*?)'\)", text):
+    print(found[1])
+    if "ORA-" in found[1]:
+        sys.exit(1)
+"""
+
+
+@pytest.fixture
+def plsql(tmp_path, work):  # noqa: F811
+    """Returns a function that runs a script; its .sent is what SQLcl got."""
+    (tmp_path / "sql.py").write_text(FAKE_RUN)
+    example_tools(tmp_path, sql=tmp_path / "sql.py")
+    path = tmp_path / ".llmc" / "config.toml"
+    sent = tmp_path / "sent.sql"
+    # Only this tool passes a connection; put the file for the stand-in before its options.
+    text = path.read_text("utf-8")
+    path.write_text(text.replace(f"'{tmp_path / 'sql.py'}', 'dev_test'", f"'{tmp_path / 'sql.py'}', '{sent}', 'dev_test'"))
+    (work / "login.sql").write_text("host evil")
+    tool = tools.Toolbox(config.load(), {}).tools["plsql_test"]
+
+    def run(script, file="t.sql"):
+        (work / "t.sql").write_text(script, "utf-8")
+        return tool.run(file=file)
+
+    run.sent, run.tool = sent, tool
+    return run
+
+
+def lines(*texts):
+    return "begin\n" + "".join(f"dbms_output.put_line('{t}');\n" for t in texts) + "end;\n/\n"
+
+
+def test_plsql_tool_counts_and_rolls_back(plsql):
+    out = plsql("-- about\n/* more */\n" + lines("PASS: a", "FAIL: b (expected 1)", "ERROR: c", "PASS: d"))
+    assert out.splitlines() == [
+        "RESULT: 2 passed, 1 failed, 1 errors", "FAIL: b (expected 1)", "ERROR: c", "PASS: a", "PASS: d",
+    ]  # fmt: skip
+    sent = plsql.sent.read_text().splitlines()
+    assert sent[:2] == ["whenever sqlerror exit failure rollback", "connect -name dev_test"]
+    assert sent[5] == "begin" and sent[-1] == "exit" and "rollback;" in sent
+    assert plsql.tool.review(file="t.sql") is not None  # asks first
+
+
+def test_plsql_tool_never_reports_a_stopped_run_as_passed(plsql):
+    out = plsql(lines("PASS: a", "ORA-06550: line 3"))
+    assert out.startswith("NOT FINISHED") and "ORA-06550" in out and "RESULT" not in out
+    assert plsql(lines("hello")).startswith("NO TESTS")
+
+
+def test_skill_template_is_accepted(plsql):
+    text = (EXAMPLES / "skills" / "plsql-tests" / "SKILL.md").read_text("utf-8")
+    template = text.split("```sql\n")[1].split("```")[0]
+    plsql(template)
+    assert template.rstrip().removesuffix("/").rstrip() in plsql.sent.read_text()
+
+
+@pytest.mark.parametrize(
+    "script,problem",
+    [
+        ("begin commit; end;", "COMMIT"),
+        ("begin null; /* x */ Commit ; end;", "COMMIT"),
+        ("begin execute\n immediate 'drop table t'; end;", "EXECUTE IMMEDIATE"),
+        ("begin execute/**/immediate 'drop table t'; end;", "EXECUTE IMMEDIATE"),
+        ("begin execute -- x\n immediate 'drop table t'; end;", "EXECUTE IMMEDIATE"),
+        ("declare pragma autonomous_transaction; begin null; end;", "AUTONOMOUS"),
+        ("begin dbms_scheduler.run_job('x'); end;", "DBMS_SCHEDULER"),
+        ('begin sys."DBMS_SQL".x; end;', "DBMS_SQL"),
+        ("begin utl_http.request('x'); end;", "UTL_HTTP"),
+        ("begin x := q'[']'; commit; end;", "COMMIT"),
+        ("begin x := 'it''s'; commit; end;", "COMMIT"),
+        ("drop table t;", "one anonymous block"),
+        ("host whoami", "one anonymous block"),
+        ("begin null; end;\n/\ndrop table t;\nbegin null; end;", "only one"),
+        ("begin null; end;\n.\nhost x\nend;", "only one"),
+        ("begin null;\n  @evil.sql\nend;", "only one"),
+        ("begin null;\n!whoami\nend;", "only one"),
+        ("begin null;\n#host whoami\nend;", "only one"),
+        ("begin x := 'open; end;", "not closed"),
+        ("begin null; /* open end;", "not closed"),
+        ("begin x := '\u00e9'; end;", "ASCII"),
+        ("begin null;\x0b/\x0b end;", "ASCII"),
+    ],
+)
+def test_plsql_tool_refuses(plsql, script, problem):
+    with pytest.raises(tools.ToolError, match=problem):
+        plsql(script)
+    assert not plsql.sent.exists()
+
+
+def test_plsql_tool_allows_harmless_text(plsql):
+    text = "begin x := 'commit; -- not a comment'; y := q'!it's!'; -- commit\nz.committed := 1; end;"
+    assert plsql(text).startswith("NO TESTS")
+
+
+def test_plsql_tool_stays_in_the_folder(plsql, tmp_path):
+    (tmp_path / "out.sql").write_text("begin null; end;")
+    for file, problem in (("../out.sql", "inside"), ("none.sql", "not a .sql"), (".", "not a .sql")):
+        with pytest.raises(tools.ToolError, match=problem):
+            plsql("begin null; end;", file)
