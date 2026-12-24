@@ -580,7 +580,7 @@ Each folder after `--repo` is a repository, or a folder with repositories direct
 
 ### Example: read Outlook emails and calendars
 
-The [outlook agent](examples/agents/outlook.md) finds, reads and summarizes your emails and meetings. It cannot send, answer, accept, delete, move or mark anything. It uses [a small Python server](examples/mcp/outlook_server.py) and the classic Outlook for Windows, with the account that is already signed in; there is nothing to install with pip. **Check first that your company allows this**: what the agent reads goes to your LLM server. It does not work with the new Outlook, or if IT set `mcp_read_only`.
+The [outlook agent](examples/agents/outlook.md) finds, reads and summarizes your emails and meetings. It cannot send, answer, accept, delete, move or mark anything; [another agent](#let-it-write-drafts) can write drafts. It uses [a small Python server](examples/mcp/outlook_server.py) and the classic Outlook for Windows, with the account that is already signed in; there is nothing to install with pip. **Check first that your company allows this**: what the agent reads goes to your LLM server. It does not work with the new Outlook, or if IT set `mcp_read_only`.
 
 **1. Copy the server and the agent** from the `llmc` repo folder:
 
@@ -606,6 +606,26 @@ trust = ["folders", "search", "calendar"]
 - Encrypted or protected emails are not read. Of private appointments, the agent sees only the time. Of attachments, the agent sees only the names.
 - Anyone can send you an email, also with text that tries to mislead the model. So do not add `read` or `read_event` to `trust`, and be careful with giving this agent tools that change or send something.
 - Chats are saved with the emails the agent read, unless you turn [history](#saved-chats-and-prompts) off.
+
+#### Let it write drafts
+
+The [outlook-writer agent](examples/agents/outlook-writer.md) can also save new emails and answers in your Drafts folder. It cannot send them: you open the draft in Outlook, check it and click **Send** yourself. The other Outlook agents stay read-only.
+
+1. Copy the agent, and the server again if yours is older:
+
+   ```powershell
+   Copy-Item examples\agents\outlook-writer.md "$HOME\.llmc\agents\"
+   Copy-Item examples\mcp\outlook_server.py "$HOME\.llmc\outlook\"
+   ```
+
+2. Give the permission: add `"--drafts"` at the end of `command` in the `[mcp.outlook]` section, and restart `llmc`.
+
+3. Try it: `llmc chat --agent outlook-writer`, then "Draft an answer to the last email from Ann: Thursday works for me."
+
+- `llmc` asks before it saves each draft, and shows the recipients and the text. Do not add `draft` or `draft_reply` to `trust`: an email you received could mislead the model about whom to write to or what to say.
+- Check the recipients again before you send, above all if you asked for an answer to everybody.
+- It cannot change or delete a draft. A correction makes a second one; delete the first in Outlook.
+- Drafts have no attachments, and new emails have no signature.
 
 ### Handing work to other agents
 

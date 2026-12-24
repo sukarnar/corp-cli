@@ -1,11 +1,13 @@
-"""An MCP server that lets llmc read emails and calendars from classic Outlook on Windows. Read-only.
+"""An MCP server that lets llmc read emails and calendars from classic Outlook on Windows.
 
     python outlook_server.py --folder Inbox "Inbox/Projects" "Team mailbox/Inbox"
     python outlook_server.py --folder Inbox --calendar Calendar "Team mailbox/Calendar"
+    python outlook_server.py --folder Inbox --drafts
     python outlook_server.py --list        shows the names of your folders and calendars
 
 Only the folders after --folder and --calendar can be read, without those below them.
-It cannot send, reply, delete, move, mark as read, accept, or open attachments. The new
+With --drafts it can also save new emails and answers in the Drafts folder, for you to
+check and send. It cannot send, change or delete a draft, delete, move, mark as read, accept, or open attachments. The new
 Outlook does not offer this; it needs the classic one, and Windows PowerShell.
 """
 
@@ -19,6 +21,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 MAX_BODY = 15_000
+MAX_DRAFT = 20_000
 SECONDS = 60  # for looking through a folder
 # The one program that talks to Outlook. It is always the same text: what the model
 # asks for arrives as data on standard input, never as part of the program.
@@ -159,6 +162,49 @@ try {
 ConvertTo-Json -InputObject $out -Compress -Depth 5
 """
 
+# Used only with --drafts, for the same reasons in the same style. It saves; it never sends.
+DRAFT = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$ask = [Console]::In.ReadToEnd() | ConvertFrom-Json
+function Locked($m) { ($m.Permission -and $m.Permission -ne 0) -or ($m.MessageClass -like 'IPM.Note.SMIME' ) -or ($m.MessageClass -like '*rpmsg*') }
+$out = @{}
+try {
+  $app = New-Object -ComObject Outlook.Application
+  $ns = $app.GetNamespace('MAPI')
+  $text = $ask.body.Replace([string][char]10, [string][char]13 + [char]10)
+  $draft = $null
+  if ($ask.do -eq 'new') {
+    $draft = $app.CreateItem(0)
+    $draft.To = $ask.to
+    $draft.CC = $ask.cc
+    $draft.Subject = $ask.subject
+    $draft.Body = $text
+  }
+  if ($ask.do -eq 'reply') {
+    $m = $ns.GetItemFromID($ask.id, $ask.store)
+    if (Locked $m) { $out.locked = $true }
+    else {
+      if ($ask.all) { $draft = $m.ReplyAll() } else { $draft = $m.Reply() }
+      # 2 is HTML: put the answer above the quoted email, and keep the look of that
+      if ($draft.BodyFormat -eq 2) {
+        $html = [string]$draft.HTMLBody
+        $body = [regex]::Match($html, '(?i)<body[^>]*>')
+        $mine = '<div style=font-family:Calibri,sans-serif;font-size:11pt>' + [Net.WebUtility]::HtmlEncode($ask.body).Replace([string][char]10, '<br>') + '<br><br></div>'
+        $draft.HTMLBody = $html.Insert($body.Index + $body.Length, $mine)
+      } else { $draft.Body = $text + [char]13 + [char]10 + [char]13 + [char]10 + [string]$draft.Body }
+    }
+  }
+  if ($draft) {
+    $draft.Save()
+    $out.to = [string]$draft.To
+    $out.cc = [string]$draft.CC
+    $out.subject = [string]$draft.Subject
+  }
+} catch { $out = @{ error = $_.Exception.Message } }
+ConvertTo-Json -InputObject $out -Compress
+"""
+
 TEXT = {"type": "string"}
 DAY = {"type": "string", "description": "YYYY-MM-DD"}
 TOOLS = {
@@ -212,6 +258,26 @@ TOOLS = {
         ["number", "subject"],
     ),
 }
+PEOPLE = {"type": "array", "items": {"type": "string"}, "description": "One email address each"}
+BODY = {"type": "string", "description": "The whole text, plain, with greeting and closing"}
+DRAFTS = {
+    "draft": (
+        "Save a new email in the user's Drafts folder. It is not sent; the user checks and sends it.",
+        {"to": PEOPLE, "cc": PEOPLE, "subject": TEXT, "body": BODY},
+        ["to", "subject", "body"],
+    ),
+    "draft_reply": (
+        "Save an answer to an email from the results of search in the user's Drafts folder. It is not sent. "
+        "Outlook adds the recipients and the quoted email itself.",
+        {
+            "number": {"type": "integer", "description": "Its number in the results of search"},
+            "subject": {"type": "string", "description": "Its subject, exactly as search shows it"},
+            "body": BODY,
+            "all": {"type": "boolean", "description": "true to answer everybody; default: only the sender"},
+        },
+        ["number", "subject", "body"],
+    ),
+}
 BUSY = {0: "free", 1: "tentative", 3: "out of office", 4: "working elsewhere"}
 ANSWER = {2: "you answered maybe", 4: "you declined", 5: "you have not answered"}
 
@@ -237,10 +303,10 @@ def powershell() -> str:
     return str(Path(os.environ.get("SystemRoot", r"C:\Windows"), r"System32\WindowsPowerShell\v1.0\powershell.exe"))
 
 
-def outlook(ask: dict) -> dict:
+def outlook(ask: dict, script: str = "") -> dict:
     try:
         done = subprocess.run(
-            [powershell(), "-NoProfile", "-NonInteractive", "-Command", SCRIPT],
+            [powershell(), "-NoProfile", "-NonInteractive", "-Command", script or SCRIPT],
             input=json.dumps(ask).encode("ascii"),
             capture_output=True,
             timeout=SECONDS + 45,
@@ -262,7 +328,8 @@ def outlook(ask: dict) -> dict:
 
 
 class Mail:
-    def __init__(self, folders: list[str], calendars: list[str]):
+    def __init__(self, folders: list[str], calendars: list[str], drafts: bool = False):
+        self.tools = TOOLS | DRAFTS if drafts else TOOLS
         self.folders = folders
         self.calendars = calendars
         self.found: list[dict] = []  # every email and event shown so far; its number is the place + 1
@@ -394,6 +461,36 @@ class Mail:
             lines.append("This is from the whole series; the day itself may differ.")
         return "\n".join(lines) + clean(out["body"])
 
+    def draft(self, args: dict) -> str:
+        people = {}
+        for key in ("to", "cc"):
+            given = args.get(key) or []
+            people[key] = [str(p).strip() for p in (given if isinstance(given, list) else [given])]
+            for p in people[key]:
+                if not re.fullmatch(r"[^\s@;,<>\"]+@[^\s@;,<>\"]+", p):
+                    raise Problem(f"{key} must be a list of email addresses; {p[:100]!r} is not one. Ask the user")
+        ask = {"do": "new", "to": "; ".join(people["to"]), "cc": "; ".join(people["cc"])}
+        return self.saved(outlook(ask | {"subject": one_line(args.get("subject")), "body": self.body(args)}, DRAFT))
+
+    def draft_reply(self, args: dict) -> str:
+        email = self.pick(args, "email", "search")
+        ask = {"do": "reply", "id": email["id"], "store": email["store"], "all": args.get("all") is True}
+        out = outlook(ask | {"body": self.body(args)}, DRAFT)
+        if out.get("locked"):
+            raise Problem("this email is encrypted or protected, so only the user may answer it, in Outlook")
+        return self.saved(out)
+
+    def body(self, args: dict) -> str:
+        text = str(args.get("body") or "").replace("\r\n", "\n").strip()
+        if not 0 < len(text) <= MAX_DRAFT:
+            raise Problem(f"body must have between 1 and {MAX_DRAFT} characters")
+        return text
+
+    def saved(self, out: dict) -> str:
+        lines = ["Saved in the Drafts folder of Outlook. It was NOT sent; only the user can do that."]
+        lines += [f"{k}: {one_line(out[v])}" for k, v in (("To", "to"), ("Cc", "cc"), ("Subject", "subject")) if out[v]]
+        return "\n".join(lines)
+
     def number(self, new: dict) -> int:
         """The number of an email or event, which it keeps when it is found again."""
         key = (new["id"], new["store"], new["when"])
@@ -449,14 +546,14 @@ def answer(mail: Mail, message: dict) -> dict:
                 "description": text,
                 "inputSchema": {"type": "object", "properties": dict(properties), "required": required},
             }
-            for name, (text, properties, required) in TOOLS.items()
+            for name, (text, properties, required) in mail.tools.items()
         ]
         for tool in tools:
             for key, names in (("folder", mail.folders), ("calendar", mail.calendars)):
                 if key in tool["inputSchema"]["properties"] and names:
                     tool["inputSchema"]["properties"][key] = {"type": "string", "enum": names}
         return {"result": {"tools": tools}}
-    if method == "tools/call" and params.get("name") in TOOLS:
+    if method == "tools/call" and params.get("name") in mail.tools:
         text, failed = call(mail, params["name"], params.get("arguments") or {})
         return {"result": {"content": [{"type": "text", "text": text}], "isError": failed}}
     return {"error": {"code": -32601, "message": f"not supported: {method} {params.get('name', '')}"}}
@@ -466,6 +563,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Lets llmc read emails from classic Outlook")
     parser.add_argument("--folder", nargs="+", default=[], metavar="FOLDER", help="mail folders to allow")
     parser.add_argument("--calendar", nargs="+", default=[], metavar="CALENDAR", help="calendars to allow")
+    parser.add_argument("--drafts", action="store_true", help="also allow saving drafts, which are never sent")
     parser.add_argument("--list", action="store_true", help="show the names of all folders and calendars")
     args = parser.parse_args()
     if args.list:
@@ -477,7 +575,8 @@ def main() -> None:
         return
     if not args.folder and not args.calendar:
         parser.error("give --folder, --calendar or --list")
-    mail = Mail(*([f.replace("\\", "/").strip("/") for f in names] for names in (args.folder, args.calendar)))
+    folders, calendars = ([f.replace("\\", "/").strip("/") for f in names] for names in (args.folder, args.calendar))
+    mail = Mail(folders, calendars, args.drafts)
     for line in sys.stdin.buffer:
         try:
             message = json.loads(line)

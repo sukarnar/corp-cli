@@ -43,10 +43,20 @@ function MakeFolder($d) {
     if ($m.Start) {
       $m.Start = [DateTime]$m.Start; $m.End = [DateTime]$m.End
       Method $m GetRecurrencePattern { $p = [pscustomobject]@{ days = $this.days }; Method $p GetOccurrence { param($d) $o = $this.days.($d.ToString('yyyy-MM-dd')); if (-not $o) { throw 'none' }; $o }; $p }
-    } else { $m.ReceivedTime = [DateTime]$m.ReceivedTime }
+    } else {
+      $m.ReceivedTime = [DateTime]$m.ReceivedTime
+      Method $m Reply { MakeDraft @{ To = $this.SenderName; Subject = 'RE: ' + $this.Subject; Body = 'old text'; HTMLBody = $this.html; BodyFormat = $(if ($this.html) { 2 } else { 1 }) } }
+      Method $m ReplyAll { $d = $this.Reply(); $d.CC = $this.CC; $d }
+    }
     if (-not $all[$m.EntryID]) { $all[$m.EntryID] = $m }; $m })
   [pscustomobject]@{ Name = $d.name; StoreID = 's1'; DefaultItemType = $d.type; Items = (MakeItems $mails)
     UnReadItemCount = @($mails | Where-Object UnRead).Count; Folders = @(foreach ($f in $d.folders) { MakeFolder $f }) }
+}
+function MakeDraft($values) {
+  $d = [pscustomobject](@{ To = ''; CC = ''; Subject = ''; Body = ''; HTMLBody = ''; BodyFormat = 1 } + @{})
+  foreach ($k in $values.Keys) { $d.$k = $values[$k] }
+  Method $d Save { [IO.File]::AppendAllText('DATA.drafts', ($this | Select-Object To, CC, Subject, Body, HTMLBody | ConvertTo-Json -Compress) + [char]10) }
+  $d
 }
 $stores = @(foreach ($s in $data.stores) { MakeFolder $s })
 function New-Object {
@@ -57,6 +67,7 @@ function New-Object {
   Method $ns GetDefaultFolder { param($n) if ($n -eq 6) { $stores[0].Folders[0] } elseif ($n -eq 5) { $stores[0].Folders[1] } elseif ($n -eq 9) { $stores[0].Folders[3] } else { throw 'bad folder' } }
   Method $ns GetItemFromID { param($id, $store) if ($store -ne 's1') { throw 'bad store' }; $all[$id] }
   $app = [pscustomobject]@{}
+  Method $app CreateItem { param($n) if ($n -ne 0) { throw 'bad kind' }; MakeDraft @{ BodyFormat = 1 } }
   Method $app GetNamespace { param($n) if ($n -ne 'MAPI') { throw 'bad name' }; $fakeNs }
   $app
 }
@@ -96,20 +107,21 @@ def mailbox(mails, events=(), **more):
     return {"stores": [mine, team], **more}
 
 
-REAL = server.SCRIPT
+REAL, REAL_DRAFT = server.SCRIPT, server.DRAFT
 
 
-def fake(tmp_path, data):
+def fake(tmp_path, data, script=None):
     file = tmp_path / "mailbox.json"
     file.write_text(json.dumps(data))
-    return FAKE.replace("DATA", str(file)) + REAL
+    return FAKE.replace("DATA", str(file)) + (script or REAL)
 
 
 @pytest.fixture
 def box(monkeypatch, tmp_path):
-    def setup(*mails, folders=("Inbox",), calendars=("Calendar",), **more):
+    def setup(*mails, folders=("Inbox",), calendars=("Calendar",), drafts=False, **more):
         monkeypatch.setattr(server, "SCRIPT", fake(tmp_path, mailbox(mails, **more)))
-        mail = server.Mail(list(folders), list(calendars))
+        monkeypatch.setattr(server, "DRAFT", fake(tmp_path, mailbox(mails, **more), REAL_DRAFT))
+        mail = server.Mail(list(folders), list(calendars), drafts)
 
         def use(tool, **args):
             text, failed = server.call(mail, tool, args)
@@ -333,6 +345,83 @@ def test_agent_names_every_tool():
     text = (SERVER.parent.parent / "agents" / "outlook.md").read_text(encoding="utf-8")
     listed = text.split("tools: ")[1].split("\n")[0].split(", ")
     assert set(listed) == {f"outlook_{name}" for name in server.TOOLS}
+    text = (SERVER.parent.parent / "agents" / "outlook-writer.md").read_text(encoding="utf-8")
+    listed = text.split("tools: ")[1].split("\n")[0].split(", ")
+    assert set(listed) == {f"outlook_{name}" for name in server.TOOLS | server.DRAFTS}
+
+
+def saved(tmp_path):
+    file = tmp_path / "mailbox.json.drafts"
+    return [json.loads(x) for x in file.read_text(encoding="utf-8").splitlines()] if file.exists() else []
+
+
+@windows
+def test_new_draft(box, tmp_path):
+    use = box(drafts=True)
+    text = use("draft", to=["ann@corp.example", "bob@corp.example"], cc=["c@corp.example"], subject="Größe\nx", body="Hi 'Ann' $(1)\n\n\"ok\" \u201cja\u201d")
+    assert "NOT sent" in text and "To: ann@corp.example; bob@corp.example" in text
+    (draft,) = saved(tmp_path)
+    assert draft["To"] == "ann@corp.example; bob@corp.example" and draft["CC"] == "c@corp.example"
+    assert draft["Subject"] == "Größe x" and draft["Body"] == "Hi 'Ann' $(1)\r\n\r\n\"ok\" \u201cja\u201d"
+    for bad in ({"to": ["Ann"]}, {"to": ["a@b.c; d@e.f"]}, {"body": " "}, {"body": "x" * 20_001}, {"cc": ["a@b\nc"]}):
+        use.fails("draft", **({"to": ["ann@corp.example"], "subject": "s", "body": "b"} | bad))
+    assert len(saved(tmp_path)) == 1
+
+
+@windows
+def test_draft_reply(box, tmp_path):
+    html = "<html><BODY lang=EN><p>old</p></body></html>"
+    use = box(email(1, "Lunch", CC="Bob", html=html), email(2, "Plain", days=1, html=""), email(3, "Rights", days=2, Permission=1, html=""), drafts=True)
+    use("search", folder="Inbox")
+    text = use("draft_reply", number=1, subject="Lunch", body="Yes <b> & $1\nMe")
+    assert "To: Ann Größe" in text and "Cc" not in text and "RE: Lunch" in text
+    use("draft_reply", number=2, subject="Plain", body="Fine", all=True)
+    first, second = saved(tmp_path)
+    assert first["HTMLBody"].startswith("<html><BODY lang=EN><div") and "Yes &lt;b&gt; &amp; $1<br>Me<br>" in first["HTMLBody"]
+    assert first["HTMLBody"].endswith("<p>old</p></body></html>")
+    assert second["Body"] == "Fine\r\n\r\nold text"
+    use("draft_reply", number=1, subject="Lunch", body="All", all=True)
+    assert saved(tmp_path)[2]["CC"] == "Bob"
+    assert "protected" in use.fails("draft_reply", number=3, subject="Rights", body="x")
+    use.fails("draft_reply", number=2, subject="Lunch", body="x")
+    assert len(saved(tmp_path)) == 3
+
+
+def test_drafts_need_the_permission(monkeypatch):
+    monkeypatch.setattr(server, "outlook", lambda *a: pytest.fail("must not get here"))
+    ask = {"method": "tools/call", "params": {"name": "draft", "arguments": {"to": ["a@b.c"], "subject": "s", "body": "b"}}}
+    mail = server.Mail(["Inbox"], [])
+    assert "error" in server.answer(mail, ask)
+    names = lambda m: {t["name"] for t in server.answer(m, {"method": "tools/list"})["result"]["tools"]}  # noqa: E731
+    assert names(mail) == set(server.TOOLS)
+    assert names(server.Mail(["Inbox"], [], True)) == set(server.TOOLS) | {"draft", "draft_reply"}
+
+
+def test_draft_script_cannot_send():
+    script = server.DRAFT
+    assert '"' not in script and script.isascii()
+    for word in ("Send", "Forward", "Respond", "Delete", "Move", "Display", "Copy", "Invoke", "iex", "Quit", "Attachments", "BCC"):
+        assert not re.search(rf"\b{word}", script, re.I), word
+    assert script.count(".Save()") == 1
+
+
+@windows
+def test_writer_through_llmc(llm, tmp_path, approve):  # noqa: F811
+    """Saving a draft asks, and shows who gets it and the text."""
+    start = tmp_path / "start.py"
+    start.write_text(
+        f"import sys\nsys.path.insert(0, {str(SERVER.parent)!r})\nimport outlook_server as s\n"
+        f"s.DRAFT = {fake(tmp_path, mailbox([]), REAL_DRAFT)!r}\ns.main()\n",
+        encoding="utf-8",
+    )
+    command = json.dumps([sys.executable, "-B", str(start), "--folder", "Inbox", "--drafts"])
+    write_user(tmp_path, f'[mcp.outlook]\ncommand = {command}\ntrust = ["folders", "search", "calendar"]')
+    shutil.copytree(SERVER.parent.parent / "agents", tmp_path / ".llmc" / "agents")
+    asked = approve("no", "yes")
+    draft = [("outlook_draft", {"to": ["ann@corp.example"], "subject": "Hi", "body": "See you Thursday"})]
+    (code, _, _), results = llm(draft, draft, "done", args=("ask", "go", "--agent", "outlook-writer"))
+    assert code == 0 and "NOT sent" in results[1] and len(saved(tmp_path)) == 1
+    assert len(asked) == 2 and "ann@corp.example" in str(asked[0]) and "See you Thursday" in str(asked[0])
 
 
 @windows
