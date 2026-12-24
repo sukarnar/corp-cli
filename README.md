@@ -232,7 +232,7 @@ command = ["program", "argument"]
 |---|---|
 | `command` | Program and arguments |
 | `env` | Extra environment variables, such as `{ TNS_ADMIN = 'C:\oracle\network' }` |
-| `read_only` | For Oracle SQLcl: allow only queries (see below) |
+| `read_only` | For Oracle SQLcl: allow only queries and `DESC`, `INFO`, `DDL` (see below) |
 | `connections` | Database connections the model may use; default: all |
 | `tools` | Offer only these tools; default: all |
 | `trust` | Tools that run without asking; default: none |
@@ -287,7 +287,7 @@ For everyday use, an agent that has only the database tools is safer than all to
 ```
 ---
 description: Answers questions from the Oracle database. Can only read.
-tools: oracle_list-connections, oracle_connect, oracle_run-sql
+tools: oracle_list-connections, oracle_connect, oracle_run-sql, oracle_run-sqlcl
 ---
 Connect to reporting_ro first. Look up table and column names in all_tables and
 all_tab_columns before you query them; never guess names. Limit results with
@@ -296,8 +296,9 @@ FETCH FIRST 50 ROWS ONLY. Show the query you used with your answer.
 
 **What `read_only = true` does**
 
-- Offers only `list-connections`, `connect`, `disconnect` and `run-sql`. `run-sqlcl` and tools `llmc` does not know stay hidden. SQLcl 26.3 renamed its tools (`connections_list`, `sql_run`, `sqlcl_run`); `llmc` accepts both and always shows the first names.
+- Offers only `list-connections`, `connect`, `disconnect`, `run-sql` and a limited `run-sqlcl`. Tools `llmc` does not know stay hidden. SQLcl 26.3 renamed its tools (`connections_list`, `sql_run`, `sqlcl_run`); `llmc` accepts both and always shows the first names.
 - Lets `run-sql` send only a single `SELECT` or `WITH` query. It refuses changes, PL/SQL, several statements, `FOR UPDATE`, sequences and Oracle's `DBMS_` and `UTL_` packages, apart from a few harmless functions.
+- Lets `run-sqlcl` send only `DESC name`, `INFO name` or `DDL name`, where the name may be `OWNER.NAME`. Names in double quotes and any further words, such as `SAVE file`, are refused, and so are all other SQLcl commands. `-R 4` turns `INFO` off, so `llmc` sends a query for the columns, keys and indexes instead. To hide these commands, leave `run-sqlcl` out of the `tools` setting.
 - Fills in the model name that SQLcl keeps in its records, instead of letting the model guess it.
 - Removes comments, including optimizer hints, and sends the query on one line. The approval shows exactly what is sent.
 

@@ -18,6 +18,40 @@ PACKAGES = re.compile(r"\b(?:DBMS|UTL|OWA|HTP|APEX|CTX|SDO|ORDS)_\w+|\b(?:HTTPUR
 HARMLESS = re.compile(
     r"\bDBMS_LOB\s*\.\s*(?:SUBSTR|GETLENGTH|INSTR)\b|\bDBMS_METADATA\s*\.\s*GET_DDL\b"
 )
+# The SQLcl commands that read_only allows, each with one plain object name. No
+# further words: "DDL t SAVE file" would write a file.
+COMMAND = re.compile(
+    r"\s*(DESC|DESCRIBE|INFO|DDL)[ \t]+((?:[A-Z][A-Z0-9_$#]*\.)?[A-Z][A-Z0-9_$#]*)\s*;?\s*",
+    re.I | re.A,
+)
+# INFO is turned off by SQLcl's own limits (-R 4), so llmc asks the same as a query.
+INFO = """
+select kind, name, detail from (
+select 1 grp, c.column_id pos, 'column' kind, c.column_name name,
+c.data_type || case when c.char_length > 0 then '(' || c.char_length || ')'
+when c.data_precision is not null then '(' || c.data_precision || ',' || c.data_scale || ')' end
+|| case when c.nullable = 'N' then ' not null' end detail
+from all_tab_columns c where c.owner = {owner} and c.table_name = {name}
+union all
+select 2, 0, case k.constraint_type when 'P' then 'primary key' when 'U' then 'unique key'
+else 'foreign key' end, k.constraint_name,
+listagg(kc.column_name, ', ') within group (order by kc.position)
+|| case when r.table_name is not null then ' -> ' || r.owner || '.' || r.table_name end
+from all_constraints k
+join all_cons_columns kc on kc.owner = k.owner and kc.constraint_name = k.constraint_name
+left join all_constraints r on r.owner = k.r_owner and r.constraint_name = k.r_constraint_name
+where k.owner = {owner} and k.table_name = {name} and k.constraint_type in ('P', 'U', 'R')
+group by k.constraint_type, k.constraint_name, r.owner, r.table_name
+union all
+select 3, 0, 'index', i.index_name,
+listagg(ic.column_name, ', ') within group (order by ic.column_position)
+|| case when i.uniqueness = 'UNIQUE' then ' (unique)' end
+from all_indexes i
+join all_ind_columns ic on ic.index_owner = i.owner and ic.index_name = i.index_name
+where i.table_owner = {owner} and i.table_name = {name}
+group by i.owner, i.index_name, i.uniqueness
+) order by grp, pos, name
+"""
 CLOSERS = {"[": "]", "{": "}", "(": ")", "<": ">"}
 
 
@@ -83,6 +117,19 @@ def _split(sql: str) -> tuple[str, str]:
         bare.append(f" {text[1:-1]} " if c == '"' and PACKAGES.search(text.upper()) else " '' ")
         i = end
     return "".join(clean).strip(), "".join(bare).strip()
+
+
+def read_only_command(text: str) -> tuple[str, str]:
+    """Return ("sqlcl", command) or ("sql", query) to send, or raise NotReadOnly."""
+    found = COMMAND.fullmatch(text)
+    if not found:
+        raise NotReadOnly("only DESC, INFO and DDL are allowed, with one object name")
+    word, name = found[1].upper(), found[2].upper()
+    if word != "INFO":
+        return "sqlcl", f"{'DDL' if word == 'DDL' else 'DESC'} {name}"
+    owner, _, table = name.rpartition(".")
+    owner = f"'{owner}'" if owner else "sys_context('USERENV', 'CURRENT_SCHEMA')"
+    return "sql", read_only(INFO.format(owner=owner, name=f"'{table}'"))
 
 
 def read_only(sql: str) -> str:

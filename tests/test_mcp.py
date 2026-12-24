@@ -13,7 +13,7 @@ from test_llmc import isolated, run  # noqa: F401
 from test_tools import approve, llm, work, write_user  # noqa: F401
 
 from llmc import cli, config, gui, mcp, tools
-from llmc.sqlguard import NotReadOnly, read_only
+from llmc.sqlguard import NotReadOnly, read_only, read_only_command
 
 FAKE = Path(__file__).with_name("fake_sqlcl.py")
 
@@ -116,6 +116,63 @@ def test_client_commands_cannot_start_a_line():
             pass
 
 
+@pytest.mark.parametrize(
+    "text,sent",
+    [
+        ("desc orders", "DESC ORDERS"),
+        ("DESCRIBE sales.orders;", "DESC SALES.ORDERS"),
+        (" ddl  Sales.emp$_1# ;\n", "DDL SALES.EMP$_1#"),
+    ],
+)
+def test_reading_commands_pass(text, sent):
+    assert read_only_command(text) == ("sqlcl", sent)
+
+
+def test_info_becomes_a_query():
+    kind, query = read_only_command("info sales.orders")
+    assert kind == "sql" and "= 'SALES'" in query and "= 'ORDERS'" in query
+    assert "\n" not in query and "{" not in query and read_only(query) == query
+    assert "CURRENT_SCHEMA" in read_only_command("info orders")[1]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "desc",
+        "ddl",
+        "delete from t",
+        "host whoami",
+        "!whoami",
+        "@evil.sql",
+        "ddl orders save out.sql",
+        "ddl orders table",
+        "ddl orders\nhost whoami",
+        "ddl orders; drop table t",
+        "ddl orders;;",
+        "ddl orders -- x",
+        "ddl\norders",
+        "info+ orders",
+        "info 'orders'",
+        "info orders' or '1'='1",
+        "info a.b.c",
+        "info t@link",
+        "desc &x",
+        'ddl "Orders"',
+        "ddl ordérs",
+        "ddl ſales",
+        "info",
+        "lb update",
+        "liquibase drop-all",
+        "script x.js",
+        "desc orders\x00",
+    ],
+)
+def test_other_commands_are_refused(text):
+    with pytest.raises(NotReadOnly):
+        read_only_command(text)
+
+
 # --- a server in the configuration ---
 
 
@@ -175,9 +232,11 @@ def test_read_only_round_trip(llm, oracle, tmp_path, monkeypatch):  # noqa: F811
     assert log()[-1] == {"end": True}  # closed down cleanly
     shown = {t["function"]["name"]: t["function"] for t in llm.srv.seen[0]["tools"]}
     names = [n for n in shown if n.startswith("oracle_")]
-    assert names == [f"oracle_{n}" for n in ("list-connections", "connect", "disconnect", "run-sql")]
+    assert names == [f"oracle_{n}" for n in ("list-connections", "connect", "disconnect", "run-sql", "run-sqlcl")]
     assert list(shown["oracle_run-sql"]["parameters"]["properties"]) == ["sql", "execution_type"]
     assert "READ-ONLY" in shown["oracle_run-sql"]["description"]
+    assert list(shown["oracle_run-sqlcl"]["parameters"]["properties"]) == ["sqlcl"]
+    assert "READ-ONLY" in shown["oracle_run-sqlcl"]["description"]
 
 
 @pytest.mark.parametrize(
@@ -189,6 +248,11 @@ def test_read_only_round_trip(llm, oracle, tmp_path, monkeypatch):  # noqa: F811
         ("oracle_run-sql", {"command": "delete from orders"}),
         ("oracle_run-sql", {"sql": ["delete from orders"]}),
         ("oracle_run-sqlcl", {"sqlcl": "delete from orders"}),
+        ("oracle_run-sqlcl", {"sqlcl": "lb drop-all"}),
+        ("oracle_run-sqlcl", {"sqlcl": ["ddl orders"]}),
+        ("oracle_run-sqlcl", {"sql": "delete from orders"}),
+        ("oracle_run-sqlcl", {"sqlcl": "ddl orders", "sql": "delete from orders"}),
+        ("oracle_run-sqlcl", {}),
     ],
 )
 def test_writes_never_reach_the_server(llm, oracle, approve, call):  # noqa: F811
@@ -203,6 +267,28 @@ def test_asks_and_shows_what_will_be_sent(llm, oracle, approve):  # noqa: F811
     asked = approve("no")
     llm([sql("select 1 -- harmless\nfrom dual")], "ok")
     assert "select 1  from dual" in asked[0][1] and calls(log) == []
+
+
+@pytest.mark.parametrize("mode,names", [("", ("run-sqlcl", "run-sql")), ("26.3", ("sqlcl_run", "sql_run"))])
+def test_reading_commands_reach_the_server(llm, oracle, approve, mode, names):  # noqa: F811
+    log = oracle(mode=mode)
+    asked = approve("yes", "yes")
+    script = [("oracle_run-sqlcl", {"sqlcl": t}) for t in ("ddl orders", "info orders")]
+    _, results = llm(script, "ok")
+    assert results == [f"ran {n}" for n in names]
+    (one, ddl), (two, info) = calls(log)
+    assert (one, two) == names and ddl == {"sqlcl": "DDL ORDERS"} and list(info) == ["sql"]
+    assert "DDL ORDERS" in asked[0][1] and info["sql"] in asked[1][1]  # shows what is sent
+    if not mode:
+        assert labels(log)[1] == ("test-model", "llmc")
+
+
+def test_unknown_argument_name_hides_the_commands(oracle):
+    oracle()
+    server = mcp.Hub(config.load()).servers["oracle"]
+    odd = {"name": "run-sqlcl", "inputSchema": {"properties": {"script": {"type": "string"}}}}
+    server.tools = [{"name": "run-sql", "inputSchema": {"properties": {"sql": {}}}}, odd]
+    assert [t["name"] for t in server.offered()] == ["run-sql"]
 
 
 def test_trusted_tools_run_without_asking(llm, oracle):  # noqa: F811
@@ -305,7 +391,7 @@ def test_mcp_command_and_config_show(run, oracle):  # noqa: F811
     oracle('read_only = true\ntrust = ["connect"]\nenv = { PW = "hunter2" }')
     code, out, _ = run("mcp")
     assert code == 0 and "oracle: running, read-only" in out
-    assert "run-sqlcl" not in out and "runs without asking" in out
+    assert "oracle_run-sqlcl" in out and "runs without asking" in out
     assert "hunter2" not in run("config", "show")[1]
     oracle("tools = ['nope']")
     code, out, err = run("mcp")

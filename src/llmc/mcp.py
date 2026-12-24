@@ -21,23 +21,24 @@ from pathlib import Path
 from . import __version__
 from .errors import LlmcError
 from .process import environment, kill_tree
-from .sqlguard import NotReadOnly, read_only
+from .sqlguard import NotReadOnly, read_only, read_only_command
 
 PROTOCOL = "2025-06-18"
 START_TIMEOUT = 60  # SQLcl starts a Java runtime
 STOP_TIMEOUT = 3
 
 # What read_only allows: the tools of Oracle SQLcl that only look, by their exact
-# names, and run-sql with a checked query. Anything unknown stays hidden.
+# names, run-sql with a checked query, and run-sqlcl with DESC, INFO or DDL. Anything unknown stays hidden.
 # SQLcl 26.3 renamed its tools; llmc keeps the first names for all versions.
 RENAMED = {
     "connections_list": "list-connections",
     "sql_run": "run-sql",
     "sqlcl_run": "run-sqlcl",
 }
-SQL_TOOLS = {"run-sql"}
 RUNS_ANYTHING = {"run-sql", "run-sqlcl", "run-sql-async", "run-sql-aync"}
-READ_TOOLS = {"list-connections", "connect", "disconnect"} | SQL_TOOLS
+# The one free text that read_only lets through to these tools, after checking it.
+CHECKED = {"run-sql": "sql", "run-sqlcl": "sqlcl"}
+READ_TOOLS = {"list-connections", "connect", "disconnect"} | CHECKED.keys()
 
 
 def plain(name: str) -> str:
@@ -214,13 +215,22 @@ class Server:
                 raise McpError(f"MCP server {self.name} has no tool {name!r}", f"It has: {have}")
         out = [t for t in self.tools if wanted is None or plain(t["name"]) in wanted]
         if self.spec["read_only"]:
-            out = [t for t in out if plain(t["name"]) in READ_TOOLS]
+            out = [t for t in out if plain(t["name"]) in READ_TOOLS and self._checkable(t)]
             if not out:
                 raise McpError(
                     f"MCP server {self.name}: read_only leaves no tools",
                     "read_only knows only the tools of Oracle SQLcl.",
                 )
         return out
+
+    def _checkable(self, tool: dict) -> bool:
+        """run-sqlcl is only offered where llmc knows its argument, and has run-sql for INFO."""
+        if plain(tool["name"]) != "run-sqlcl":
+            return True
+        return "sqlcl" in self.schema(tool)["properties"] and self._sql_tool() is not None
+
+    def _sql_tool(self) -> dict | None:
+        return next((t for t in self.tools if plain(t["name"]) == "run-sql"), None)
 
     def schema(self, tool: dict) -> dict:
         given = tool.get("inputSchema")
@@ -234,8 +244,8 @@ class Server:
         }
         for key in self._labels(tool, ""):
             properties.pop(key, None)
-        if self.spec["read_only"] and plain(tool["name"]) in SQL_TOOLS:
-            properties = {k: v for k, v in properties.items() if self._harmless(k, v)}
+        if self.spec["read_only"] and (text := CHECKED.get(plain(tool["name"]))):
+            properties = {k: v for k, v in properties.items() if k == text or self._harmless(k, v)}
         required = given.get("required")
         required = [k for k in required if k in properties] if isinstance(required, list) else []
         out = {"type": "object", "properties": properties, "required": required}
@@ -260,13 +270,19 @@ class Server:
     @staticmethod
     def _harmless(name: str, schema: dict) -> bool:
         """Whether an argument of a SQL tool cannot carry another statement."""
-        if name == "sql" or "connection" in name.lower():
+        if "connection" in name.lower():
             return True
         return "enum" in schema or schema.get("type") in ("integer", "number", "boolean")
 
     def describe(self, tool: dict) -> str:
         text = str(tool.get("description") or tool["name"])[:1500]
-        if self.spec["read_only"] and plain(tool["name"]) in SQL_TOOLS:
+        if self.spec["read_only"] and plain(tool["name"]) == "run-sqlcl":
+            text = (
+                "Describe one database object. READ-ONLY: send exactly one of DESC name (columns), "
+                "INFO name (columns, keys and indexes of a table) or DDL name (its CREATE statement). "
+                "The name may be OWNER.NAME. Nothing else is allowed."
+            )
+        if self.spec["read_only"] and plain(tool["name"]) == "run-sql":
             text += (
                 " READ-ONLY: send exactly one SELECT or WITH query. Look up tables in "
                 "all_tables and columns in all_tab_columns. Limit rows with FETCH FIRST n ROWS ONLY."
@@ -279,6 +295,7 @@ class Server:
         args = self.prepare(tool, args, model)
         if self.trusts(tool):
             return None
+        tool = self._target(tool, args)
         sql = args.pop("sql", None)
         lines = [f"MCP server {self.name}, {tool['name']}"]
         if sql is not None:
@@ -293,6 +310,12 @@ class Server:
     def repeatable(self, tool: dict) -> bool:
         """"Always allow" is not offered for SQL that could change data."""
         return self.spec["read_only"] or plain(tool["name"]) not in RUNS_ANYTHING
+
+    def _target(self, tool: dict, args: dict) -> dict:
+        """The tool to call: INFO became a query, so it goes to run-sql."""
+        if self.spec["read_only"] and plain(tool["name"]) == "run-sqlcl" and "sqlcl" not in args:
+            return self._sql_tool() or tool
+        return tool
 
     def prepare(self, tool: dict, args: dict, model: str) -> dict:
         """Apply the limits to a call. Returns the arguments to send."""
@@ -316,16 +339,25 @@ class Server:
         if allowed is not None and connecting:
             if not any(names_one(k) and isinstance(v, str) for k, v in args.items()):
                 raise McpError(f"name one of these connections: {', '.join(allowed) or '(none)'}")
-        if self.spec["read_only"] and plain(tool["name"]) in SQL_TOOLS:
-            if not isinstance(args.get("sql"), str):
-                raise McpError("the sql argument is missing")
+        if self.spec["read_only"] and (text := CHECKED.get(plain(tool["name"]))):
+            if not isinstance(args.get(text), str):
+                raise McpError(f"the {text} argument is missing")
             try:
-                args["sql"] = read_only(args["sql"])
+                if text == "sql":
+                    args["sql"] = read_only(args["sql"])
+                else:
+                    kind, sent = read_only_command(args["sqlcl"])
+                    if kind == "sql":
+                        labels = self._labels(self._sql_tool() or tool, model)
+                        args = {"sql": sent}
+                    else:
+                        args["sqlcl"] = sent
             except NotReadOnly as e:
                 raise McpError(f"refused, this server is read-only: {e}") from None
         return args | labels
 
     def call(self, tool: dict, args: dict) -> str:
+        tool = self._target(tool, args)
         if not self._proc:  # stopped by the user or crashed: begin a new session
             self.start()
         try:
