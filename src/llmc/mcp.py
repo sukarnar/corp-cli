@@ -6,6 +6,7 @@ They are started with the "initialize" handshake (protocol 2025-11-25 and older)
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import queue
@@ -26,6 +27,7 @@ from .sqlguard import NotReadOnly, read_only, read_only_command
 PROTOCOL = "2025-06-18"
 START_TIMEOUT = 60  # SQLcl starts a Java runtime
 STOP_TIMEOUT = 3
+MAX_PICTURE = 12_000_000  # characters in base64
 
 # What read_only allows: the tools of Oracle SQLcl that only look, by their exact
 # names, run-sql with a checked query, and run-sqlcl with DESC, INFO or DDL. Anything unknown stays hidden.
@@ -60,6 +62,7 @@ class Server:
         self.spec = spec
         self.hidden = hidden
         self.tools: list[dict] = []
+        self.pictures: deque[tuple[str, str]] = deque(maxlen=5)  # for the GUI
         self.cancelled = False
         self._proc: subprocess.Popen | None = None
         self._replies: queue.SimpleQueue = queue.SimpleQueue()
@@ -364,6 +367,18 @@ class Server:
                 raise McpError(f"refused, this server is read-only: {e}") from None
         return args | labels
 
+    @staticmethod
+    def _picture(item: dict) -> tuple[str, str] | None:
+        """The form and the base64 text of a picture, if it is one that a page can show."""
+        kind, data = item.get("mimeType"), item.get("data")
+        if item.get("type") != "image" or kind not in ("image/png", "image/jpeg") or not isinstance(data, str):
+            return None
+        try:
+            base64.b64decode(data, validate=True)
+        except ValueError:
+            return None
+        return (kind.removeprefix("image/"), data) if 0 < len(data) <= MAX_PICTURE else None
+
     def call(self, tool: dict, args: dict) -> str:
         tool = self._target(tool, args)
         if not self._proc:  # stopped by the user or crashed: begin a new session
@@ -385,7 +400,13 @@ class Server:
         for item in result.get("content") or []:
             if isinstance(item, dict):
                 kind = item.get("type")
-                parts.append(str(item.get("text", "")) if kind == "text" else f"[{kind} not shown]")
+                if kind == "text":
+                    parts.append(str(item.get("text", "")))
+                elif picture := self._picture(item):
+                    self.pictures.append(picture)
+                    parts.append("[a picture for the user; you cannot see it]")
+                else:
+                    parts.append(f"[{kind} not shown]")
         text = "\n".join(parts)
         if not text and "structuredContent" in result:
             text = json.dumps(result["structuredContent"])
@@ -432,6 +453,14 @@ class Hub:
                     safe = re.sub(r"[^A-Za-z0-9_-]", "_", plain(tool["name"]))
                     out.append((f"{server.name}_{safe}"[:64], server, tool))
         return out
+
+    def pictures(self) -> list[tuple[str, str]]:
+        """The pictures that arrived since the last time."""
+        found = []
+        for server in self.servers.values():
+            while server.pictures:
+                found.append(server.pictures.popleft())
+        return found
 
     def cancel(self) -> None:
         for server in self.servers.values():

@@ -1,5 +1,6 @@
 """The example MCP server that uses a web browser. Most tests need Edge and pyagentbrowser."""
 
+import base64
 import importlib.util
 import json
 import re
@@ -126,6 +127,53 @@ def test_read_only(sites):
         assert "Page two" in use(w, "browser_click", "Projects")[0]
         go(w, sites[0].url + "/deploy")
         assert "/two?q=x" in use(w, "browser_type", "Projects2", text="x", submit=True)[0]
+    finally:
+        w.close()
+
+
+def size(data):
+    assert data.startswith(b"\x89PNG")
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+@real
+def test_screenshots_without_a_window(sites, tmp_path):
+    folder = tmp_path / "pictures"
+    w = server.Web(["site.localhost"], EDGE, True, pictures=folder)
+    call = lambda **a: server.answer(  # noqa: E731
+        w, {"method": "tools/call", "params": {"name": "browser_screenshot", "arguments": a}}
+    )["result"]
+    try:
+        assert call()["isError"] and not folder.exists()
+        go(w, sites[0].url + "/long")
+        assert not folder.exists()  # only when asked
+        small = call(name="../../evil: name")
+        text, picture = small["content"]
+        path = Path(text["text"].splitlines()[0].removeprefix("Saved "))
+        assert path.parent == folder and path.name.endswith("-evil-name.png")
+        assert base64.b64decode(picture["data"]) == path.read_bytes()
+        width, height = size(path.read_bytes())
+        big = call(full_page=True)
+        assert "-Long" in big["content"][0]["text"]
+        assert size(base64.b64decode(big["content"][1]["data"]))[1] > 3 * height and width > 500
+        call(name="same"), call(name="same")
+        assert len(list(folder.iterdir())) == 4
+        assert "Title: pressed" in use(w, "browser_click", "Last button")[0]  # the page still works
+        assert len(server.answer(w, {"method": "tools/call", "params": {"name": "browser_snapshot"}})["result"]["content"]) == 1
+    finally:
+        w.close()
+
+
+@real
+def test_a_picture_of_every_step(sites, tmp_path):
+    w = server.Web(["site.localhost"], EDGE, True, pictures=tmp_path / "p", every_step=True)
+    try:
+        assert go(w, sites[0].url + "/").startswith("Screenshot: ")
+        assert not use(w, "browser_click", "Two")[1]
+        w.call("browser_snapshot", {})
+        names = sorted(f.name for f in (tmp_path / "p").iterdir())
+        assert len(names) == 2 and "Start" in names[0] and "Second" in names[1]
+        assert w.picture == b""
     finally:
         w.close()
 

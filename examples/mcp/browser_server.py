@@ -3,11 +3,13 @@
     python browser_server.py --allow example.com *.example.org
 
 Only the sites after --allow can be reached, also by what a page loads itself.
+Screenshots are saved as pictures, by default in ~/.llmc/screenshots.
 --read-only and --never-use limit what can be clicked and typed; the model cannot change that.
 Every session starts without your sign-ins, and is forgotten at the end.
 """
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -42,6 +44,8 @@ ONE_TAB = """(() => {
 })()"""
 
 TEMP = tempfile.gettempdir()
+PICTURES = Path.home() / ".llmc" / "screenshots"
+MAX_PICTURE = 4_000_000  # bytes; larger ones are saved, but not sent to the chat
 PART = 15_000  # characters of a page in one answer; llmc cuts off after 20,000
 TEXT = {"type": "string"}
 TARGET = {"type": "string", "description": "The ref of the element on the latest page, such as e11"}
@@ -82,6 +86,15 @@ TOOLS = {
         {"text": TEXT, "time": {"type": "number", "description": "Seconds, at most 30"}},
         [],
     ),
+    "browser_screenshot": (
+        "Save a picture of the open page for the user, and return the name of its file. "
+        "You cannot see the picture; use browser_snapshot to read the page.",
+        {
+            "name": {"type": "string", "description": "A short name for the file, such as login-page"},
+            "full_page": {"type": "boolean", "description": "The whole page, not only the part in the window"},
+        },
+        [],
+    ),
     "browser_close": ("Close the browser.", {}, []),
 }
 
@@ -94,6 +107,8 @@ LOOK_NAMES = {
 SEARCH_WORDS = ("search", "filter", "find")
 # A click inside one of these is a click on it.
 CLICKABLE = r"\s*- (button|link|menuitem\w*|option|checkbox|radio|switch|tab|treeitem)\b"
+
+STEPS = {"browser_navigate", "browser_navigate_back", "browser_click", "browser_type", "browser_wait_for"}
 
 
 class Problem(Exception):
@@ -212,7 +227,12 @@ class Web:
         read_only: bool = False,
         may_use: tuple[str, ...] = (),
         never_use: tuple[str, ...] = (),
+        pictures: Path = PICTURES,
+        every_step: bool = False,
     ):
+        self.pictures = pictures
+        self.every_step = every_step
+        self.picture = b""  # for the chat, from the latest call
         self.sites = sites
         self.read_only = read_only
         self.may_use = may_use
@@ -455,14 +475,46 @@ class Web:
             time.sleep(min(max(seconds, 0), 30) if isinstance(seconds, (int, float)) else 1)
         return self.page()
 
+    def browser_screenshot(self, args: dict) -> str:
+        if not self.browser:
+            raise Problem("no page is open; use browser_navigate first")
+        note = self.question()
+        url = self.browser.page.url()
+        if not is_allowed(url, self.sites):
+            raise Problem(f"{note}{url} is not on an allowed site. {self.sites_text()}")
+        path = self.save_picture(str(args.get("name") or ""), args.get("full_page") is True)
+        if path.stat().st_size <= MAX_PICTURE:
+            self.picture = path.read_bytes()
+        return f"{note}Saved {path}\nAddress: {url}"
+
+    def save_picture(self, name: str = "", full_page: bool = False) -> Path:
+        """The model chooses only a part of the name, never the folder."""
+        name = re.sub(r"[^\w-]+", "-", name or self.browser.page.title()).strip("-_")[:60] or "page"
+        self.pictures.mkdir(parents=True, exist_ok=True)
+        start = f"{time.strftime('%Y%m%d-%H%M%S')}-{name}"
+        path = self.pictures / f"{start}.png"
+        number = 2
+        while path.exists():
+            path = self.pictures / f"{start}-{number}.png"
+            number += 1
+        self.browser.page.capture.screenshot(path, full_page=full_page, format="png")
+        return path
+
     def browser_close(self, args: dict) -> str:
         self.close()
         return "The browser is closed."
 
     def call(self, name: str, args: dict) -> tuple[str, bool]:
         """Run a tool. Returns its text, and whether it failed."""
+        self.picture = b""
         try:
-            return getattr(self, name)(args), False
+            text = getattr(self, name)(args)
+            if self.every_step and name in STEPS:
+                try:
+                    text = f"Screenshot: {self.save_picture()}\n{text}"
+                except Exception as e:
+                    text = f"No screenshot: {type(e).__name__}: {e}\n{text}"
+            return text, False
         except Problem as e:
             return str(e), True
         except Exception as e:
@@ -501,7 +553,11 @@ def answer(web: Web, message: dict) -> dict:
         return {"result": {"tools": tools}}
     if method == "tools/call" and params.get("name") in TOOLS:
         text, failed = web.call(params["name"], params.get("arguments") or {})
-        return {"result": {"content": [{"type": "text", "text": text}], "isError": failed}}
+        content = [{"type": "text", "text": text}]
+        if web.picture:
+            data = base64.b64encode(web.picture).decode()
+            content.append({"type": "image", "mimeType": "image/png", "data": data})
+        return {"result": {"content": content, "isError": failed}}
     return {"error": {"code": -32601, "message": f"not supported: {method} {params.get('name', '')}"}}
 
 
@@ -525,6 +581,8 @@ def main() -> None:
         metavar="WORDS",
         help="refuse every button, link or field whose name contains this",
     )
+    parser.add_argument("--pictures", type=Path, default=PICTURES, metavar="FOLDER", help="where screenshots go")
+    parser.add_argument("--every-step", action="store_true", help="save a screenshot after every step")
     parser.add_argument("--headless", action="store_true", help="do not show the window")
     parser.add_argument("--browser", default=find_edge(), help="path of Edge or Chrome")
     args = parser.parse_args()
@@ -539,7 +597,14 @@ def main() -> None:
     except ImportError as e:
         sys.exit(f"{e}. Install it: {sys.executable} -m pip install pyagentbrowser==0.45.1")
     web = Web(
-        args.allow, args.browser, args.headless, args.read_only, tuple(args.may_use), tuple(args.never_use)
+        args.allow,
+        args.browser,
+        args.headless,
+        args.read_only,
+        tuple(args.may_use),
+        tuple(args.never_use),
+        Path(os.path.expandvars(args.pictures)).expanduser().resolve(),
+        args.every_step,
     )
     try:
         for line in sys.stdin.buffer:

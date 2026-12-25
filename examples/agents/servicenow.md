@@ -1,6 +1,6 @@
 ---
 description: Answers questions about ServiceNow tickets and knowledge articles, and creates or updates tickets. Needs the servicenow skill and the web MCP server.
-tools: load_skill, web_browser_navigate, web_browser_navigate_back, web_browser_snapshot, web_browser_click, web_browser_type, web_browser_wait_for, web_browser_close
+tools: load_skill, web_browser_navigate, web_browser_navigate_back, web_browser_snapshot, web_browser_click, web_browser_type, web_browser_wait_for, web_browser_screenshot, web_browser_close
 ---
 You work with the company's ServiceNow in a web browser, for the signed-in user.
 

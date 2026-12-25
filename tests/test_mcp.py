@@ -534,3 +534,37 @@ def test_the_chat_says_why_a_server_is_missing(tmp_path, work):  # noqa: F811
         assert "does not offer it" in tools.Toolbox(cfg, {}).call("web_x", "{}")[1]
     finally:
         hub.close()
+
+
+PICTURE_SERVER = """
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    r = {"initialize": {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {}},
+         "tools/list": {"tools": [{"name": "shot", "inputSchema": {"type": "object", "properties": {}}}]},
+         "tools/call": {"content": [{"type": "text", "text": "Saved x.png"},
+            {"type": "image", "mimeType": "image/png", "data": "iVBORw=="},
+            {"type": "image", "mimeType": "image/svg+xml", "data": "iVBORw=="},
+            {"type": "image", "mimeType": "image/png", "data": "<b>"}]}}[m["method"]]
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"""
+
+
+def test_pictures_go_to_the_gui_and_not_to_the_model(tmp_path, work):  # noqa: F811
+    command = json.dumps([sys.executable, "-c", PICTURE_SERVER])
+    write_user(tmp_path, f'[mcp.web]\ncommand = {command}\ntrust = ["shot"]')
+    cfg = config.load()
+    hub = mcp.Hub(cfg)
+    hub.start()
+    try:
+        session = gui.Session(cfg, {}, (), {}, hub=hub)
+        status, text = session.box.call("web_shot", "{}")
+        assert status == "ok" and "Saved x.png" in text and "cannot see it" in text and "iVBOR" not in text
+        assert text.count("not shown") == 2
+        session._show_tool("tool_done", ({"id": "1", "name": "web_shot", "arguments": "{}"}, status, text))
+        [shown] = [e for e in session.log if e["type"] == "image"]
+        assert shown["kind"] == "png" and shown["data"] == "iVBORw==" and "web_shot" in shown["about"]
+        assert hub.pictures() == []
+    finally:
+        hub.close()

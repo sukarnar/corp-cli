@@ -22,6 +22,7 @@ Do everything in FlexDeploy yourself, with these tools. Do not answer from memor
 | Fill in a field, search, choose from a list | web_browser_type with `target`, `element` and `text`; add `submit` true to press Enter in a search field, never in a request form |
 | Wait for the page | web_browser_wait_for with `text` or `time` |
 | Go back | web_browser_navigate_back |
+| Save a picture of the page, only if the user wants one | web_browser_screenshot with `name`; `full_page` true for the whole page |
 
 `target` is the ref from the latest page, such as e11. `element` is the name in quotes next to it, copied exactly. Every tool returns the page as it is afterwards, with new refs, so use only those. If a tool reports that the page has changed, use the page it returns and try again. If a site is not allowed, tell the user its name: they have to add it after `--allow` in the configuration file.
 

@@ -488,6 +488,22 @@ command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow",
 - The browser starts without your sign-ins and forgets everything at the end. Password fields are refused, questions such as "Delete it?" are answered with Cancel, and downloads are deleted.
 - What the pages show goes to your LLM server. Long pages come in parts of 15,000 characters.
 
+#### Take screenshots
+
+Ask for one in the chat: "Open https://example.com and take a screenshot of the whole page." The agent uses `browser_screenshot`, which saves a PNG file in `~/.llmc/screenshots` and shows the picture in the GUI. It works with and without `--headless`. These options go into `command`, after the sites:
+
+| Option | Meaning |
+|---|---|
+| `"--headless"` | Do not show the browser window |
+| `"--every-step"` | Also save a picture after every page opened, click and entry, for example as evidence of a test. These appear only in the folder, not in the chat |
+| `"--pictures", 'C:\work\evidence'` | Save them in this folder |
+
+- With `--headless` you cannot sign in, because there is no window. For FlexDeploy, ServiceNow and other sites with a sign-in, leave it out; screenshots work the same.
+- Each screenshot asks first. To allow them without asking, add `trust = ["browser_screenshot"]` to `[mcp.web]`.
+- The model does not see the pictures, only the text of the page.
+- Pictures show whatever is on the page. They are not encrypted and never deleted for you, and those shown in the GUI are also in the saved chat.
+- If the agent reports an unknown tool, copy both `browser_server.py` and the agent file again.
+
 #### Limit what it may click
 
 These options go into `command`, after the sites. The server enforces them, so the model cannot get around them by misunderstanding its instructions, and "always allow" does not lift them:

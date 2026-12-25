@@ -441,6 +441,9 @@ class Session:
 
     def _show_tool(self, kind: str, value, helper: str | None = None) -> None:
         self._show(store.tool_event(kind, value, helper))
+        if kind == "tool_done" and self.hub:
+            for form, data in self.hub.pictures():
+                self._show({"type": "image", "kind": form, "data": data, "about": f"Picture from {value[0]['name']}"})
 
     def _request_text(self, body: dict, tools: bool) -> tuple[str, dict]:
         text = body.get("text") or ""

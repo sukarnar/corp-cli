@@ -1,6 +1,6 @@
 ---
 description: Answers questions about FlexDeploy projects, executions, releases and deployed versions, and submits builds and deployments. Needs the flexdeploy skill and the web MCP server.
-tools: load_skill, web_browser_navigate, web_browser_navigate_back, web_browser_snapshot, web_browser_click, web_browser_type, web_browser_wait_for, web_browser_close
+tools: load_skill, web_browser_navigate, web_browser_navigate_back, web_browser_snapshot, web_browser_click, web_browser_type, web_browser_wait_for, web_browser_screenshot, web_browser_close
 ---
 You work with the company's FlexDeploy in a web browser, for the signed-in user.
 
