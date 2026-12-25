@@ -485,7 +485,7 @@ command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow",
 
 - Only the sites after `--allow` can be reached, also by links, redirects and what a page loads itself. If a page looks incomplete, its text names the sites that were left out.
 - **Read each approval.** A web page can contain text that tries to mislead the model. The server checks that `element` is the real name of what gets clicked, but a page chooses its own names.
-- The browser starts without your sign-ins and forgets everything at the end. Password fields are refused, questions such as "Delete it?" are answered with Cancel, and downloads are deleted.
+- The browser starts without your sign-ins and forgets everything at the end. Password fields are refused, and card fields if the page marks them as such; questions such as "Delete it?" are answered with Cancel, and downloads are deleted.
 - What the pages show goes to your LLM server. Long pages come in parts of 15,000 characters.
 
 #### Take screenshots
@@ -608,6 +608,38 @@ Copy-Item -Recurse -Force examples\skills\flexdeploy "$HOME\.llmc\skills\"
 - The approval of the last click only says "Submit". Compare the project, version and environment in the browser window before you say yes.
 - It cannot read logs that FlexDeploy only offers as a download. Download the log and attach it to the chat.
 - The steps follow the FlexDeploy 9.0 documentation. If your version names things differently, write that under "Notes" in the skill.
+
+### Example: trips on Kayak and Expedia
+
+The [travel agent](examples/agents/travel.md) compares flights, hotels and rental cars on Kayak and Expedia, and prepares a booking on Expedia up to the payment. You enter the travelers and the payment, and book. The steps are in a [skill](examples/skills/travel/SKILL.md).
+
+**Read this first:** the terms of both sites forbid automated tools without their permission ([Kayak](https://www.kayak.com/terms-of-use), [Expedia](https://www.expedia.com/lp/b/terms-of-service)), and Expedia's allow only personal, non-commercial use. They may block the browser or your account. Whether to use this is your decision; for business trips, ask your company's travel team first. The skill was written without trying it on the two sites, for this reason.
+
+**1. Set up the browser server** as in [its example](#example-a-web-browser), then copy the agent and the skill from the `llmc` repo folder. Copy `browser_server.py` again if you have an older one; it now refuses card fields:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.llmc\skills" | Out-Null
+Copy-Item examples\mcp\browser_server.py "$HOME\.llmc\browser\"
+Copy-Item examples\agents\travel.md "$HOME\.llmc\agents\"
+Copy-Item -Recurse -Force examples\skills\travel "$HOME\.llmc\skills\"
+```
+
+**2. Write your usual airport, currency and preferences** in the first section of `~/.llmc/skills/travel/SKILL.md`.
+
+**3. Allow the sites** in the `[mcp.web]` section, next to the ones you already have, and rule out the buttons that book. Do not use `--headless`:
+
+```toml
+command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow", "*.kayak.com", "*.r9cdn.net", "*.expedia.com", "*.travel-assets.com", "--never-use", "Complete Booking", "Book Now", "Pay Now", "Place Order", "Confirm Booking"]
+```
+
+**4. Use it in a chat,** `llmc chat --agent travel` or the GUI: "Find a return flight from Boston to Denver, March 9 to 12, 2027, one adult, at most one stop."
+
+- **The last click is yours.** The agent is told never to book, and `--never-use` enforces it for the names you list. If the site names its button differently, add that name. Do not set `trust` for `web_browser_click`.
+- If a robot check appears, the agent stops. Solve it yourself or search in your own browser; the skill does not try to get around it.
+- The payment page may need sites that are not allowed, and then looks incomplete. Book in your own browser instead, with the summary from the chat.
+- Kayak sells nothing itself. For an offer there, the agent gives you the seller and the details.
+- Do not write card or passport numbers in the chat. They would go to your LLM server and into the saved chat.
+- Prices change quickly. Only the total on the payment page counts.
 
 ### Example: prepare a release
 

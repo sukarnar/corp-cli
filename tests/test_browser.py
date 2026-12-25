@@ -71,7 +71,8 @@ def test_allow_is_required():
 
 
 def test_agents_name_every_tool():
-    for agent, more in (("browser", set()), ("servicenow", {"load_skill"}), ("flexdeploy", {"load_skill"})):
+    site_agents = [(name, {"load_skill"}) for name in ("servicenow", "flexdeploy", "travel")]
+    for agent, more in (("browser", set()), *site_agents):
         text = (SERVER.parent.parent / "agents" / f"{agent}.md").read_text(encoding="utf-8")
         listed = text.split("tools: ")[1].split("\n")[0].split(", ")
         assert set(listed) == {f"web_{name}" for name in server.TOOLS} | more
@@ -217,8 +218,9 @@ def test_an_address_instead_of_a_site():
     assert done.returncode == 2 and b"such as deploy.corp.example" in done.stderr
 
 
-def test_flexdeploy_skill_names_real_tools():
-    text = (SERVER.parent.parent / "skills" / "flexdeploy" / "SKILL.md").read_text(encoding="utf-8")
+@pytest.mark.parametrize("skill", ["flexdeploy", "travel"])
+def test_skill_names_real_tools(skill):
+    text = (SERVER.parent.parent / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
     assert set(re.findall(r"web_(browser_\w+)", text)) == set(server.TOOLS)
 
 
@@ -234,6 +236,7 @@ PAGES = {
         <button onclick="window.open('/two')">Popup</button>
         <button onclick="document.title = confirm('Delete it?')">Remove</button>
         <label>Name <input id=n></label><label>Secret <input type=password></label>
+        <label>Card number <input autocomplete="billing cc-number"></label><label>Code <input autocomplete=cc-csc></label>
         <select aria-label=Size><option>small<option>large</select>
         <form action=/two><input aria-label=Search name=q></form>
         <div style=cursor:pointer onclick="document.title='card'">Card</div>
@@ -340,11 +343,14 @@ def test_reads_and_clicks(web, sites):
 
 
 @real
-def test_types_but_not_passwords(web, sites):
+def test_types_but_not_passwords_or_cards(web, sites):
     go(web, sites[0].url + "/")
     assert "Ann" in use(web, "browser_type", "Name", text="Ann")[0]
     text, failed = use(web, "browser_type", "Secret", text="hunter2")
     assert failed and "passwords" in text
+    for field in ("Card number", "Code"):
+        text, failed = use(web, "browser_type", field, text="4111")
+        assert failed and "card details" in text
     use(web, "browser_type", "Size", text="large")
     assert web.browser.page.evaluate("document.querySelector('select').value") == "large"
     text, failed = use(web, "browser_type", "Search", text="cat", submit=True)
@@ -483,6 +489,7 @@ def test_works_through_llmc(llm, sites, tmp_path):  # noqa: F811
     [
         ("servicenow", "Before you save", "/incident_list.do?sysparm_query=number=INC0010001", "VPN is slow"),
         ("flexdeploy", "Before you submit", "/two", "Page two"),
+        ("travel", "Before the user pays", "/two", "Page two"),
     ],
 )
 def test_site_agent_through_llmc(llm, sites, tmp_path, agent, rule, path, seen):  # noqa: F811

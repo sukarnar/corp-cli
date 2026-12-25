@@ -72,7 +72,7 @@ TOOLS = {
     ),
     "browser_type": (
         "Replace the text of a field, or choose an option of a list, and return the page. "
-        "Password fields are refused.",
+        "Fields for passwords and card details are refused.",
         {
             "target": TARGET,
             "element": ELEMENT,
@@ -455,6 +455,8 @@ class Web:
         kinds = f"{element.attribute('type')} {element.attribute('autocomplete')}".lower()
         if "password" in kinds or "one-time-code" in kinds:
             raise Problem("passwords and codes are for the user to type, never for you")
+        if re.search(r"\bcc-(number|csc|exp)", kinds):
+            raise Problem("card details are for the user to type, never for you")
         try:
             element.fill(text)
         except FormRefusedError:
