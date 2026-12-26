@@ -370,6 +370,7 @@ command = ["program", "argument"]
 | `command` | Program and arguments |
 | `env` | Extra environment variables, such as `{ TNS_ADMIN = 'C:\oracle\network' }` |
 | `read_only` | For Oracle SQLcl: allow only queries and `DESC`, `INFO`, `DDL` (see below) |
+| `plans` | With `read_only`: also allow execution plans, [see below](#oracle-database-read-only); default: false |
 | `connections` | Database connections the model may use; default: all |
 | `tools` | Offer only these tools; default: all |
 | `trust` | Tools that run without asking; default: none |
@@ -436,6 +437,7 @@ FETCH FIRST 50 ROWS ONLY. Show the query you used with your answer.
 - Offers only `list-connections`, `connect`, `disconnect`, `run-sql` and a limited `run-sqlcl`. Tools `llmc` does not know stay hidden. SQLcl 26.3 renamed its tools (`connections_list`, `sql_run`, `sqlcl_run`); `llmc` accepts both and always shows the first names.
 - Lets `run-sql` send only a single `SELECT` or `WITH` query. It refuses changes, PL/SQL, several statements, `FOR UPDATE`, sequences and Oracle's `DBMS_` and `UTL_` packages, apart from a few harmless functions.
 - Lets `run-sqlcl` send only `DESC name`, `INFO name` or `DDL name`, where the name may be `OWNER.NAME`. Names in double quotes and any further words, such as `SAVE file`, are refused, and so are all other SQLcl commands. `-R 4` turns `INFO` off, so `llmc` sends a query for the columns, keys and indexes instead. To hide these commands, leave `run-sqlcl` out of the `tools` setting.
+- With `plans = true`, also lets it send `PLAN` and one query, for the estimated execution plan. Oracle does not run the query for that, but writes the plan to its table `PLAN_TABLE`, which normally is temporary and private to your session. If your account has a table of that name itself, the rows go there. If IT set `mcp_read_only`, only IT can allow this.
 - Fills in the model name that SQLcl keeps in its records, instead of letting the model guess it.
 - Removes comments, including optimizer hints, and sends the query on one line. The approval shows exactly what is sent.
 
@@ -585,6 +587,39 @@ You approve each script when it is written and again when it runs. The AI cannot
 If the source is only in the database and you have set up the `oracle` server above, add `oracle_connect, oracle_run-sql, oracle_run-sqlcl` to the agent's `tools:` line. It can then read the code with `DDL`.
 
 Read the expected values yourself: a model may take them from the code, and then the test repeats the mistake.
+
+### Example: a database helper
+
+The [database agent](examples/agents/database.md) explains tables, writes queries and finds out why a query is slow. It uses the read-only `oracle` server, and a [skill](examples/skills/database/SKILL.md) with the steps. It cannot change anything: when an index would help, it writes the statement for you or your DBA.
+
+**1. Set up the `oracle` server** as in [Oracle Database, read-only](#oracle-database-read-only). For slow queries, add this line to its `[mcp.oracle]` section:
+
+```toml
+plans = true
+```
+
+**2. Copy the agent and the skill** from the `llmc` repo folder:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.llmc\agents", "$HOME\.llmc\skills" | Out-Null
+Copy-Item examples\agents\database.md "$HOME\.llmc\agents\"
+Copy-Item -Recurse -Force examples\skills\database "$HOME\.llmc\skills\"
+```
+
+**3. Edit the first section** of `~/.llmc/skills/database/SKILL.md`: your connection, the schemas, and what a stranger would not know, such as "STATUS 9 means cancelled". This improves the answers more than anything else.
+
+**4. Use it in a chat,** `llmc chat --agent database` or the GUI:
+
+- "Explain SALES.ORDERS and how it connects to customers."
+- "How many orders did each region have last month?"
+- "Why is the query in report.sql slow?"
+
+- **Check a query before you rely on its numbers.** A model can misread the question or join tables wrongly.
+- Plans are estimates. Test a suggestion outside production before you use it.
+- A plan of a query on a view needs rights on the tables behind it; otherwise Oracle answers ORA-01039.
+- Hints such as `/*+ INDEX(...) */` are removed with the comments, so the plan is the one without them.
+- Query results go to your LLM server and, unless [history](#saved-chats-and-prompts) is off, into the saved chat.
+- If your server is not called `oracle`, change the tool names in the agent's `tools:` line and in the skill.
 
 ### Example: a web browser
 

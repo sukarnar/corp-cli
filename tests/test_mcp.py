@@ -1,6 +1,7 @@
 """MCP servers and the read-only mode for Oracle SQLcl."""
 
 import json
+import re
 import sys
 import threading
 import time
@@ -173,6 +174,23 @@ def test_other_commands_are_refused(text):
         read_only_command(text)
 
 
+def test_plans_need_the_setting_and_a_query():
+    with pytest.raises(NotReadOnly, match="only DESC, INFO and DDL"):
+        read_only_command("plan select 1 from dual")
+    assert read_only_command("Plan\nselect 1 -- x\nfrom dual;", True) == ("plan", "select 1  from dual")
+    for text in (
+        "plan", "plan orders", "plan delete from t", "plan select 1 from dual; drop table t",
+        "plan for select 1 from dual", "plan select dbms_lock.sleep(1) from dual",
+        "explain plan for select 1 from dual", "plan set statement_id = 'x' for select 1 from dual",
+    ):  # fmt: skip
+        with pytest.raises(NotReadOnly):
+            read_only_command(text, True)
+    for sql in ("explain plan for select 1 from dual", "select * from table(dbms_xplan.display('t', null, null, 'x'))"):
+        with pytest.raises(NotReadOnly):
+            read_only(sql)
+    assert read_only("select * from table(dbms_xplan.display_cursor('abc'))")
+
+
 # --- a server in the configuration ---
 
 
@@ -281,6 +299,53 @@ def test_reading_commands_reach_the_server(llm, oracle, approve, mode, names):  
     assert "DDL ORDERS" in asked[0][1] and info["sql"] in asked[1][1]  # shows what is sent
     if not mode:
         assert labels(log)[1] == ("test-model", "llmc")
+
+
+@pytest.mark.parametrize("mode,name", [("", "run-sql"), ("26.3", "sql_run")])
+def test_plan_is_made_and_shown(llm, oracle, approve, mode, name):  # noqa: F811
+    log = oracle("read_only = true\nplans = true", mode)
+    asked = approve("yes")
+    _, results = llm([("oracle_run-sqlcl", {"sqlcl": "plan select * from orders"})], "ok")
+    (one, first), (two, second) = calls(log)
+    assert one == two == name and results == [f"ran {name}"] and len(asked) == 1
+    assert re.fullmatch(r"EXPLAIN PLAN SET STATEMENT_ID = '(llmc_\w{16})' FOR select \* from orders", first["sql"])
+    assert first["sql"] in asked[0][1] and first["sql"].split("'")[1] in second["sql"]
+    shown = next(t["function"] for t in llm.srv.seen[0]["tools"] if t["function"]["name"] == "oracle_run-sqlcl")
+    assert "PLAN followed by" in shown["description"]
+
+
+def test_failed_plan_is_not_shown(llm, oracle):  # noqa: F811
+    log = oracle('read_only = true\nplans = true\ntrust = ["run-sqlcl"]')
+    _, results = llm([("oracle_run-sqlcl", {"sqlcl": "plan select * from VIEWY"})], "ok")
+    assert "ORA-01039" in results[0] and results[0].startswith("Error") and len(calls(log)) == 1
+
+
+def test_only_it_can_allow_plans_under_its_policy(oracle, tmp_path):
+    oracle("read_only = true\nplans = true", policy="mcp_read_only = true")
+    assert config.load().mcp_servers["oracle"]["plans"] is False
+    with (tmp_path / "managed.toml").open("a") as f:
+        f.write("[mcp.oracle]\ncommand = ['x']\nplans = true\n")
+    assert config.load().mcp_servers["oracle"]["plans"] is True
+
+
+def test_queries_in_the_database_skill_are_allowed():
+    text = (Path(__file__).parent.parent / "examples" / "skills" / "database" / "SKILL.md").read_text("utf-8")
+    found = re.findall(r"```sql\n(.*?)```", text, re.S)
+    assert len(found) >= 5
+    for query in found:
+        read_only(query)
+
+
+def test_database_agent_can_use_every_tool_it_lists(oracle):
+    oracle()
+    text = (Path(__file__).parent.parent / "examples" / "agents" / "database.md").read_text("utf-8")
+    listed = {t for t in text.split("tools: ")[1].split("\n")[0].split(", ") if t.startswith("oracle_")}
+    hub = mcp.Hub(config.load())
+    hub.start()
+    try:
+        assert listed <= {name for name, _, _ in hub.offered()}
+    finally:
+        hub.close()
 
 
 def test_unknown_argument_name_hides_the_commands(oracle):

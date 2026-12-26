@@ -22,7 +22,7 @@ from pathlib import Path
 from . import __version__
 from .errors import LlmcError
 from .process import environment, kill_tree
-from .sqlguard import NotReadOnly, read_only, read_only_command
+from .sqlguard import NotReadOnly, explain, read_only, read_only_command
 
 PROTOCOL = "2025-06-18"
 START_TIMEOUT = 60  # SQLcl starts a Java runtime
@@ -285,6 +285,11 @@ class Server:
                 "INFO name (columns, keys and indexes of a table) or DDL name (its CREATE statement). "
                 "The name may be OWNER.NAME. Nothing else is allowed."
             )
+            if self.spec["plans"]:
+                text = text.replace("Nothing else", (
+                    "Or send PLAN followed by one SELECT or WITH query, to get its estimated "
+                    "execution plan without running it. Nothing else"
+                ))
         if self.spec["read_only"] and plain(tool["name"]) == "run-sql":
             text += (
                 " READ-ONLY: send exactly one SELECT or WITH query. Look up tables in "
@@ -323,7 +328,7 @@ class Server:
         return self.spec["read_only"] or plain(tool["name"]) not in RUNS_ANYTHING
 
     def _target(self, tool: dict, args: dict) -> dict:
-        """The tool to call: INFO became a query, so it goes to run-sql."""
+        """The tool to call: INFO and PLAN became SQL, so they go to run-sql."""
         if self.spec["read_only"] and plain(tool["name"]) == "run-sqlcl" and "sqlcl" not in args:
             return self._sql_tool() or tool
         return tool
@@ -357,10 +362,10 @@ class Server:
                 if text == "sql":
                     args["sql"] = read_only(args["sql"])
                 else:
-                    kind, sent = read_only_command(args["sqlcl"])
-                    if kind == "sql":
+                    kind, sent = read_only_command(args["sqlcl"], self.spec["plans"])
+                    if kind != "sqlcl":
                         labels = self._labels(self._sql_tool() or tool, model)
-                        args = {"sql": sent}
+                        args = {"sql": explain(sent)[0] if kind == "plan" else sent}
                     else:
                         args["sqlcl"] = sent
             except NotReadOnly as e:
@@ -380,7 +385,18 @@ class Server:
         return (kind.removeprefix("image/"), data) if 0 < len(data) <= MAX_PICTURE else None
 
     def call(self, tool: dict, args: dict) -> str:
+        """Run a tool with arguments from prepare."""
+        planned = self.spec["read_only"] and plain(tool["name"]) == "run-sqlcl" and "sql" in args
         tool = self._target(tool, args)
+        text = self._call(tool, args)
+        # Only explain() makes such a statement here: read_only refuses it from the model.
+        if planned and (found := re.match(r"EXPLAIN PLAN SET STATEMENT_ID = '\w+' FOR ", args["sql"])):
+            if re.search(r"\b(ORA|SP2|PLS)-\d{4}", text):
+                raise McpError(text)
+            return self._call(tool, args | {"sql": explain(args["sql"][found.end() :])[1]})
+        return text
+
+    def _call(self, tool: dict, args: dict) -> str:
         if not self._proc:  # stopped by the user or crashed: begin a new session
             self.start()
         try:

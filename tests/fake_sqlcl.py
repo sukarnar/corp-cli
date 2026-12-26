@@ -70,7 +70,8 @@ for line in sys.stdin:
             print("lost it", file=sys.stderr, flush=True)
             sys.exit(3)
         bad = "MISSING" in sql
-        out = "ORA-00942: table or view does not exist" if bad else f"ran {params['name']}"
+        said = "ORA-01039: insufficient privileges" if "VIEWY" in sql else f"ran {params['name']}"
+        out = "ORA-00942: table or view does not exist" if bad else said
         send({"id": m["id"], "result": {"content": [{"type": "text", "text": out}], "isError": bad}})
     else:
         send({"id": m["id"], "error": {"code": -32601, "message": f"no {method}"}})

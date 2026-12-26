@@ -7,6 +7,7 @@ what that function does.
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 # Reserved words that a plain query never contains outside quotes.
@@ -17,6 +18,7 @@ WRITES = re.compile(
 PACKAGES = re.compile(r"\b(?:DBMS|UTL|OWA|HTP|APEX|CTX|SDO|ORDS)_\w+|\b(?:HTTPURITYPE|URIFACTORY)\b")
 HARMLESS = re.compile(
     r"\bDBMS_LOB\s*\.\s*(?:SUBSTR|GETLENGTH|INSTR)\b|\bDBMS_METADATA\s*\.\s*GET_DDL\b"
+    r"|\bDBMS_XPLAN\s*\.\s*DISPLAY_CURSOR\b"  # not DISPLAY, which takes a piece of SQL
 )
 # The SQLcl commands that read_only allows, each with one plain object name. No
 # further words: "DDL t SAVE file" would write a file.
@@ -52,6 +54,8 @@ where i.table_owner = {owner} and i.table_name = {name}
 group by i.owner, i.index_name, i.uniqueness
 ) order by grp, pos, name
 """
+PLAN = re.compile(r"\s*PLAN\s+(.*)", re.I | re.A | re.S)
+EXPLAIN = "EXPLAIN PLAN SET STATEMENT_ID = '{id}' FOR "
 CLOSERS = {"[": "]", "{": "}", "(": ")", "<": ">"}
 
 
@@ -119,11 +123,24 @@ def _split(sql: str) -> tuple[str, str]:
     return "".join(clean).strip(), "".join(bare).strip()
 
 
-def read_only_command(text: str) -> tuple[str, str]:
-    """Return ("sqlcl", command) or ("sql", query) to send, or raise NotReadOnly."""
+def explain(query: str) -> tuple[str, str]:
+    """The statement that makes the plan of a checked query, without running it, and the query that shows it.
+
+    The first one writes rows to the plan table, which normally are temporary and private to the session.
+    """
+    name = "llmc_" + hashlib.sha256(query.encode()).hexdigest()[:16]
+    shown = f"select plan_table_output from table(dbms_xplan.display(null, '{name}', 'TYPICAL'))"
+    return EXPLAIN.format(id=name) + query, shown
+
+
+def read_only_command(text: str, plans: bool = False) -> tuple[str, str]:
+    """Return ("sqlcl", command), or ("sql" or "plan", query) to send, or raise NotReadOnly."""
+    if plans and (found := PLAN.fullmatch(text)):
+        return "plan", read_only(found[1])
     found = COMMAND.fullmatch(text)
     if not found:
-        raise NotReadOnly("only DESC, INFO and DDL are allowed, with one object name")
+        more = ", and PLAN with one query" if plans else ""
+        raise NotReadOnly(f"only DESC, INFO and DDL are allowed, with one object name{more}")
     word, name = found[1].upper(), found[2].upper()
     if word != "INFO":
         return "sqlcl", f"{'DDL' if word == 'DDL' else 'DESC'} {name}"

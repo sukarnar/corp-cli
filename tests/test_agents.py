@@ -289,12 +289,12 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
             f.write("\n" + text[start : text.index("```", start)])
     shutil.copytree(EXAMPLES / "agents", tmp_path / ".llmc" / "agents")
     found, warnings = agents.discover()
-    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare", "apex", "plsql-tester", "browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"}
+    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare", "apex", "plsql-tester", "browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "database", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"}
     assert set(found) == names and warnings == []
     skill = {"s": skills.Skill("s", "d", "b", work, "user")}
     # Their tools come from servers that are not running here; their own tests check them.
     assert {"web", "git", "outlook"} <= set(config.load().mcp_servers)
-    for name in ("browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"):
+    for name in ("browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "database", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"):
         found.pop(name)
     for a in found.values():
         assert set(tools.Toolbox(config.load(), skill, only=a.tools, crew=found).tools) == set(a.tools)
@@ -305,7 +305,7 @@ def test_example_skills_are_valid(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path.parent)  # not where someone may have skills of their own
     shutil.copytree(EXAMPLES / "skills", tmp_path / ".llmc" / "skills")
     found, warnings = skills.discover()
-    assert set(found) == {"plsql-tests", "servicenow", "flexdeploy", "travel", "release"} and warnings == []
+    assert set(found) == {"plsql-tests", "servicenow", "flexdeploy", "travel", "database", "release"} and warnings == []
 
 
 @pytest.mark.parametrize(

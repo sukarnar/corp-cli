@@ -53,6 +53,7 @@ MCP_SERVER = {
     "command": list,
     "env": dict,
     "read_only": bool,
+    "plans": bool,
     "connections": list,
     "tools": list,
     "trust": list,
@@ -386,7 +387,7 @@ def _mcp_servers(table: object, path: Path) -> dict[str, dict]:
         where = f"{path} [mcp.{name}]"
         if not re.fullmatch(r"[a-zA-Z0-9-]{1,24}", name) or not isinstance(spec, dict):
             raise ConfigError(f"{where}: must be a table named with letters, digits or -")
-        defaults = {"env": {}, "read_only": False, "connections": None, "tools": None}
+        defaults = {"env": {}, "read_only": False, "plans": False, "connections": None, "tools": None}
         spec = defaults | {"trust": [], "timeout": 120} | _check(spec, MCP_SERVER, where)
         if not spec.get("command"):
             raise ConfigError(f"{where}: command is missing")
@@ -424,6 +425,7 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
     rules: dict = {}
     custom_tools: dict[str, dict] = {}
     servers: dict[str, dict] = {}
+    from_it: set[str] = set()
     chosen = None
 
     for path, managed in ((managed_path(), True), (user_path(), False)):
@@ -441,6 +443,8 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
         # The managed file is read first, and its tools win over the user's.
         custom_tools = _custom_tools(data.pop("tools", {}), path) | custom_tools
         own = _mcp_servers(data.pop("mcp", {}), path)
+        if managed:
+            from_it = set(own)
         if managed or not rules.get("mcp"):
             servers = own | servers
         chosen = data.pop("profile", chosen)
@@ -481,7 +485,11 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
     if rules.get("mcp") == "off":
         servers = {}
     if rules.get("mcp_read_only"):
-        servers = {name: spec | {"read_only": True} for name, spec in servers.items()}
+        # Plans write to the plan table, so then only IT can allow them.
+        servers = {
+            name: spec | {"read_only": True, "plans": spec["plans"] and name in from_it}
+            for name, spec in servers.items()
+        }
 
     return Config(
         **merged,
