@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import activity, documents
+from . import activity, documents, library
 from .config import Config
 from .errors import ConfigError, LlmcError
 from .process import environment, kill_tree
@@ -35,6 +35,7 @@ MAX_FILE = 2_000_000
 PREVIEW_LINES = 60
 COMMAND_TIMEOUT = 120
 SEARCH_SECONDS = 60  # for opening documents in one search
+INDEX_SECONDS = 90  # for reading new documents before one ranked search
 SKIP_DIRS = {".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__"}
 SECRET_FILES = (
     ".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.kdbx", "id_rsa*", "id_ecdsa*",
@@ -122,6 +123,7 @@ class Toolbox:
         self.ask = ask  # None: ask at the terminal
         self.cancelled = False
         self._proc: subprocess.Popen | None = None
+        self._library: library.Library | None = None  # only one in memory is kept
         self._documents: dict[Path, tuple[tuple, str]] = {}  # reading one can take long
         start = Path.cwd().resolve()
         self.root = folder.resolve() if folder else start
@@ -428,6 +430,19 @@ class Toolbox:
                 lambda **_: None,
             ),
             Tool(
+                "search_documents",
+                "Search all Word, Excel, PDF and text documents in the working folder and its subfolders for "
+                "any of some words. Returns the best passages with file, page and line. For questions about "
+                "the content of many documents; use search_files to find every place of an exact text.",
+                {
+                    "query": (str, "The important words, with other words for the same thing"),
+                    "pattern": (str, "Only files with this name pattern, such as *.pdf or contracts/*"),
+                },
+                ("query",),
+                self._search_documents,
+                lambda **_: None,
+            ),
+            Tool(
                 "write_file",
                 "Create a file or replace its whole content.",
                 path | {"content": (str, "The full new content")},
@@ -552,6 +567,61 @@ class Toolbox:
                         out.append("[more matches not shown]")
                         return result()
         return result()
+
+    def _shelf(self) -> Iterator[tuple[str, Path]]:
+        """The documents in the working folder."""
+        for file in self._files(self.root):
+            if library.suits(file.name) and not file.name.startswith("~$"):  # what Word keeps while a file is open
+                try:
+                    real = self._path(str(file), reading=True)  # a link may lead elsewhere
+                except (ToolError, OSError):
+                    continue
+                if not self._secret(file) and not self._secret(real):
+                    yield file.relative_to(self.root).as_posix(), real
+
+    def index(
+        self, seconds: float, progress: Callable[[str], None] = lambda name: None, query: str = "", pattern: str = "*"
+    ) -> tuple[library.State, list[library.Hit]]:
+        """Bring the index of the working folder up to date, and search it."""
+        # The index holds the text of the documents, so it is saved only if chats are.
+        books = self._library or library.Library(library.path_for(self.root) if self.cfg.history else None)
+        if not self.cfg.history:
+            self._library = books
+        try:
+            state = books.update(self._shelf(), seconds, lambda: self.cancelled, progress)
+            return state, books.search(query, pattern) if query else []
+        finally:
+            if books is not self._library:  # an open file could not be deleted
+                books.close()
+
+    def _search_documents(self, query: str, pattern: str = "*") -> str:
+        if not query.strip():
+            raise ToolError("query must not be empty")
+        state, hits = self.index(INDEX_SECONDS, query=query, pattern=pattern)
+        out = []
+        for hit in hits:
+            place = f", {hit.place}" if hit.place else ""
+            out.append(f"--- {hit.name}{place}, from line {hit.line}\n{hit.text}")
+        if not hits:
+            out.append("No passage contains any of these words.")
+        out.append(f"[searched {state.files} documents]")
+        if state.waiting:
+            out.append(
+                f"[INCOMPLETE: {state.waiting} more documents have not been read yet. Search again to go on, "
+                "or tell the user to run this once in the folder: llmc index]"
+            )
+        if state.online:
+            out.append(
+                f"[{state.online} files are only online in OneDrive and were not searched. The user can "
+                "right-click the folder and choose 'Always keep on this device']"
+            )
+        if state.too_many:
+            out.append(f"[only the first {library.MAX_FILES} documents were searched]")
+        if state.problems:
+            shown = "; ".join(f"{name}: {why[:400]}" for name, why in state.problems[:5])
+            more = f"; and {len(state.problems) - 5} more" if len(state.problems) > 5 else ""
+            out.append(f"[{len(state.problems)} documents could not be read: {shown}{more}]")
+        return "\n\n".join(out)
 
     def _change(self, target: Path, old: str, new: str) -> str:
         diff = list(

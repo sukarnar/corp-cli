@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, config, context, doctor, documents, skills, store, usage
+from . import __version__, activity, agent, agents, config, context, doctor, documents, library, skills, store, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -146,6 +146,10 @@ def build_parser() -> argparse.ArgumentParser:
     done.add_argument("--csv", metavar="FILE", help="write all of them to a file for Excel instead")
     done.add_argument("--delete", action="store_true", help="delete the record")
     done.set_defaults(run=cmd_activity)
+    index = sub.add_parser("index", parents=[conn], help="prepare a folder of documents for searching")
+    index.add_argument("folder", nargs="?", default=".", help="default: this folder")
+    index.add_argument("--delete", action="store_true", help="delete the index of every folder, or of the one given")
+    index.set_defaults(run=cmd_index)
     saved = sub.add_parser("prompts", help="list, show, save or delete saved prompts")
     saved.add_argument("action", nargs="?", default="list", choices=["list", "show", "save", "delete"])
     saved.add_argument("name", nargs="?")
@@ -685,6 +689,33 @@ def cmd_activity(args) -> int:
         for line in (entry["arguments"], entry["detail"]):
             if line:
                 print(clean(f"    {' '.join(line.split())}"))
+    return 0
+
+
+def cmd_index(args) -> int:
+    if args.delete:
+        one = None if args.folder == "." else Path(args.folder).resolve()
+        print(f"Deleted {library.delete(one)} search indexes. The documents themselves were not touched")
+        return 0
+    cfg = load_config(args)
+    if not cfg.history:
+        raise ConfigError(
+            "the index cannot be saved, because history is off",
+            "It holds the text of the documents. Agents still search, but read the documents anew each time.",
+        )
+    box = Toolbox(cfg, {}, folder=Path(args.folder))
+    print(f"Reading the documents in {box.root}")
+    state, _ = box.index(float("inf"), lambda name: note(clean(f"  {name}")))
+    print(f"{state.files} documents can be searched, in {state.passages} passages")
+    if state.online:
+        print(f"{state.online} files are only online in OneDrive. To include them, right-click the folder in")
+        print("Explorer, choose 'Always keep on this device', and run this again")
+    if state.too_many:
+        print(f"Only the first {library.MAX_FILES} documents were read")
+    if state.problems:
+        print(f"{len(state.problems)} documents could not be read:")
+        for name, why in state.problems:
+            print(clean(f"  {name}: {why}"))
     return 0
 
 

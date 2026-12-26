@@ -289,7 +289,7 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
             f.write("\n" + text[start : text.index("```", start)])
     shutil.copytree(EXAMPLES / "agents", tmp_path / ".llmc" / "agents")
     found, warnings = agents.discover()
-    names = {"reviewer", "fixer", "email-reader", "email-checker", "email-compare", "apex", "plsql-tester", "browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "database", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"}
+    names = {"reviewer", "fixer", "documents", "email-reader", "email-checker", "email-compare", "apex", "plsql-tester", "browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "database", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"}
     assert set(found) == names and warnings == []
     skill = {"s": skills.Skill("s", "d", "b", work, "user")}
     # Their tools come from servers that are not running here; their own tests check them.

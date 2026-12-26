@@ -29,6 +29,7 @@ llmc chat
 llmc chat --resume                            # continue the latest chat
 llmc history                                  # list saved chats
 llmc usage                                    # tokens used, by model
+llmc index contracts                          # prepare a folder of documents for searching
 llmc activity                                 # tools used, and who approved them
 llmc prompts                                  # list saved prompts
 llmc chat --tools                             # let the model read files, edit, run commands
@@ -196,6 +197,39 @@ python -m pip install pypdf
 - Agents cannot write these formats. Ask for a `.csv` or `.md` file instead.
 - Limits: 50 MB for each file, 2 million characters of text, and 60 seconds for a PDF.
 
+### Search a folder of documents
+
+The [documents agent](examples/agents/documents.md) answers questions from all Word, Excel, PDF and text files (`.txt`, `.md`, `.rst`, `.adoc`, `.csv`, `.tsv`) in a folder and its subfolders, and names the file and page.
+
+**1. Copy the agent** from the `llmc` repo folder:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.llmc\agents" | Out-Null
+Copy-Item examples\agents\documents.md "$HOME\.llmc\agents\"
+```
+
+**2. Give it your folder:** add a line below `description:` in `~/.llmc/agents/documents.md`. Without it, the agent searches the folder where you start `llmc`:
+
+```
+folder: C:\work\contracts
+```
+
+**3. Prepare a large folder once.** For a small one you can skip this:
+
+```
+llmc index C:\work\contracts
+```
+
+**4. Ask,** with `llmc chat --agent documents` or in the GUI: "What is the notice period in the Acme contract?"
+
+- Each search first reads what is new or changed, for at most 90 seconds. If that is not enough, the answer says how many documents are missing.
+- **It finds words, not meanings.** "Notice period" does not find a text that only says "termination". The agent is told to try several wordings, but check an answer of "not found" yourself if it matters.
+- **Check the source** it names before you rely on an answer. It sees the best passages, not every document.
+- `llmc index` lists the files that cannot be read, such as scans and protected ones.
+- **OneDrive:** files that are only online are left out, because reading them would download them. Right-click the folder in Explorer and choose **Always keep on this device** to include them.
+- Building the index sends nothing. The passages found for a question go to your LLM server.
+- The index holds the text of your documents, unencrypted, in `~/.llmc/index`. The text of a deleted document goes with the next search. `llmc index --delete` removes all indexes. With `history = false`, nothing is saved, and each session reads the documents anew.
+
 ## Graphical interface
 
 `llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, [pictures](#pictures), [recordings](#recordings), [attached documents](#word-excel-and-pdf-files) and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.
@@ -307,7 +341,7 @@ Tools are off unless you pass `--tools` or set `use_tools = true`. They work in 
 | Tool | Asks first? |
 |---|---|
 | `read_file` | Only for likely secrets, such as `.env` and key files |
-| `list_files`, `search_files`, `load_skill`, `run_agent` | No |
+| `list_files`, `search_files`, `search_documents`, `load_skill`, `run_agent` | No |
 | `write_file`, `edit_file` | Yes, and shows the change |
 | `run_command` (PowerShell on Windows, `sh` elsewhere) | Yes, every time |
 | Your own tools | Yes, unless `ask = false` |
