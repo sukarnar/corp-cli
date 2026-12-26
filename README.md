@@ -22,6 +22,7 @@ llmc mcp                                      # check MCP servers
 llmc ask "Explain mutual TLS in two sentences"
 llmc ask "Review this" -f app.py
 git diff | llmc ask "Write a commit message"
+llmc ask "Sort this ticket" -f ticket.txt --schema ticket.json   # JSON, for scripts
 llmc chat
 llmc chat --resume                            # continue the latest chat
 llmc history                                  # list saved chats
@@ -74,6 +75,39 @@ gemma = "/genai/gemma-4-31B"
 ```
 
 You then choose models by alias everywhere: in the GUI, with `-m gemma` and in agent files. A table goes below all settings that are not in a `[section]`. If `llmc doctor` says that a model calls itself something else, put that name on the right.
+
+## JSON for scripts
+
+`--schema` makes `llmc ask` answer with JSON that fits a [JSON schema](https://json-schema.org/), so a script or a scheduled job can rely on it. For example `ticket.json`:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "category": { "enum": ["network", "database", "access", "other"] },
+    "urgent": { "type": "boolean" },
+    "summary": { "type": "string", "maxLength": 200 }
+  },
+  "required": ["category", "urgent", "summary"],
+  "additionalProperties": false
+}
+```
+
+In PowerShell:
+
+```powershell
+$answer = llmc ask "Sort this ticket" -f ticket.txt --schema ticket.json
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$ticket = $answer | ConvertFrom-Json
+if ($ticket.urgent) { "Urgent: $($ticket.summary)" }
+```
+
+- The output is only the JSON. Everything else, such as errors, goes to the error output. In a pipe or a variable it is one line, with letters such as `é` written as `\u00e9`, which every JSON reader understands.
+- `llmc` asks the server to enforce the schema, as vLLM and Ollama can, and checks the answer itself in any case. If it does not fit, the model gets one more try. If that fails too, nothing is printed, and the [exit code](#exit-codes) is 6.
+- **The format is checked, not the content.** A model can still choose the wrong category. Give it a way out, such as `"other"`, so that it does not have to guess.
+- `--json` without a schema accepts any valid JSON.
+- It works with `--agent`, `--skill`, `--tools` and `--prompt`. With tools, the server enforces the schema only at the second try, because the model could not use tools otherwise.
+- A schema with a keyword that `llmc` cannot check is refused; the message lists those it knows. `format`, such as `"date"`, is passed on but not checked: use `pattern` if it matters. `$ref` works within the file, so schemas made by Pydantic do too.
 
 ## Pictures
 
@@ -880,7 +914,7 @@ Make that folder writable by administrators only; Windows does not do this by de
 
 ## Exit codes
 
-0 success, 1 other error, 2 usage or configuration, 3 TLS, 4 connection, 5 authentication, 130 interrupted.
+0 success, 1 other error, 2 usage or configuration, 3 TLS, 4 connection, 5 authentication, 6 the answer is not the JSON that was asked for, 130 interrupted.
 
 ## Test
 

@@ -40,7 +40,8 @@ class Client:
         self.for_speech = False
         # What is known about the server, shared by all copies of this client.
         self.sizes: dict[str, int | None] = {}  # tokens a model can take in
-        self.counting: dict[str, bool] = {}  # whether it accepts being asked for token counts
+        # Whether it accepts being asked for token counts ("usage"), and for a format ("format").
+        self.accepts: dict[str, bool] = {}
 
     def fresh(self) -> Client:
         """A copy for another request. Reuses the loaded certificates and key."""
@@ -326,7 +327,7 @@ class Client:
         count: dict[str, Any] = {}
         began = time.monotonic()
         try:
-            conn, resp = self._post_chat(body, model)
+            conn, resp = self._post_format(body, model)
             try:
                 if "text/event-stream" in (resp.getheader("Content-Type") or ""):
                     yield from self._stream(resp, count)
@@ -346,18 +347,32 @@ class Client:
         except (ValueError, KeyError, TypeError, AttributeError):
             raise LlmcError("the server sent a reply llmc could not understand") from None
 
+    def _post_format(self, body: dict, model: str):
+        """Ask the server to enforce the format of the answer, unless it refuses that."""
+        plain = {k: v for k, v in body.items() if k != "response_format"}
+        if not self.accepts.get("format", True):
+            body = plain
+        try:
+            return self._post_chat(body, model)
+        except LlmcError as e:
+            if e.status not in (400, 422) or body == plain:
+                raise
+        answer = self._post_chat(plain, model)
+        self.accepts["format"] = False
+        return answer
+
     def _post_chat(self, body: dict, model: str):
         """Ask for token counts too, unless this server refuses that."""
-        if self.counting.get("ok", True):
+        if self.accepts.get("usage", True):
             try:
                 answer = self._request("POST", "/chat/completions", body | {"stream_options": {"include_usage": True}}, model)
-                self.counting["ok"] = True
+                self.accepts["usage"] = True
                 return answer
             except LlmcError as e:
-                if e.status not in (400, 422) or "ok" in self.counting:
+                if e.status not in (400, 422) or "usage" in self.accepts:
                     raise
             answer = self._request("POST", "/chat/completions", body, model)
-            self.counting["ok"] = False  # only now it is clear what the server did not like
+            self.accepts["usage"] = False  # only now it is clear what the server did not like
             return answer
         return self._request("POST", "/chat/completions", body, model)
 

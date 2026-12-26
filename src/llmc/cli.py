@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -9,6 +10,7 @@ from . import __version__, agent, agents, config, context, doctor, skills, store
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
+from .structured import AnswerError, Format
 from .text import clean, read_text
 from .tools import Toolbox
 
@@ -81,6 +83,8 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument("-f", "--file", action="append", default=[], help="attach a text file")
     ask.add_argument("--skill", help="use a skill")
     ask.add_argument("--prompt", dest="saved_prompt", metavar="NAME", help="start with a saved prompt")
+    ask.add_argument("--json", action="store_true", help="answer with JSON only, for scripts")
+    ask.add_argument("--schema", metavar="FILE", help="answer with JSON that fits this JSON schema")
     ask.add_argument("--save-as", metavar="TITLE", help="save this as a chat, also when run by a script")
     ask.set_defaults(run=cmd_ask)
 
@@ -253,11 +257,12 @@ class Keeper:
 
 def respond(
     client: Client, model: str, messages: list[dict], args, box: Toolbox | None, keep: Keeper,
-    gauge: context.Gauge | None = None,
+    gauge: context.Gauge | None = None, quiet: bool = False, response_format: dict | None = None,
 ) -> bool:
     """Run one turn and print it. Return whether the model gave an answer.
 
-    With a gauge, as in a chat, also say how full the context is."""
+    With a gauge, as in a chat, also say how full the context is.
+    quiet: do not print the answer, and do not accept one that was cut off."""
     interactive = sys.stdout.isatty() and sys.stderr.isatty()
     status = thinking = answered = False
     last = ""
@@ -274,8 +279,9 @@ def respond(
         last = ""
 
     events = agent.turn(
-        client, model, messages, box, gauge, temperature=args.temperature, max_tokens=args.max_tokens
-    )
+        client, model, messages, box, gauge, temperature=args.temperature, max_tokens=args.max_tokens,
+        response_format=response_format,
+    )  # fmt: skip
     try:
         for kind, value in events:
             if kind == "waiting":
@@ -297,10 +303,14 @@ def respond(
                     thinking = False
                 answered = True
                 keep.chat.add({"type": "text", "text": value})
+                if quiet:
+                    continue
                 last = value
                 print(clean(value) if sys.stdout.isatty() else value, end="", flush=True)
             elif kind == "truncated":
                 tidy()
+                if quiet:
+                    raise AnswerError("the JSON was cut off at the token limit", "Raise --max-tokens, or ask for less.")
                 note("\n[reply cut off at the token limit]")
             elif kind == "usage":
                 total.add(value)
@@ -363,7 +373,35 @@ def shorten_chat(client: Client, model: str, messages, args, keep: Keeper, gauge
     return messages
 
 
+def respond_json(client: Client, model: str, messages: list[dict], args, box, keep: Keeper, form: Format) -> bool:
+    """Get an answer in this format and print it, with a second try if the first is wrong."""
+    for last in (False, True):
+        # Enforcing the format would keep the model from using tools. So it works with them
+        # first, and only the second try, without tools, is enforced.
+        tools = None if last else box
+        option = None if tools and tools.tools else form.option()
+        done = respond(client, model, messages, args, tools, keep, quiet=True, response_format=option)
+        text = messages[-1]["content"] if done else ""
+        value, problems = form.read(text) if done else (None, ["it is empty"])
+        if not problems:
+            if sys.stdout.isatty():
+                print(clean(json.dumps(value, ensure_ascii=False, indent=2)))
+            else:  # plain ASCII, which no console or pipe on Windows can garble
+                print(json.dumps(value))
+            return True
+        if last:
+            break
+        if sys.stderr.isatty():
+            note(clean(f"[the answer does not fit, asking again: {problems[0]}]"))
+        if done:
+            messages.append({"role": "user", "content": form.correction(problems)})
+    if text:
+        note(clean(f"The answer was: {text[:1000]}"))
+    raise AnswerError(f"the model did not answer in the right format: {'; '.join(problems)}")
+
+
 def cmd_ask(args) -> int:
+    form = Format.load(args.schema) if args.schema else Format() if args.json else None
     cfg = load_config(args)
     crew = find_agents() if args.agent or cfg.use_tools else {}
     persona = agents.get(crew, args.agent) if args.agent else None
@@ -388,6 +426,8 @@ def cmd_ask(args) -> int:
         text = skill.prompt(text)
     if not text:
         raise ConfigError("nothing to ask", 'Try: llmc ask "your question"')
+    if form:
+        text += f"\n\n{form.instructions()}"
 
     client = Client(cfg)
     box = make_toolbox(cfg, found, args, crew, persona)
@@ -401,7 +441,10 @@ def cmd_ask(args) -> int:
     if args.save_as and keep.chat.info.id:
         note(f"Saved as chat {keep.chat.info.id}")
     try:
-        done = respond(client, model, messages, args, box, keep)
+        if form:
+            done = respond_json(client, model, messages, args, box, keep, form)
+        else:
+            done = respond(client, model, messages, args, box, keep)
     except LlmcError as e:
         keep.failed(e)
         raise
