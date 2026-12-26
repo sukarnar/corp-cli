@@ -194,8 +194,20 @@ python -m pip install pypdf
 - Tables in a PDF arrive as plain lines, so check figures from them. The Excel or Word original is more reliable.
 - Files with a password or an encrypting company label cannot be read. Older formats such as `.doc` and `.xls` have to be saved as `.docx` or `.xlsx` first.
 - An attached file goes to the model as a whole and may not fit; see [Long chats and token usage](#long-chats-and-token-usage). For a large one, put it in the working folder and let the model read it in parts with its tools.
-- Agents cannot write these formats. Ask for a `.csv` or `.md` file instead.
+- Existing Word and Excel files cannot be changed, but `llmc` can [make new ones](#save-answers-as-word-or-excel).
 - Limits: 50 MB for each file, 2 million characters of text, and 60 seconds for a PDF.
+
+### Save answers as Word or Excel
+
+- **In the GUI,** choose **Save as Word** or **Save as Excel** under a reply. Excel appears when the reply has a table. The model does not take part in this, so the file holds exactly what you see.
+- **In the terminal chat,** `/export result.xlsx` or `/export report.docx` saves the last answer.
+- **An agent** can do it with the tool `save_document`, which asks you first and shows the content. The [database agent](#example-a-database-helper) has it: "Save this as orders.xlsx." For another agent, add `save_document` to its `tools:` line.
+
+In Excel, every table becomes a sheet, named by the heading above it; other text is left out. Numbers, percentages, amounts in $, € and £ and dates such as 2026-03-01 become real values you can calculate with. Text stays text: `01234` keeps its zero, a number with more than 15 digits keeps them all, and `=1+1` does not become a formula.
+
+- **The file has only the rows in the answer.** A model shortens long lists and can copy a value wrongly, so compare important numbers with the source. For thousands of rows, use the export of your database tool with the query from the answer.
+- Numbers are read the English way: `1,234` is one thousand two hundred thirty-four.
+- An existing file is never replaced. Charts, formulas and your company's templates are not supported.
 
 ### Search a folder of documents
 
@@ -244,6 +256,7 @@ Run it in the folder where the tools should work, with the options you want, suc
 - Tools work in the folder you start it in.
 - Chats are saved and listed on the left; click one to continue it. Under each of your messages, **Use again** puts it back in the message box and **Save prompt** keeps it under a name. See [Saved chats and prompts](#saved-chats-and-prompts).
 - Formulas and symbols that the model writes as LaTeX, such as `$\rightarrow$`, are shown as plain characters (→). This also works in the terminal, but output sent to a file or program stays as the model wrote it. LaTeX that is too complicated for this, such as a matrix, stays as it is.
+- Click **Chats**, **Saved prompts** or **Skills** on the left to fold that part away, and again to open it. `llmc` remembers this for the next time.
 - Reloading the page keeps the conversation, unless a reply is being written: that reply is stopped.
 - Certificates and the server address are shown but not edited here. Change them in the configuration file and restart.
 - The page is served by `llmc` on `127.0.0.1` only and loads nothing from the internet. The address contains a random key, new at every start, that gives access to the conversation and tools, so do not share it.
@@ -342,7 +355,7 @@ Tools are off unless you pass `--tools` or set `use_tools = true`. They work in 
 |---|---|
 | `read_file` | Only for likely secrets, such as `.env` and key files |
 | `list_files`, `search_files`, `search_documents`, `load_skill`, `run_agent` | No |
-| `write_file`, `edit_file` | Yes, and shows the change |
+| `write_file`, `edit_file`, `save_document` | Yes, and shows the change |
 | `run_command` (PowerShell on Windows, `sh` elsewhere) | Yes, every time |
 | Your own tools | Yes, unless `ask = false` |
 

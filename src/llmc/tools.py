@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import activity, documents, library
+from . import activity, documents, library, office
 from .config import Config
 from .errors import ConfigError, LlmcError
 from .process import environment, kill_tree
@@ -382,8 +382,8 @@ class Toolbox:
         path = self._path(name)
         if documents.is_document(path.name):
             raise ToolError(
-                f"{name} is a Word, Excel or PDF file, which can be read but not written. "
-                "Write a text file such as .md or .csv instead, or tell the user what to change"
+                f"{name} is a Word, Excel or PDF file, which can be read but not changed. "
+                "save_document makes a new .docx or .xlsx file; otherwise tell the user what to change"
             )
         return path
 
@@ -449,6 +449,15 @@ class Toolbox:
                 ("path", "content"),
                 self._write_file,
                 self._review_write,
+            ),
+            Tool(
+                "save_document",
+                "Create a new Word (.docx) or Excel (.xlsx) file from Markdown. Cannot change an existing file. "
+                "In Excel, every Markdown table becomes a sheet, named by the heading above it, and other text is left out.",
+                path | {"content": (str, "The whole content as Markdown. Copy values exactly, and leave out no rows")},
+                ("path", "content"),
+                self._save_document,
+                self._review_document,
             ),
             Tool(
                 "edit_file",
@@ -649,6 +658,23 @@ class Toolbox:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content.encode())
         return f"Wrote {target.relative_to(self.root).as_posix()}"
+
+    def _new_document(self, path: str) -> Path:
+        target = self._path(path)
+        if not office.is_office(target.name):
+            raise ToolError("the file name must end with .docx or .xlsx; use write_file for text files")
+        if target.exists():
+            raise ToolError(f"{path} exists already and will not be replaced; choose another name")
+        return target
+
+    def _review_document(self, path: str, content: str) -> str:
+        target = self._new_document(path)
+        return f"Create {target}, {office.about(content, target.name)}\n{content}"
+
+    def _save_document(self, path: str, content: str) -> str:
+        target = self._new_document(path)
+        what = office.create(target, content)
+        return f"Created {target.relative_to(self.root).as_posix()}, {what}"
 
     def _edited(self, path: str, old_text: str, new_text: str) -> tuple[Path, str, str]:
         target = self._writable(path)

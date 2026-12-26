@@ -19,7 +19,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, context, doctor, documents, store, symbols, usage, window
+from . import __version__, activity, agent, agents, context, doctor, documents, office, store, symbols, usage, window
 from .client import Client
 from .config import Config
 from .errors import LlmcError
@@ -228,6 +228,7 @@ class Session:
             "context": self.fullness(),
             "chats": [vars(info) for info in store.recent()],
             "prompts": [{"name": n, "text": t} for n, t in store.prompts().items()],
+            "closed": store.closed_regions(),
         }
 
     def open(self, body: dict) -> dict:
@@ -266,6 +267,18 @@ class Session:
     def delete_prompt(self, body: dict) -> dict:
         store.delete_prompt(str(body.get("name") or ""))
         return {}
+
+    def regions(self, body: dict) -> dict:
+        """Remember which parts of the side panel are folded. The browser forgets: the port changes."""
+        store.save_closed_regions(body.get("closed"))
+        return {}
+
+    def export(self, body: dict) -> dict:
+        """A reply as a Word or Excel file, for the page to save."""
+        kind = str(body.get("kind"))
+        if kind not in ("docx", "xlsx"):
+            raise BadRequest("the kind must be docx or xlsx")
+        return {"data": base64.b64encode(office.write(str(body.get("text") or ""), f"answer.{kind}")).decode()}
 
     def _save(self) -> None:
         if not self.saving:
@@ -643,6 +656,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/dictate": session.dictate,
             "/api/document": session.document,
             "/api/open": session.open,
+            "/api/export": session.export,
+            "/api/regions": session.regions,
             "/api/forget": session.forget,
             "/api/save-prompt": session.save_prompt,
             "/api/delete-prompt": session.delete_prompt,

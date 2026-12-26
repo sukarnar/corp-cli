@@ -224,7 +224,7 @@ def test_tools_read_and_search_but_never_write(work):  # noqa: F811
         ("edit_file", {"path": "spec.docx", "old_text": "Alpha", "new_text": "Beta"}),
     ]:
         status, text = call(b, name, **args)
-        assert status == "failed" and "not written" in text
+        assert status == "failed" and "not changed" in text
     assert (work / "spec.docx").read_bytes() == original and not (work / "new.xlsx").exists()
     (work / "spec.docx").write_bytes(word(p("Changed, and longer")))
     assert "Changed" in call(b, "read_file", path="spec.docx")[1]

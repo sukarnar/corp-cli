@@ -12,16 +12,16 @@
 <aside id="side">
   <div class="brand"><h1>llmc</h1><button id="clear" type="button">New chat</button></div>
 
-  <section>
-    <h2>Chats</h2>
+  <details class="region" data-region="chats" open>
+    <summary><h2>Chats</h2> <span class="count"></span></summary>
     <p class="help" id="history-off" hidden>New chats are not saved.</p>
     <fieldset id="chats" class="saved" aria-label="Saved chats"></fieldset>
-  </section>
+  </details>
 
-  <section>
-    <h2>Saved prompts</h2>
+  <details class="region" data-region="prompts" open>
+    <summary><h2>Saved prompts</h2> <span class="count"></span></summary>
     <fieldset id="prompts" class="saved" aria-label="Saved prompts"></fieldset>
-  </section>
+  </details>
 
   <section>
     <label for="model">Model</label>
@@ -42,10 +42,10 @@
     <details id="tool-box"><summary>Available tools</summary><dl id="tool-list"></dl></details>
   </section>
 
-  <section>
-    <h2>Skills</h2>
+  <details class="region" data-region="skills" open>
+    <summary><h2>Skills</h2> <span class="count"></span></summary>
     <div id="skills"></div>
-  </section>
+  </details>
 
   <section class="connection">
     <h2>Connection</h2>

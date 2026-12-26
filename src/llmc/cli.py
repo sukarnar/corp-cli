@@ -7,7 +7,7 @@ import textwrap
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, config, context, doctor, documents, installer, library, skills, store, symbols, usage
+from . import __version__, activity, agent, agents, config, context, doctor, documents, installer, library, office, skills, store, symbols, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -17,13 +17,14 @@ from .tools import Toolbox
 
 CHAT_COMMANDS = (
     "/exit", "/quit", "/clear", "/model", "/tools", "/skills", "/agents", "/agent", "/help", "/history",
-    "/resume", "/prompts", "/prompt", "/save", "/compact", "/context",
+    "/resume", "/prompts", "/prompt", "/save", "/export", "/compact", "/context",
 )  # fmt: skip
 CHAT_HELP = """\
 /clear         start a new chat
 /history       list saved chats; "/history TEXT" searches them
 /resume [ID]   continue a saved chat; without ID the latest
 /save NAME     save your last message as a prompt
+/export FILE   save the last answer as a Word (.docx) or Excel (.xlsx) file
 /prompts       list saved prompts
 /prompt NAME [TEXT]  send a saved prompt, followed by TEXT
 /compact [TEXT]  replace the chat by a summary, to free space; TEXT: what matters most
@@ -823,6 +824,15 @@ def cmd_chat(args) -> int:
                 try:
                     store.save_prompt(arg.strip(), keep.chat.last_prompt())
                     note(f"Saved. Use it with /prompt {arg.strip()}")
+                except LlmcError as e:
+                    show_error(e)
+            elif command == "/export":
+                try:
+                    answer = next((e["text"] for e in reversed(keep.chat.log) if e["type"] == "text"), None)
+                    if not answer or not arg.strip():
+                        raise LlmcError("there is no answer to save" if not answer else "/export needs a name, such as result.xlsx")
+                    path = Path(arg.strip().strip("\"'")).expanduser().absolute()
+                    note(clean(f"Created {path}, {office.create(path, answer)}"))
                 except LlmcError as e:
                     show_error(e)
             elif command == "/prompt" and arg.strip():

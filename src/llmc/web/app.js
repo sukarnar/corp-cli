@@ -173,7 +173,12 @@ function draw() {
   const entry = last;
   if (!entry) return;
   follow(() => {
-    if (entry.type === "text") entry.node.replaceChildren(...markdown(entry.text));
+    if (entry.type === "text") {
+      entry.node.replaceChildren(...markdown(entry.text));
+      const table = Boolean(entry.node.querySelector("table"));
+      entry.save.lastChild.hidden = !table;
+      entry.save.hidden = !table && entry.text.length < 300; // not under every "Done."
+    }
     else entry.node.lastChild.textContent = entry.text;
   });
 }
@@ -217,6 +222,25 @@ function approval(event) {
   return node;
 }
 
+function download(data, type, name) {
+  const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  const href = URL.createObjectURL(new Blob([bytes], { type }));
+  el("a", { href, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(href), 60000);
+}
+const stamped = (name, kind) => {
+  const now = new Date();
+  return `${name}-${new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace(/\D/g, "")}.${kind}`;
+};
+
+function saving(entry) {
+  const button = (kind, label) => el("button", { type: "button", textContent: label, onclick: attempt(async () => {
+    const { data } = await (await api("export", { kind, text: entry.text })).json();
+    download(data, "application/octet-stream", stamped("answer", kind));
+  }) });
+  return el("div", { className: "reuse", hidden: true }, button("docx", "Save as Word"), button("xlsx", "Save as Excel"));
+}
+
 function drawn(event) {
   const type = `image/${event.kind}`;
   const box = $("scroll");
@@ -224,11 +248,7 @@ function drawn(event) {
   const image = el("img", { alt: event.about, src: `data:${type};base64,${event.data}` });
   image.onload = () => { if (atEnd) box.scrollTop = box.scrollHeight; };
   const save = el("button", { type: "button", textContent: "Download", onclick: () => {
-    const bytes = Uint8Array.from(atob(event.data), (c) => c.charCodeAt(0));
-    const href = URL.createObjectURL(new Blob([bytes], { type }));
-    const name = `picture-${new Date().toISOString().slice(0, 19).replace(/\D/g, "")}`;
-    el("a", { href, download: `${name}.${event.kind.replace("jpeg", "jpg")}` }).click();
-    setTimeout(() => URL.revokeObjectURL(href), 60000);
+    download(event.data, type, stamped("picture", event.kind.replace("jpeg", "jpg")));
   } });
   return el("div", { className: "picture" }, image, save);
 }
@@ -238,8 +258,9 @@ function show(event) {
     if (last?.type !== event.type) {
       if (drawing) draw();
       const node = event.type === "text" ? el("div", { className: "reply" }) : fold("Thinking", "");
-      follow(() => $("log").append(node));
       last = { type: event.type, node, text: "" };
+      if (event.type === "text") last.save = saving(last);
+      follow(() => $("log").append(last.save ? el("div", { className: "answer" }, node, last.save) : node));
     }
     last.text += event.text;
     if (!drawing) {
@@ -296,6 +317,7 @@ const status = (text) => ($("status").textContent = text);
 
 function setBusy(value) {
   busy = value;
+  document.body.classList.toggle("busy", value);
   $("send").hidden = value;
   $("stop").hidden = !value;
   $("stop").disabled = false;
@@ -589,8 +611,25 @@ function savedRow(label, detail, open, remove) {
     el("button", { type: "button", className: "remove", title: "Delete", ariaLabel: `Delete ${label}`, textContent: "✕", onclick: remove }));
 }
 
+const regions = [...document.querySelectorAll(".region")];
+let foldsKnown = false; // which regions the user folded the last time
+const count = (name, number) => {
+  document.querySelector(`[data-region=${name}] .count`).textContent = number ? `(${number})` : "";
+};
+for (const r of regions) {
+  // A click, also by keyboard, but not the page itself; it takes effect only afterwards.
+  r.firstElementChild.onclick = () => setTimeout(attempt(() =>
+    api("regions", { closed: regions.filter((x) => !x.open).map((x) => x.dataset.region) })));
+}
+
 const loadLibrary = attempt(async () => {
-  const { history: on, current, context, chats, prompts } = await get("library");
+  const { history: on, current, context, chats, prompts, closed } = await get("library");
+  if (!foldsKnown) {
+    foldsKnown = true;
+    for (const r of regions) r.open = !closed.includes(r.dataset.region);
+  }
+  count("chats", chats.length);
+  count("prompts", prompts.length);
   showContext(context);
   $("history-off").hidden = on;
   $("chats").replaceChildren(...chats.map((c) => {
@@ -699,6 +738,7 @@ const start = attempt(async () => {
     b.dataset.name = s.name;
     return b;
   }));
+  count("skills", state.skills.length);
   if (!state.skills.length) $("skills").textContent = "None found. The README explains how to add one.";
   $("log").replaceChildren();
   last = null;

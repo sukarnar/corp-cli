@@ -265,3 +265,24 @@ def save_prompt(name: str, text: str, replace: bool = False) -> None:
 
 def delete_prompt(name: str) -> None:
     _remove(_prompt_path(name), f"there is no saved prompt {name!r}")
+
+
+# --- the page ----------------------------------------------------------------
+
+REGIONS = ("chats", "prompts", "skills")  # parts of the side panel that can be folded
+
+
+def closed_regions() -> list[str]:
+    try:
+        found = json.loads(folder("gui.json").read_text("utf-8"))["closed"]
+        return [name for name in REGIONS if name in found]
+    except (OSError, ValueError, TypeError, KeyError):
+        return []
+
+
+def save_closed_regions(names) -> None:
+    closed = [name for name in REGIONS if isinstance(names, list) and name in names]
+    try:
+        _write(folder("gui.json"), json.dumps({"closed": closed}))
+    except OSError:
+        pass  # it only matters at the next start
