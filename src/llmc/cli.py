@@ -3,10 +3,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import textwrap
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, config, context, doctor, documents, library, skills, store, symbols, usage
+from . import __version__, activity, agent, agents, config, context, doctor, documents, installer, library, skills, store, symbols, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -127,6 +128,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("mcp", parents=[conn], help="check MCP servers").set_defaults(run=cmd_mcp)
     sub.add_parser("agents", parents=[conn], help="list agents").set_defaults(run=cmd_agents)
     sub.add_parser("skills", parents=[conn], help="list skills").set_defaults(run=cmd_skills)
+    add = sub.add_parser("add", help="install or update ready-made agents")
+    add.add_argument("names", nargs="*", metavar="AGENT", help="default: list them")
+    add.add_argument("--update", action="store_true", help="update every ready-made agent you have")
+    add.add_argument(
+        "--replace", action="store_true",
+        help="take the new files also where you changed them; keeps your settings and a copy of the old file",
+    )  # fmt: skip
+    add.set_defaults(run=cmd_add)
     past = sub.add_parser("history", help="list, show or delete saved chats")
     past.add_argument("action", nargs="?", default="list", choices=["list", "show", "delete"])
     past.add_argument("words", nargs="*", metavar="ID", help="chats; for list: a text to search for")
@@ -912,6 +921,46 @@ def describe(persona: agents.Agent, box: Toolbox | None) -> str:
 def cmd_agents(args) -> int:
     list_agents(find_agents())
     return 0
+
+
+def cmd_add(args) -> int:
+    if not args.names and not args.update:
+        if args.replace:
+            raise ConfigError("--replace needs the name of an agent, or --update")
+        words = {"": "", "installed": "installed", "update": "UPDATE", "changed": "CHANGED"}
+        for name, state, about in installer.status():
+            print(f"{name:<18}{words[state]:<11}{textwrap.shorten(about, 90, placeholder='...')}")
+        print("\nInstall one with: llmc add NAME. Update those you have with: llmc add --update")
+        return 0
+    names = list(dict.fromkeys(args.names + (installer.installed() if args.update else [])))
+    if not names:
+        print("You have none of the ready-made agents. See them with: llmc add")
+        return 0
+    results = installer.install(names, args.replace)
+    words = {"new": "installed", "updated": "updated", "merged": "updated, with your changes", "replaced": "replaced"}
+    for r in results:
+        if r.state in words:
+            print(clean(f"{words[r.state]}: {r.path}" + (f" (the old one is {r.backup.name})" if r.backup else "")))
+    kept = [r for r in results if r.state == "kept"]
+    if kept:
+        print("\nNot updated, because they differ and llmc cannot tell which changes are yours:")
+        for r in kept:
+            print(clean(f"  {r.path}"))
+        print("Add --replace to take the new ones. That keeps the settings in the first section of a skill,")
+        print("and folder: and model: of an agent. The old file stays next to the new one as a .old file.")
+    elif all(r.state == "same" for r in results):
+        print("Everything is up to date")
+    sections, steps = installer.missing(names)
+    if sections:
+        print(clean(f"\nAdd this at the end of {config.user_path()}, and replace what is in CAPITALS:\n"))
+        print(clean("\n".join(sections)))
+    if steps and args.names:
+        print("Then:" if sections else "\nStill to do, if you have not yet:")
+        for step in steps:
+            print(clean(f"- {step}"))
+    if any(r.state in words for r in results):
+        print("\nRestart llmc if it is open")
+    return 1 if kept else 0
 
 
 def cmd_tools(args) -> int:

@@ -201,11 +201,10 @@ python -m pip install pypdf
 
 The [documents agent](examples/agents/documents.md) answers questions from all Word, Excel, PDF and text files (`.txt`, `.md`, `.rst`, `.adoc`, `.csv`, `.tsv`) in a folder and its subfolders, and names the file and page.
 
-**1. Copy the agent** from the `llmc` repo folder:
+**1. Install the agent:**
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME\.llmc\agents" | Out-Null
-Copy-Item examples\agents\documents.md "$HOME\.llmc\agents\"
+llmc add documents
 ```
 
 **2. Give it your folder:** add a line below `description:` in `~/.llmc/agents/documents.md`. Without it, the agent searches the folder where you start `llmc`:
@@ -522,7 +521,7 @@ Save it as `reviewer.md` in one of these places. If names clash, the later one w
 
 Use it with `--agent reviewer`, with `/agent reviewer` in chat, or with the picker in the GUI. `llmc agents` lists them.
 
-Ready-made agents are in [examples/agents](examples/agents):
+Ready-made agents are in [examples/agents](examples/agents). Install one with a command, for example `llmc add reviewer`; see [below](#install-and-update-ready-made-agents):
 
 - `reviewer` finds bugs and only reads.
 - `fixer` makes small changes.
@@ -530,12 +529,7 @@ Ready-made agents are in [examples/agents](examples/agents):
 - `email-reader` reads the emails and hands them to `email-checker`, as an example of two agents working together.
 - `apex` changes Oracle APEX applications written in APEXlang. It needs [some setup](#example-oracle-apex-with-apexlang).
 - `email-compare` does the same check with your own Python function, which is more reliable. It needs the [`compare_emails` tool](#example-use-your-own-python-function).
-
- To install them for yourself, run this in PowerShell from the repo folder. It replaces files of the same name:
-
-```powershell
-New-Item -ItemType Directory -Force $HOME\.llmc\agents | Out-Null; Copy-Item examples\agents\*.md $HOME\.llmc\agents
-```
+- `database`, `documents`, `browser`, `servicenow`, `flexdeploy`, `travel`, `git`, `release`, `outlook`, `briefing` and `plsql-tester` have their own examples below.
 
 - An agent can use only the tools it lists, and turns them on without `--tools`. Without a `tools` line it can only read. An empty `tools:` means none.
 - Tools that change or run something still ask for approval, and tools disabled by IT stay disabled. An agent file cannot change that.
@@ -544,23 +538,35 @@ New-Item -ItemType Directory -Force $HOME\.llmc\agents | Out-Null; Copy-Item exa
 - An agent file inside a project can only name a folder inside that project.
 - `-m` wins over the agent's model, which wins over the configuration file.
 
+### Install and update ready-made agents
+
+```
+llmc add                    # list them, and what you have
+llmc add database           # install one, with its skill, tool or server
+llmc add --update           # update all you have, after updating llmc
+```
+
+- `llmc add NAME` also says what is left to do. It prints the section for your configuration file, with the paths of this computer filled in, but never changes that file.
+- **An update keeps your changes**, such as the first section of a skill or the `folder:` line of an agent. If you and the new version changed the same lines, or you changed a Python file, it leaves your file alone and says so.
+- The first time, it cannot tell your changes in files you copied by hand from an older version. It then updates nothing by itself. `llmc add --update --replace` takes the new files, keeps your settings in the first section of a skill and the `folder:` and `model:` lines, and saves the old file next to the new one as `.old`. Copy other changes over from there.
+- The files come with `llmc` itself; nothing is downloaded.
+
 ### Example: Oracle APEX with APEXlang
 
-The [apex agent](examples/agents/apex.md) edits an APEX application that you exported as APEXlang files. It needs APEX 26.1 or later, SQLcl 26.1.2 or later and [Oracle's skills](https://github.com/oracle/skills). Run the PowerShell commands from the `llmc` repo folder.
+The [apex agent](examples/agents/apex.md) edits an APEX application that you exported as APEXlang files. It needs APEX 26.1 or later, SQLcl 26.1.2 or later and [Oracle's skills](https://github.com/oracle/skills).
 
 **1. Copy Oracle's skills** for your APEX version; this is for 26.1. Leave out Oracle's `apexlang-compile` and `apexlang-deploy`, which are for Linux shells.
 
 ```powershell
 git clone --depth 1 https://github.com/oracle/skills.git "$HOME\oracle-skills"
-New-Item -ItemType Directory -Force "$HOME\.llmc\skills", "$HOME\.llmc\agents", "$HOME\.llmc\tools" | Out-Null
+New-Item -ItemType Directory -Force "$HOME\.llmc\skills" | Out-Null
 Copy-Item -Recurse -Force "$HOME\oracle-skills\apex\apexlang-26-1-*" "$HOME\.llmc\skills\"
 ```
 
-**2. Copy the agent and the tool:**
+**2. Install the agent and the tool:**
 
 ```powershell
-Copy-Item examples\agents\apex.md "$HOME\.llmc\agents\"
-Copy-Item examples\tools\apex_validate_tool.py "$HOME\.llmc\tools\"
+llmc add apex
 ```
 
 **3. Add the tool** at the end of the configuration file, with your paths to Python and SQLcl:
@@ -591,13 +597,10 @@ The [plsql-tester agent](examples/agents/plsql-tester.md) writes test scripts fo
 
 **1. Save a connection in SQLcl** for an account that may run the code and change the tables it uses, but no more. Save the password too, because the tool cannot ask for it: `conn -save dev_test -savepwd test_user@//devserver:1521/service`
 
-**2. Copy the skill, the agent and the tool** from the `llmc` repo folder:
+**2. Install the skill, the agent and the tool:**
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME\.llmc\skills", "$HOME\.llmc\agents", "$HOME\.llmc\tools" | Out-Null
-Copy-Item -Recurse -Force examples\skills\plsql-tests "$HOME\.llmc\skills\"
-Copy-Item examples\agents\plsql-tester.md "$HOME\.llmc\agents\"
-Copy-Item examples\tools\plsql_test_tool.py "$HOME\.llmc\tools\"
+llmc add plsql-tester
 ```
 
 **3. Add the tool** at the end of the configuration file, with your paths to Python and SQLcl, and your connection as the last part:
@@ -633,12 +636,10 @@ The [database agent](examples/agents/database.md) explains tables, writes querie
 plans = true
 ```
 
-**2. Copy the agent and the skill** from the `llmc` repo folder:
+**2. Install the agent and the skill:**
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME\.llmc\agents", "$HOME\.llmc\skills" | Out-Null
-Copy-Item examples\agents\database.md "$HOME\.llmc\agents\"
-Copy-Item -Recurse -Force examples\skills\database "$HOME\.llmc\skills\"
+llmc add database
 ```
 
 **3. Edit the first section** of `~/.llmc/skills/database/SKILL.md`: your connection, the schemas, and what a stranger would not know, such as "STATUS 9 means cancelled". This improves the answers more than anything else.
@@ -660,13 +661,11 @@ Copy-Item -Recurse -Force examples\skills\database "$HOME\.llmc\skills\"
 
 The [browser agent](examples/agents/browser.md) opens web pages, reads them and fills in simple forms. It uses the Edge on your computer through [a small Python server](examples/mcp/browser_server.py) and the [pyagentbrowser](https://github.com/peter-gy/pyagentbrowser) package. You do not need Node.js. Check first that your company allows this: the package is still marked alpha, and one person maintains it. It does not work if IT set `mcp_read_only`.
 
-**1. Install the package, and copy the server and the agent** from the `llmc` repo folder. Version 0.45.1 is the one tested with `llmc`:
+**1. Install the package, and the agent with its server.** Version 0.45.1 is the one tested with `llmc`:
 
 ```powershell
 python -m pip install pyagentbrowser==0.45.1
-New-Item -ItemType Directory -Force "$HOME\.llmc\agents", "$HOME\.llmc\browser" | Out-Null
-Copy-Item examples\mcp\browser_server.py "$HOME\.llmc\browser\"
-Copy-Item examples\agents\browser.md "$HOME\.llmc\agents\"
+llmc add browser
 ```
 
 If pip reports a certificate error, update pip to 24.2 or later, which uses the Windows certificate store, or add `--cert` with your company's `.pem` file.
@@ -723,12 +722,10 @@ With either limit, Enter works only in search fields, because it could send a fo
 
 The [briefing agent](examples/agents/briefing.md) looks through your emails and calendar and writes down what needs you today. [A small script](examples/briefing/briefing.py) runs it at fixed times and tells you when the briefing is ready. **Yes** opens it as a chat in the GUI, where you can ask about it.
 
-**1. Set up Outlook** as in [the example above](#example-read-outlook-emails-and-calendars), with `--calendar`. Then copy the agent and the script from the `llmc` repo folder:
+**1. Set up Outlook** as in [the example above](#example-read-outlook-emails-and-calendars), with `--calendar`. Then install the agent and its script:
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME\.llmc\briefing" | Out-Null
-Copy-Item examples\agents\briefing.md "$HOME\.llmc\agents\"
-Copy-Item examples\briefing\briefing.py "$HOME\.llmc\briefing\"
+llmc add briefing
 ```
 
 **2. Try it once,** with the Python that has `llmc`:
@@ -754,12 +751,10 @@ python "$HOME\.llmc\briefing\briefing.py" --schedule 08:30 13:00
 
 The [servicenow agent](examples/agents/servicenow.md) answers questions about tickets and knowledge articles, and creates or updates tickets. It uses the browser server from the example above, and a [skill](examples/skills/servicenow/SKILL.md) with the steps for each task. Check first that your company allows this. If it offers its own access for programs (the ServiceNow REST API), that is more reliable than a browser.
 
-**1. Set up the browser server** as in [the example above](#example-a-web-browser), then copy the agent and the skill from the `llmc` repo folder:
+**1. Set up the browser server** as in [the example above](#example-a-web-browser), then install the agent, which also updates the server:
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME\.llmc\skills" | Out-Null
-Copy-Item examples\agents\servicenow.md "$HOME\.llmc\agents\"
-Copy-Item -Recurse -Force examples\skills\servicenow "$HOME\.llmc\skills\"
+llmc add servicenow
 ```
 
 **2. Write your company's address** in the first section of `~/.llmc/skills/servicenow/SKILL.md`. Notes such as "Laptop problems go to the group Workplace IT" help too.
@@ -782,12 +777,10 @@ Do not use `--headless`, because you sign in yourself in the browser window.
 
 The [flexdeploy agent](examples/agents/flexdeploy.md) answers questions such as "which version is in TEST?" or "why did the last deployment fail?", and submits builds and deployments. It works like the ServiceNow example above: the browser server and a [skill](examples/skills/flexdeploy/SKILL.md). Check first that your company allows this.
 
-**1. Set up the browser server** as in [its example](#example-a-web-browser), then copy the agent and the skill from the `llmc` repo folder:
+**1. Set up the browser server** as in [its example](#example-a-web-browser), then install the agent, which also updates the server:
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME\.llmc\skills" | Out-Null
-Copy-Item examples\agents\flexdeploy.md "$HOME\.llmc\agents\"
-Copy-Item -Recurse -Force examples\skills\flexdeploy "$HOME\.llmc\skills\"
+llmc add flexdeploy
 ```
 
 **2. Edit the first section** of `~/.llmc/skills/flexdeploy/SKILL.md`: the whole address, as your browser shows it when you open FlexDeploy (such as `https://flexdeploy.corp.example:8000/flexdeploy`), and the names of your production environments.
@@ -814,13 +807,10 @@ The [travel agent](examples/agents/travel.md) compares flights, hotels and renta
 
 **Read this first:** the terms of both sites forbid automated tools without their permission ([Kayak](https://www.kayak.com/terms-of-use), [Expedia](https://www.expedia.com/lp/b/terms-of-service)), and Expedia's allow only personal, non-commercial use. They may block the browser or your account. Whether to use this is your decision; for business trips, ask your company's travel team first. The skill was written without trying it on the two sites, for this reason.
 
-**1. Set up the browser server** as in [its example](#example-a-web-browser), then copy the agent and the skill from the `llmc` repo folder. Copy `browser_server.py` again if you have an older one; it now refuses card fields:
+**1. Set up the browser server** as in [its example](#example-a-web-browser), then install the agent, which also updates the server:
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME\.llmc\skills" | Out-Null
-Copy-Item examples\mcp\browser_server.py "$HOME\.llmc\browser\"
-Copy-Item examples\agents\travel.md "$HOME\.llmc\agents\"
-Copy-Item -Recurse -Force examples\skills\travel "$HOME\.llmc\skills\"
+llmc add travel
 ```
 
 **2. Write your usual airport, currency and preferences** in the first section of `~/.llmc/skills/travel/SKILL.md`.
@@ -844,12 +834,10 @@ command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow",
 
 The [release agent](examples/agents/release.md) collects the changes since the last release from Git, checks the build in FlexDeploy, and drafts the release notes and the text of the ServiceNow change. It only looks and writes drafts. The steps and the layout of both texts are in a [skill](examples/skills/release/SKILL.md).
 
-**1. Set up** [Git](#example-local-git-repositories) and [FlexDeploy](#example-flexdeploy-builds-and-deployments) as in their examples, then copy the agent and the skill from the `llmc` repo folder. Copy `git_server.py` again if you have an older one; the agent needs its list of tags:
+**1. Set up** [Git](#example-local-git-repositories) and [FlexDeploy](#example-flexdeploy-builds-and-deployments) as in their examples, then install the agent, which also updates the server:
 
 ```powershell
-Copy-Item examples\mcp\git_server.py "$HOME\.llmc\git\"
-Copy-Item examples\agents\release.md "$HOME\.llmc\agents\"
-Copy-Item -Recurse -Force examples\skills\release "$HOME\.llmc\skills\"
+llmc add release
 ```
 
 **2. Edit the first section** of `~/.llmc/skills/release/SKILL.md`: how your team marks releases, what your ticket numbers look like, and your usual steps to deploy and go back.
@@ -865,12 +853,10 @@ Copy-Item -Recurse -Force examples\skills\release "$HOME\.llmc\skills\"
 
 The [git agent](examples/agents/git.md) explains changes and history, writes commit messages, commits, makes or switches branches, and fetches, pulls and pushes. It uses [a small Python server](examples/mcp/git_server.py) and the Git on your computer; there is nothing to install with pip. It does not work if IT set `mcp_read_only`.
 
-**1. Copy the server and the agent** from the `llmc` repo folder:
+**1. Install the server and the agent:**
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME\.llmc\agents", "$HOME\.llmc\git" | Out-Null
-Copy-Item examples\mcp\git_server.py "$HOME\.llmc\git\"
-Copy-Item examples\agents\git.md "$HOME\.llmc\agents\"
+llmc add git
 ```
 
 **2. Add the server** at the end of the configuration file, with your repositories:
@@ -896,12 +882,10 @@ Each folder after `--repo` is a repository, or a folder with repositories direct
 
 The [outlook agent](examples/agents/outlook.md) finds, reads and summarizes your emails and meetings. It cannot send, answer, accept, delete, move or mark anything; [another agent](#let-it-write-drafts) can write drafts. It uses [a small Python server](examples/mcp/outlook_server.py) and the classic Outlook for Windows, with the account that is already signed in; there is nothing to install with pip. **Check first that your company allows this**: what the agent reads goes to your LLM server. It does not work with the new Outlook, or if IT set `mcp_read_only`.
 
-**1. Copy the server and the agent** from the `llmc` repo folder:
+**1. Install the server and the agent:**
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME\.llmc\agents", "$HOME\.llmc\outlook" | Out-Null
-Copy-Item examples\mcp\outlook_server.py "$HOME\.llmc\outlook\"
-Copy-Item examples\agents\outlook.md "$HOME\.llmc\agents\"
+llmc add outlook
 ```
 
 **2. Add the server** at the end of the configuration file, with the folders and calendars it may read:
@@ -925,11 +909,10 @@ trust = ["folders", "search", "calendar"]
 
 The [outlook-writer agent](examples/agents/outlook-writer.md) can also save new emails and answers in your Drafts folder. It cannot send them: you open the draft in Outlook, check it and click **Send** yourself. The other Outlook agents stay read-only.
 
-1. Copy the agent, and the server again if yours is older:
+1. Install the agent. This also updates the server:
 
    ```powershell
-   Copy-Item examples\agents\outlook-writer.md "$HOME\.llmc\agents\"
-   Copy-Item examples\mcp\outlook_server.py "$HOME\.llmc\outlook\"
+   llmc add outlook-writer
    ```
 
 2. Give the permission: add `"--drafts"` at the end of `command` in the `[mcp.outlook]` section, and restart `llmc`.
@@ -943,7 +926,7 @@ The [outlook-writer agent](examples/agents/outlook-writer.md) can also save new 
 
 #### Let it send those drafts
 
-The [outlook-sender agent](examples/agents/outlook-sender.md) does the same as outlook-writer, and can then send the draft. Copy it and the server as above, and add `"--drafts", "--send"` at the end of `command`. Update `llmc` too: older versions would offer "always allow" for sending. Check first that your company allows this.
+The [outlook-sender agent](examples/agents/outlook-sender.md) does the same as outlook-writer, and can then send the draft. Install it with `llmc add outlook-sender`, and add `"--drafts", "--send"` at the end of `command`. Update `llmc` too: older versions would offer "always allow" for sending. Check first that your company allows this.
 
 - **Every email needs your yes in `llmc`**, which shows the real addresses and the subject. `trust`, `--allow` and "always allow" do not work for sending. The text was shown when you approved the draft.
 - It can only send drafts it saved itself since `llmc` was started, not your other drafts, and no meeting invitations.
@@ -952,7 +935,7 @@ The [outlook-sender agent](examples/agents/outlook-sender.md) does the same as o
 
 #### Let it book your calendar
 
-The [outlook-calendar agent](examples/agents/outlook-calendar.md) can look at your calendar and add entries to it. Copy it and the server as above, add `"--book"` at the end of `command` in the `[mcp.outlook]` section, and restart `llmc`. You can use it together with `"--drafts"`. Then try `llmc chat --agent outlook-calendar` and "Book 30 minutes on Thursday at 14:00 to prepare the budget."
+The [outlook-calendar agent](examples/agents/outlook-calendar.md) can look at your calendar and add entries to it. Install it with `llmc add outlook-calendar`, add `"--book"` at the end of `command` in the `[mcp.outlook]` section, and restart `llmc`. You can use it together with `"--drafts"`. Then try `llmc chat --agent outlook-calendar` and "Book 30 minutes on Thursday at 14:00 to prepare the budget."
 
 - Entries go into the first calendar after `--calendar`. `llmc` asks before each one and shows the day, the time and who is invited. Do not add `book` to `trust`.
 - **Invitations are not sent.** A meeting with other people is saved in your calendar only. Open it in Outlook, check it and click **Send**.
