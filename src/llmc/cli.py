@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, agent, agents, config, doctor, skills, store
+from . import __version__, agent, agents, config, context, doctor, skills, store, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -14,7 +14,7 @@ from .tools import Toolbox
 
 CHAT_COMMANDS = (
     "/exit", "/quit", "/clear", "/model", "/tools", "/skills", "/agents", "/agent", "/help", "/history",
-    "/resume", "/prompts", "/prompt", "/save",
+    "/resume", "/prompts", "/prompt", "/save", "/compact", "/context",
 )  # fmt: skip
 CHAT_HELP = """\
 /clear         start a new chat
@@ -23,6 +23,8 @@ CHAT_HELP = """\
 /save NAME     save your last message as a prompt
 /prompts       list saved prompts
 /prompt NAME [TEXT]  send a saved prompt, followed by TEXT
+/compact [TEXT]  replace the chat by a summary, to free space; TEXT: what matters most
+/context       show how much of the model's context the chat fills
 /model [NAME]  switch model; without NAME list the models
 /tools         list tools
 /skills        list skills
@@ -54,6 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("-t", "--temperature", type=float)
     gen.add_argument("--max-tokens", type=int)
     gen.add_argument("--show-thinking", action="store_true", help="print model reasoning to stderr")
+    gen.add_argument("--show-usage", action="store_true", help="print token counts to stderr")
 
     gen.add_argument("--agent", metavar="NAME", help="use a named agent, with its own tools")
     gen.add_argument(
@@ -125,6 +128,11 @@ def build_parser() -> argparse.ArgumentParser:
     past.add_argument("words", nargs="*", metavar="ID", help="chats; for list: a text to search for")
     past.add_argument("--all", action="store_true", help="with delete: delete every saved chat")
     past.set_defaults(run=cmd_history)
+    used = sub.add_parser("usage", help="show how many tokens you used")
+    used.add_argument("--days", type=int, default=30, help="how far back; default: 30")
+    used.add_argument("--by", choices=["model", "agent", "day"], default="model", help="default: model")
+    used.add_argument("--delete", action="store_true", help="delete the record")
+    used.set_defaults(run=cmd_usage)
     saved = sub.add_parser("prompts", help="list, show, save or delete saved prompts")
     saved.add_argument("action", nargs="?", default="list", choices=["list", "show", "save", "delete"])
     saved.add_argument("name", nargs="?")
@@ -244,12 +252,16 @@ class Keeper:
 
 
 def respond(
-    client: Client, model: str, messages: list[dict], args, box: Toolbox | None, keep: Keeper
+    client: Client, model: str, messages: list[dict], args, box: Toolbox | None, keep: Keeper,
+    gauge: context.Gauge | None = None,
 ) -> bool:
-    """Run one turn and print it. Return whether the model gave an answer."""
+    """Run one turn and print it. Return whether the model gave an answer.
+
+    With a gauge, as in a chat, also say how full the context is."""
     interactive = sys.stdout.isatty() and sys.stderr.isatty()
     status = thinking = answered = False
     last = ""
+    total = usage.Total()
 
     def tidy() -> None:
         """Remove the status text and end an unfinished line."""
@@ -262,7 +274,7 @@ def respond(
         last = ""
 
     events = agent.turn(
-        client, model, messages, box, temperature=args.temperature, max_tokens=args.max_tokens
+        client, model, messages, box, gauge, temperature=args.temperature, max_tokens=args.max_tokens
     )
     try:
         for kind, value in events:
@@ -290,6 +302,13 @@ def respond(
             elif kind == "truncated":
                 tidy()
                 note("\n[reply cut off at the token limit]")
+            elif kind == "usage":
+                total.add(value)
+                usage.record(keep.cfg, value, keep.agent)
+            elif kind == "trimmed":
+                tidy()
+                note(f"[{shortened(value)}]")
+                keep.chat.add({"type": "note", "text": shortened(value)})
             elif kind == "tool":
                 tidy()
                 keep.chat.add(store.tool_event(kind, value))
@@ -306,7 +325,42 @@ def respond(
     if not answered:
         note("[the model returned no text]")
         keep.chat.add({"type": "note", "text": "The model returned no text."})
+    if total and (args.show_usage or (gauge and interactive)):
+        note(f"[{total}" + (f"; {fullness(client, model, messages, box, gauge)[0]}]" if gauge else "]"))
     return answered
+
+
+def shortened(number: int) -> str:
+    return f"Shortened {number} old tool result{'s' if number > 1 else ''} to save space."
+
+
+def fullness(client: Client, model: str, messages, box, gauge: context.Gauge) -> tuple[str, bool]:
+    """How full the context is, in words, and whether that is too much."""
+    used, limit = gauge.tokens(messages, box.schemas() if box else None), client.known_size(model)
+    return context.describe(used, limit), bool(limit and used > context.WARN_AT * limit)
+
+
+def shorten_chat(client: Client, model: str, messages, args, keep: Keeper, gauge, focus: str) -> list[dict]:
+    """The messages after /compact: a summary, or the same ones if that failed."""
+    if sys.stderr.isatty():
+        note("Writing a summary. Ctrl+C stops it.")
+    try:
+        for kind, value in context.compact(client, model, messages, gauge, focus, temperature=args.temperature):
+            if kind == "usage":
+                usage.record(keep.cfg, value, keep.agent)
+            elif kind == "summary":
+                summary, new = value
+                event = {"type": "summary", "text": summary}
+                keep.chat.add(event)
+                print_log([event])
+                before, after = gauge.tokens(messages), gauge.tokens(new)
+                note(f"[the chat now takes about {after:,} tokens instead of {before:,}]")
+                return new
+    except KeyboardInterrupt:
+        note("[stopped; the chat was not changed]")
+    except LlmcError as e:
+        show_error(e)
+    return messages
 
 
 def cmd_ask(args) -> int:
@@ -483,6 +537,8 @@ def print_log(log: list[dict]) -> None:
             print(clean(f"[{e['name']} {' '.join(e['arguments'].split())[:100]}]"))
         elif e["type"] == "transcript":
             print(clean(f"\n[transcript of {e['name']}]\n{e['text']}"))
+        elif e["type"] == "summary":
+            print(clean(f"\n[summary of the chat until here]\n{e['text']}"))
         elif e["type"] == "image":
             print("[a picture: open this chat in llmc gui to see it]")
         elif e["type"] in ("error", "note"):
@@ -529,6 +585,27 @@ def cmd_history(args) -> int:
     return 0
 
 
+def cmd_usage(args) -> int:
+    if args.delete:
+        usage.delete()
+        print("Deleted the record of your token usage")
+        return 0
+    if args.days < 1:
+        raise ConfigError("--days must be at least 1")
+    rows = usage.report(args.days, args.by)
+    if not rows:
+        note(f"Nothing recorded in the last {args.days} days. Servers that count no tokens are not shown.")
+        return 0
+    width = max(len(name) for name, _, _ in rows)
+    width = max(width, len(args.by))
+    print(f"{args.by.capitalize():<{width}}  {'Requests':>8}  {'Tokens in':>13}  {'Tokens out':>13}  {'Out/s':>6}")
+    for name, requests, total in rows:
+        speed = usage.rate(total.completion, total.seconds)
+        numbers = f"{requests:>8,}  {total.prompt:>13,}  {total.completion:>13,}  {speed:>6}"
+        print(clean(f"{name:<{width}}  {numbers}"))
+    return 0
+
+
 def cmd_prompts(args) -> int:
     if args.action == "list":
         list_prompts()
@@ -564,6 +641,7 @@ def cmd_chat(args) -> int:
     model = args.model or (persona and persona.model) or client.pick_model()
     start = agent.system_messages(cfg, box, persona)
     messages = start + keep.chat.messages
+    gauge = context.Gauge()
     saving = f"Saved in {store.folder('history')}" if keep.on else "This chat is not saved"
     note(f"{model} at {cfg.base_url}. /help for commands. {saving}.")
     if persona:
@@ -589,6 +667,19 @@ def cmd_chat(args) -> int:
                 messages = list(start)
                 keep = Keeper(cfg, cfg.history)
                 note("New chat.")
+            elif command == "/compact":
+                keep.model, keep.agent = model, persona and persona.name
+                messages[len(start) :] = shorten_chat(
+                    client, model, messages[len(start) :], args, keep, gauge, arg.strip()
+                )
+                keep.chat.messages = messages[len(start) :]
+                if keep.chat.messages:
+                    keep.save()
+            elif command == "/context":
+                client.context_size(model)
+                note(fullness(client, model, messages, box, gauge)[0].capitalize())
+                if not client.known_size(model):
+                    note("The server does not say how much the model can take in. Set it: context = NUMBER")
             elif command == "/history":
                 list_history(arg.strip())
             elif command == "/resume":
@@ -657,7 +748,7 @@ def cmd_chat(args) -> int:
         done = False
         keep.begin(model, persona and persona.name, typed, skill=skill)
         try:
-            done = respond(client, model, messages, args, box, keep)
+            done = respond(client, model, messages, args, box, keep, gauge)
         except KeyboardInterrupt:
             note("[stopped; this turn was dropped, but finished actions are not undone]")
             keep.chat.add({"type": "note", "text": "Stopped. The model will not remember this turn."})
@@ -668,6 +759,9 @@ def cmd_chat(args) -> int:
             del messages[before:]  # keep user and assistant turns alternating
         keep.chat.messages = messages[len(start) :]
         keep.save()
+        full, too_full = fullness(client, model, messages, box, gauge)
+        if too_full:
+            note(f"[{full}. The model may soon forget the beginning or refuse. /compact makes room]")
 
 
 def list_tools(box: Toolbox) -> None:

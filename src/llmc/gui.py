@@ -19,7 +19,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, agent, agents, doctor, store, window
+from . import __version__, agent, agents, context, doctor, store, usage, window
 from .client import Client
 from .config import Config
 from .errors import LlmcError
@@ -92,6 +92,7 @@ class Session:
         self.use_tools = cfg.use_tools
         self.saved = store.Chat()
         self.saving = cfg.history
+        self.gauge = context.Gauge()
         self.busy = threading.Lock()
         self.stopping = threading.Event()
         self.send: Callable[[dict], None] = lambda event: None
@@ -204,11 +205,21 @@ class Session:
             self.busy.release()
         return {}
 
+    def fullness(self) -> dict | None:
+        """How many tokens the chat takes, about, and how many the model can take in."""
+        if not self.messages:
+            return None
+        box = self.box if self.agent or self.use_tools else None
+        messages = agent.system_messages(self.cfg, box, self.agent) + self.messages
+        used, limit = self.gauge.tokens(messages, box and box.schemas()), self.client.known_size(self.model or "")
+        return {"used": used, "limit": limit, "full": bool(limit and used > context.WARN_AT * limit)}
+
     def library(self) -> dict:
         """The saved chats and prompts."""
         return {
             "history": self.cfg.history,
             "current": self.saved.info.id,
+            "context": self.fullness(),
             "chats": [vars(info) for info in store.recent()],
             "prompts": [{"name": n, "text": t} for n, t in store.prompts().items()],
         }
@@ -313,6 +324,9 @@ class Session:
         self.stopping.clear()
         self.box.reset()
         self.active = client = self.client.fresh()
+        if body.get("compact"):
+            self._compact(client)
+            return
         before = len(self.messages)
         box = self.box if self.agent or self.use_tools else None
         picture = bool(body.get("picture"))
@@ -349,7 +363,8 @@ class Session:
             system = agent.system_messages(self.cfg, box, self.agent)
             messages = system + self.messages + [{"role": "user", "content": text}]
             answered = False
-            for kind, value in agent.turn(client, self.model, messages, box, **self.options):
+            total = usage.Total()
+            for kind, value in agent.turn(client, self.model, messages, box, self.gauge, **self.options):
                 if self.stopping.is_set():
                     raise Stopped
                 if kind == "waiting":
@@ -362,6 +377,12 @@ class Session:
                     self._show({"type": kind, "text": value})
                 elif kind == "truncated":
                     self._show({"type": "note", "text": "The reply was cut off at the token limit."})
+                elif kind == "usage":
+                    total.add(value)
+                    usage.record(self.cfg, value, self.agent and self.agent.name)
+                elif kind == "trimmed":
+                    text = f"Shortened {value} old tool result{'s' if value > 1 else ''} to save space."
+                    self._show({"type": "note", "text": text})
                 elif kind in ("tool", "tool_done"):
                     self._show_tool(kind, value)
                 elif kind == "helper":
@@ -373,6 +394,8 @@ class Session:
                 self.saved.messages = messages[len(system) :]
             else:
                 self._show({"type": "note", "text": "The model returned no text."})
+            if total:
+                self._show({"type": "usage", "text": str(total)})
         except (Stopped, LlmcError) as e:
             del self.messages[before:]
             if self.stopping.is_set():
@@ -380,6 +403,34 @@ class Session:
                     "Stopped. The model will not remember this turn. Finished actions stay done."
                 )
                 self._show({"type": "note", "text": note})
+            else:
+                self._show({"type": "error", "text": str(e), "hint": getattr(e, "hint", None)})
+        finally:
+            self.active = None
+            self._save()
+
+    def _compact(self, client: Client) -> None:
+        """Replace what the model remembers by a summary. The page still shows everything."""
+        if not self.messages:
+            raise BadRequest("there is nothing to summarize yet")
+        if not self.model:
+            raise LlmcError("no model selected", "Choose a model first.")
+        self._emit({"type": "waiting"})
+        options = {"temperature": self.options.get("temperature")}
+        try:
+            for kind, value in context.compact(client, self.model, self.messages, self.gauge, **options):
+                if self.stopping.is_set():
+                    raise Stopped
+                if kind == "usage":
+                    usage.record(self.cfg, value, self.agent and self.agent.name)
+                elif kind == "summary":
+                    text, self.saved.messages = value
+                    self._show({"type": "summary", "text": text})
+                else:
+                    self._emit({"type": "ping"})  # notices when the page has been closed
+        except (Stopped, LlmcError) as e:
+            if self.stopping.is_set():
+                self._show({"type": "note", "text": "Stopped. The chat was not changed."})
             else:
                 self._show({"type": "error", "text": str(e), "hint": getattr(e, "hint", None)})
         finally:

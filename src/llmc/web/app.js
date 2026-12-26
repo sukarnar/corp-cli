@@ -276,6 +276,8 @@ function show(event) {
     node = approval(event);
   } else if (event.type === "transcript") {
     node = el("details", { className: "fold", open: true }, el("summary", { textContent: `Transcript of ${event.name}` }), codeBlock(event.text));
+  } else if (event.type === "summary") {
+    node = fold("Summary: the model now remembers this instead of the chat above", event.text);
   } else if (event.type === "image") {
     node = drawn(event);
   } else if (event.type === "error") {
@@ -300,6 +302,7 @@ function setBusy(value) {
   $("agent").disabled = value;
   $("chats").disabled = value;
   $("speak").disabled = value;
+  $("compact").disabled = value;
   status(value ? "Working…" : "");
 }
 
@@ -314,17 +317,23 @@ async function send(event) {
     status(missing);
     return;
   }
-  let making = picture ? "Making the picture… this can take minutes" : sounds.length ? "Transcribing… this can take minutes" : "Working…";
-  setBusy(true);
-  status(making);
-  $("scroll").scrollTop = $("scroll").scrollHeight;
-  try {
-    const response = await api("chat", picture ? { text, picture } : { text, files, skill, audio: sounds });
+  const making = picture ? "Making the picture… this can take minutes" : sounds.length ? "Transcribing… this can take minutes" : "Working…";
+  await talk(picture ? { text, picture } : { text, files, skill, audio: sounds }, making, () => {
     $("text").value = "";
     grow();
     files = [];
     sounds = [];
     choose(null);
+  });
+}
+
+async function talk(body, making, accepted = () => {}) {
+  setBusy(true);
+  status(making);
+  $("scroll").scrollTop = $("scroll").scrollHeight;
+  try {
+    const response = await api("chat", body);
+    accepted();
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let rest = "";
     for (;;) {
@@ -350,6 +359,19 @@ async function send(event) {
     if (hadFocus) $("text").focus();
     await loadLibrary();
   }
+}
+
+function showContext(context) {
+  $("context").hidden = !context;
+  if (!context) return;
+  const { used, limit, full } = context;
+  const share = limit && Math.round((used / limit) * 100);
+  $("context-text").textContent = limit
+    ? `About ${used.toLocaleString()} of ${limit.toLocaleString()} tokens (${share}%)`
+    : `About ${used.toLocaleString()} tokens`;
+  $("context-bar").hidden = !limit;
+  $("context-bar").value = Math.min(share || 0, 100);
+  $("context").classList.toggle("full", full);
 }
 
 function grow() {
@@ -551,7 +573,8 @@ function savedRow(label, detail, open, remove) {
 }
 
 const loadLibrary = attempt(async () => {
-  const { history: on, current, chats, prompts } = await get("library");
+  const { history: on, current, context, chats, prompts } = await get("library");
+  showContext(context);
   $("history-off").hidden = on;
   $("chats").replaceChildren(...chats.map((c) => {
     const when = new Date(c.updated * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -687,7 +710,10 @@ $("naming-form").onsubmit = async (e) => {
   $("naming").close();
   await loadLibrary();
 };
-$("model").onchange = attempt((e) => api("settings", { model: e.target.value }));
+$("model").onchange = attempt(async (e) => {
+  await api("settings", { model: e.target.value });
+  if (!busy) await loadLibrary(); // another model can have another limit
+});
 $("image-model").onchange = attempt(async (e) => {
   await api("settings", { image_model: e.target.value });
   if (!busy) status("");
@@ -697,6 +723,7 @@ $("audio-model").onchange = attempt(async (e) => {
   if (!busy) status("");
 });
 $("speak").onclick = speak;
+$("compact").onclick = () => busy || recorder || talk({ compact: true }, "Writing a summary…");
 $("picture").onclick = () => {
   setPicture(!picture);
   $("text").focus();

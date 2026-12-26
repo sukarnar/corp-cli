@@ -8,6 +8,7 @@ from typing import Any
 from .agents import Agent
 from .client import Client
 from .config import Config
+from .context import ASK_FROM, TRIM_AT, TRIM_TO, Gauge, trim
 from .errors import LlmcError
 from .tools import MAX_OUTPUT, Toolbox, ToolError
 
@@ -27,7 +28,7 @@ def system_messages(cfg: Config, box: Toolbox | None, persona: Agent | None = No
 
 
 def turn(
-    client: Client, model: str, messages: list[dict], box: Toolbox | None, **options
+    client: Client, model: str, messages: list[dict], box: Toolbox | None, gauge: Gauge | None = None, **options
 ) -> Iterator[tuple[str, Any]]:
     """Get a reply, running tools as asked, and add everything to messages.
 
@@ -35,7 +36,10 @@ def turn(
     "waiting" before each request to the model, "tool" (call) before a tool runs
     and "tool_done" (call, status, result) after it. While another agent works
     on a run_agent call, its tool events come as "helper" (agent name, kind, value).
+    "trimmed" (number) says that old tool results were shortened to save space.
+    "usage" also has the model, and the agent if it was a helper's request.
     """
+    gauge = gauge or Gauge()
     if box:
         box.model = client.real_name(model)
     for _ in range(MAX_STEPS):
@@ -43,12 +47,21 @@ def turn(
         parts: list[str] = []
         calls: list[dict] = []
         tools = (box.schemas() if box else None) or None
+        size = gauge.tokens(messages, tools)
+        limit = client.context_size(model) if size > ASK_FROM else client.known_size(model)
+        if limit and size > TRIM_AT * limit:
+            if number := trim(messages, (size - TRIM_TO * limit) * gauge.ratio):
+                yield "trimmed", number
+        sent = gauge.characters(messages, tools)
         for kind, value in client.chat(model, messages, tools=tools, **options):
             if kind == "tool_calls":
                 calls = value
                 continue
             if kind == "text":
                 parts.append(value)
+            elif kind == "usage":
+                gauge.learn(sent, value.get("prompt", 0))
+                value = value | {"model": model}
             yield kind, value
         text = "".join(parts)
         if not calls or not box:
@@ -92,6 +105,8 @@ def _delegate(
         for kind, value in turn(client, persona.model or model, messages, tools, **options):
             if kind in ("tool", "tool_done"):
                 yield "helper", (persona.name, kind, value)
+            elif kind == "usage":
+                yield kind, value | {"agent": persona.name}
             else:
                 yield "idle", None  # lets the caller notice a stop request
     except (ToolError, LlmcError) as e:

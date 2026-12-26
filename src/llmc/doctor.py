@@ -66,6 +66,11 @@ def connection(client: Client) -> Iterator[tuple[str, str]]:
     elif not client.cfg.is_tls:
         yield "TLS", "not used (plain http)"
     yield from each
+    sizes = {name: client.known_size(name) for name in wanted or models[:1]}
+    if any(sizes.values()):
+        source = "from the configuration" if client.cfg.context else "says the server"
+        told = ", ".join(f"{name}: {size:,}" for name, size in sizes.items() if size)
+        yield "Context", f"{told} tokens, {source}"
     if failure:
         raise failure
     if each:

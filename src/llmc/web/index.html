@@ -60,6 +60,11 @@
     <p id="empty">Ask a question, or attach a text file or a recording to discuss it.</p>
   </div>
   <form id="composer">
+    <div id="context" hidden>
+      <span id="context-text"></span>
+      <progress id="context-bar" max="100" aria-label="Context used"></progress>
+      <button id="compact" type="button" title="Replace what the model remembers by a summary. You can still read the whole chat here.">Summarize to free space</button>
+    </div>
     <div id="chips"></div>
     <div id="picture-box" class="maker" hidden>
       <label for="image-model">Picture model</label>

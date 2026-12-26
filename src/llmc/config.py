@@ -35,6 +35,7 @@ SETTINGS = {
     "allow_plain_http": bool,
     "use_tools": bool,
     "history": bool,
+    "context": (int, dict),
     "connect_timeout": (int, float),
     "read_timeout": (int, float),
 }
@@ -91,6 +92,11 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # Save chats in the "history" folder next to this file, so you can continue them.
 # history = true
+
+# How many tokens the model can take in, if the server does not say so. llmc then shows how full
+# a chat is, and shortens old tool results in time. For Ollama, use the value of num_ctx.
+# context = 32768
+# context = { "qwen3.5:4b" = 32768, "gemma-4-31B" = 131072 }    # or one for each model
 
 # connect_timeout = 10
 # read_timeout = 300
@@ -159,6 +165,7 @@ class Config:
     allow_plain_http: bool = False
     use_tools: bool = False
     history: bool = True
+    context: int | dict[str, int] | None = None  # tokens the models can take in
     connect_timeout: float = 10
     read_timeout: float = 300
     ca_bundle: str | None = None
@@ -308,6 +315,13 @@ def _flatten(table: dict, where: str, base: Path) -> dict:
                 "Move it to the top of the file, above the first [section].",
             )
         out["models"], out["model_names"] = list(names), real
+    if "context" in out:
+        size = out["context"]
+        if not all(type(n) is int and n >= 1024 for n in (size.values() if isinstance(size, dict) else [size])):
+            raise ConfigError(
+                f"{where}: context must be a number of tokens, at least 1024, or a table of model = number",
+                'Put model names that contain a dot in quotes: { "gemma-3.1" = 32768 }',
+            )
     for key in PATHS:
         if out.get(key):
             # Relative paths are relative to the config file, not the shell's folder.
@@ -381,6 +395,7 @@ def _merge(into: dict, layer: dict) -> None:
     # A list of models belongs to its server, and brings its own default.
     if layer.get("base_url", into.get("base_url")) != into.get("base_url"):
         into.pop("image_model", None)
+        into.pop("context", None)
         if not into.get("audio_base_url"):
             into.pop("audio_model", None)
         if "models" not in layer:

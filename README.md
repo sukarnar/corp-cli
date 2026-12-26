@@ -25,6 +25,7 @@ git diff | llmc ask "Write a commit message"
 llmc chat
 llmc chat --resume                            # continue the latest chat
 llmc history                                  # list saved chats
+llmc usage                                    # tokens used, by model
 llmc prompts                                  # list saved prompts
 llmc chat --tools                             # let the model read files, edit, run commands
 llmc ask "Bob" --skill greet                  # use a skill
@@ -159,6 +160,7 @@ Chats from `llmc chat` and `llmc gui`, and questions you type for `llmc ask`, ar
 | `llmc history show ID` | | Print a chat |
 | `llmc chat --resume ID` | `/resume ID` | Continue a chat; without an ID, the latest |
 | `llmc history delete ID` or `--all` | | Delete chats |
+| | `/compact` | Replace the chat by a summary, [to free space](#long-chats-and-token-usage) |
 | `llmc prompts` | `/prompts` | List saved prompts |
 | `llmc prompts save NAME "text"` | `/save NAME` | Save a prompt; in chat, your last message |
 | `llmc ask --prompt NAME "more text"` | `/prompt NAME more text` | Use a saved prompt, with your own text after it |
@@ -170,6 +172,43 @@ Chats from `llmc chat` and `llmc gui`, and questions you type for `llmc ask`, ar
 - Continuing a chat sends all of it to the server you use now. `llmc` warns if that is not the server the chat was held with.
 - Continuing a chat uses its agent again, but not its model or tool setting. Approvals are not remembered.
 - If a reply fails or is stopped, your prompt is still saved, but the model does not remember that turn.
+
+## Long chats and token usage
+
+The whole chat is sent to the model with every message, and a model can take in only so much: its context. When a chat outgrows it, the server refuses, or the model silently forgets the beginning.
+
+**Tell `llmc` the limit.** vLLM reports it, and `llmc` asks when a chat gets long. Ollama and some gateways do not. Then set it in the configuration file, above the first `[section]`; for Ollama, use the value of `num_ctx`:
+
+```toml
+context = 32768
+# or one for each model:
+context = { "gemma-4-31B" = 131072, "qwen3.5:4b" = 32768 }
+```
+
+`llmc doctor` shows the limit it found.
+
+**What happens then**
+
+- `llmc chat` shows after each reply how full the context is, and `/context` shows it at any time. The GUI shows it above the message box. The number is an estimate, which gets better once the server has counted the tokens of a longer request.
+- From 75% on, old tool results, such as files the model read, are shortened until the chat fills about half. The latest results and skills stay whole. This also works in the middle of a long task of an agent. Without a known limit, nothing is shortened.
+- From 80% on, `llmc` suggests `/compact`.
+
+**`/compact`** has the model write a summary, which replaces the chat for the model. Your last question and its answer stay as they are, unless they are long. Add what matters most to you: `/compact keep all table names`. In the GUI, choose **Summarize to free space**.
+
+- You can still read the whole chat, but the model knows only the summary, and this cannot be undone. Read the summary: a model can leave something out.
+- If the summary fails or is stopped, the chat stays as it was.
+
+**Token usage.** If the server counts tokens, `llmc chat` and the GUI show the numbers for each reply, with those of its tool steps and of other agents. `llmc ask --show-usage` prints them too, apart from the answer. `llmc usage` adds them up:
+
+```
+llmc usage                    # the last 30 days, by model
+llmc usage --by day --days 7
+llmc usage --by agent
+llmc usage --delete
+```
+
+- The record is `usage.jsonl`, next to the configuration file. It has the time, server, model, agent and numbers of each request, but no text. Scripts are included. With `--no-history`, or `history = false`, nothing is recorded.
+- Pictures, recordings and replies you stopped are not counted.
 
 ## Tools
 
@@ -186,7 +225,7 @@ Tools are off unless you pass `--tools` or set `use_tools = true`. They work in 
 - When nobody can answer, for example in a script or with piped input, those actions are denied. `--allow write_file` lets one tool run without asking.
 - File tools cannot leave the working folder. **An approved command can**: it runs with your full rights, so read it first. `--allow run_command` removes that check completely.
 - The model can be misled by text inside files it reads. The approval prompt is your protection against that.
-- Tool definitions and file contents use up context. If a local model forgets things or ignores tools, raise its context length (in Ollama, `num_ctx`).
+- Tool definitions and file contents use up context. If a local model forgets things or ignores tools, raise its context length (in Ollama, `num_ctx`) and [tell `llmc`](#long-chats-and-token-usage).
 - More tools can come from MCP servers; see below.
 
 Add your own tools in the configuration file. The program gets the arguments as JSON on its standard input and prints its result:

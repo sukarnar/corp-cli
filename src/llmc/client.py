@@ -11,15 +11,18 @@ import copy
 import http.client
 import json
 import queue
+import re
 import secrets
 import socket
 import ssl
 import threading
+import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
 
-from . import __version__, tls
+from . import __version__, tls, usage
 from .config import Config
 from .errors import AuthError, ConfigError, ConnectError, LlmcError
 
@@ -35,6 +38,9 @@ class Client:
         self._aborted = False
         self._worker: Client | None = None
         self.for_speech = False
+        # What is known about the server, shared by all copies of this client.
+        self.sizes: dict[str, int | None] = {}  # tokens a model can take in
+        self.counting: dict[str, bool] = {}  # whether it accepts being asked for token counts
 
     def fresh(self) -> Client:
         """A copy for another request. Reuses the loaded certificates and key."""
@@ -140,6 +146,11 @@ class Client:
         return conn, resp
 
     def _http_error(self, resp: http.client.HTTPResponse, path: str) -> LlmcError:
+        error = self._explain(resp, path)
+        error.status = resp.status
+        return error
+
+    def _explain(self, resp: http.client.HTTPResponse, path: str) -> LlmcError:
         raw = resp.read(65536).decode("utf-8", "replace")
         detail = raw.strip()
         try:
@@ -167,6 +178,8 @@ class Client:
             return LlmcError(message, hint)
         if resp.status == 413:
             return LlmcError(message, "This is more than the server accepts. Split the file or make it smaller.")
+        if resp.status == 400 and re.search(r"context.{0,20}(length|size|window)|too many tokens", detail, re.I):
+            return LlmcError(message, "The chat is too long for this model. In a chat, /compact shortens it.")
         if resp.status == 400 and "tool" in detail.lower():
             return LlmcError(message, "This model or server may not support tools: use --no-tools.")
         if resp.status == 404 and self.for_speech:
@@ -198,11 +211,44 @@ class Client:
                 payload = json.loads(resp.read())
             finally:
                 conn.close()
-            return sorted(m["id"] for m in payload.get("data") or [])
+            found = payload.get("data") or []
+            for m in found:
+                sizes = (m.get(key) for key in ("max_model_len", "context_length", "context_window"))
+                if size := next((n for n in sizes if type(n) is int and n >= 1024), None):
+                    self.sizes[m["id"]] = size
+            return sorted(m["id"] for m in found)
         except (OSError, http.client.HTTPException) as e:
             raise self._errors(e) from None
         except (ValueError, KeyError, TypeError, AttributeError):
             raise LlmcError("unexpected reply to /models", "Is base_url OpenAI-compatible?") from None
+
+    def known_size(self, model: str) -> int | None:
+        """How many tokens the model can take in, if llmc knows it already."""
+        real = self.real_name(model)
+        if isinstance(self.cfg.context, int):
+            return self.cfg.context
+        if self.cfg.context:
+            aliases = [alias for alias, name in self.cfg.model_names.items() if name == real]
+            for name in (model, real, *aliases):
+                if name in self.cfg.context:
+                    return self.cfg.context[name]
+        return self.sizes.get(real)
+
+    def context_size(self, model: str) -> int | None:
+        """The same, but asks the server once. vLLM tells it, Ollama does not."""
+        real = self.real_name(model)
+        if not (size := self.known_size(model)) and real not in self.sizes:
+            other = self.fresh()
+            quick = {k: min(getattr(self.cfg, k), 5) for k in ("connect_timeout", "read_timeout")}
+            other.cfg = replace(self.cfg, **quick)
+            try:
+                names = other.models_at(model)
+                if len(names) == 1 and names[0] in self.sizes:  # it may call itself something else
+                    self.sizes.setdefault(real, self.sizes[names[0]])
+            except LlmcError:
+                pass
+            size = self.sizes.setdefault(real, None)
+        return size
 
     def choices(self) -> list[str]:
         """The models in the configuration, or else all that the server has."""
@@ -223,7 +269,8 @@ class Client:
 
         "text" and "thinking" carry text, "truncated" nothing, and "tool_calls",
         sent once at the end, the complete list of calls. "idle" comes about once
-        a second while the server is silent.
+        a second while the server is silent. "usage", the last one, has the numbers
+        of tokens and the seconds, if the server counts tokens.
         """
         return self._pump(lambda worker: worker._chat(model, messages, **options))
 
@@ -276,21 +323,43 @@ class Client:
     def _chat(self, model: str, messages: list[dict], **options) -> Iterator[tuple[str, Any]]:
         body = {"model": self.real_name(model), "messages": messages, "stream": True}
         body |= {k: v for k, v in options.items() if v is not None}
+        count: dict[str, Any] = {}
+        began = time.monotonic()
         try:
-            conn, resp = self._request("POST", "/chat/completions", body, model)
+            conn, resp = self._post_chat(body, model)
             try:
                 if "text/event-stream" in (resp.getheader("Content-Type") or ""):
-                    yield from self._stream(resp)
+                    yield from self._stream(resp, count)
                 else:  # some gateways ignore "stream"
                     calls = ToolCalls()
-                    yield from _pieces(json.loads(resp.read()), "message", calls)
+                    reply = json.loads(resp.read())
+                    yield from _pieces(reply, "message", calls)
                     yield from calls.done()
+                    count |= usage.counts(reply.get("usage"))
             finally:
                 conn.close()
+            writing = time.monotonic() - count.pop("first", began)
+            if count:
+                yield "usage", count | {"seconds": writing}
         except (OSError, http.client.HTTPException) as e:
             raise self._errors(e) from None
         except (ValueError, KeyError, TypeError, AttributeError):
             raise LlmcError("the server sent a reply llmc could not understand") from None
+
+    def _post_chat(self, body: dict, model: str):
+        """Ask for token counts too, unless this server refuses that."""
+        if self.counting.get("ok", True):
+            try:
+                answer = self._request("POST", "/chat/completions", body | {"stream_options": {"include_usage": True}}, model)
+                self.counting["ok"] = True
+                return answer
+            except LlmcError as e:
+                if e.status not in (400, 422) or "ok" in self.counting:
+                    raise
+            answer = self._request("POST", "/chat/completions", body, model)
+            self.counting["ok"] = False  # only now it is clear what the server did not like
+            return answer
+        return self._request("POST", "/chat/completions", body, model)
 
     def _images(self, model: str, prompt: str, **options) -> Iterator[tuple[str, Any]]:
         body = {"model": self.real_name(model), "prompt": prompt}
@@ -367,7 +436,7 @@ class Client:
             conn.close()
 
     @staticmethod
-    def _stream(resp: http.client.HTTPResponse) -> Iterator[tuple[str, Any]]:
+    def _stream(resp: http.client.HTTPResponse, count: dict[str, Any]) -> Iterator[tuple[str, Any]]:
         finished = False
         calls = ToolCalls()
         for line in resp:
@@ -381,6 +450,8 @@ class Client:
             if event.get("error"):
                 err = event["error"]
                 raise LlmcError(f"server error: {err.get('message') if isinstance(err, dict) else err}")
+            count.setdefault("first", time.monotonic())
+            count |= usage.counts(event.get("usage"))
             finished = finished or any(c.get("finish_reason") for c in event.get("choices") or [])
             yield from _pieces(event, "delta", calls)
         if not finished:
