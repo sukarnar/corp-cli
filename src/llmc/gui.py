@@ -19,7 +19,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, context, doctor, documents, store, usage, window
+from . import __version__, activity, agent, agents, context, doctor, documents, store, symbols, usage, window
 from .client import Client
 from .config import Config
 from .errors import LlmcError
@@ -370,7 +370,8 @@ class Session:
             messages = system + self.messages + [{"role": "user", "content": text}]
             answered = False
             total = usage.Total()
-            for kind, value in agent.turn(client, self.model, messages, box, self.gauge, **self.options):
+            events = agent.turn(client, self.model, messages, box, self.gauge, **self.options)
+            for kind, value in symbols.readable(events):
                 if self.stopping.is_set():
                     raise Stopped
                 if kind == "waiting":

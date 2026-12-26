@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, config, context, doctor, documents, library, skills, store, usage
+from . import __version__, activity, agent, agents, config, context, doctor, documents, library, skills, store, symbols, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -296,6 +296,8 @@ def respond(
         client, model, messages, box, gauge, temperature=args.temperature, max_tokens=args.max_tokens,
         response_format=response_format,
     )  # fmt: skip
+    if sys.stdout.isatty() and not response_format:  # scripts get exactly what the model wrote
+        events = symbols.readable(events)
     try:
         for kind, value in events:
             if kind == "waiting":

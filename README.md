@@ -244,6 +244,7 @@ Run it in the folder where the tools should work, with the options you want, suc
 
 - Tools work in the folder you start it in.
 - Chats are saved and listed on the left; click one to continue it. Under each of your messages, **Use again** puts it back in the message box and **Save prompt** keeps it under a name. See [Saved chats and prompts](#saved-chats-and-prompts).
+- Formulas and symbols that the model writes as LaTeX, such as `$\rightarrow$`, are shown as plain characters (→). This also works in the terminal, but output sent to a file or program stays as the model wrote it. LaTeX that is too complicated for this, such as a matrix, stays as it is.
 - Reloading the page keeps the conversation, unless a reply is being written: that reply is stopped.
 - Certificates and the server address are shown but not edited here. Change them in the configuration file and restart.
 - The page is served by `llmc` on `127.0.0.1` only and loads nothing from the internet. The address contains a random key, new at every start, that gives access to the conversation and tools, so do not share it.
