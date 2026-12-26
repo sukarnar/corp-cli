@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, agent, agents, config, context, doctor, documents, skills, store, usage
+from . import __version__, activity, agent, agents, config, context, doctor, documents, skills, store, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -137,6 +137,15 @@ def build_parser() -> argparse.ArgumentParser:
     used.add_argument("--by", choices=["model", "agent", "day"], default="model", help="default: model")
     used.add_argument("--delete", action="store_true", help="delete the record")
     used.set_defaults(run=cmd_usage)
+    done = sub.add_parser("activity", help="show which tools were used, and who approved them")
+    done.add_argument("text", nargs="*", help="only calls that contain this text, such as a tool or file name")
+    done.add_argument("--days", type=int, default=7, help="how far back; default: 7")
+    done.add_argument("--agent", metavar="NAME", help="only calls of this agent")
+    done.add_argument("--problems", action="store_true", help="only calls that failed, or were declined or stopped")
+    done.add_argument("-n", "--count", type=int, default=50, help="the latest calls to show; default: 50")
+    done.add_argument("--csv", metavar="FILE", help="write all of them to a file for Excel instead")
+    done.add_argument("--delete", action="store_true", help="delete the record")
+    done.set_defaults(run=cmd_activity)
     saved = sub.add_parser("prompts", help="list, show, save or delete saved prompts")
     saved.add_argument("action", nargs="?", default="list", choices=["list", "show", "save", "delete"])
     saved.add_argument("name", nargs="?")
@@ -209,6 +218,7 @@ def make_toolbox(cfg: config.Config, found: dict, args, crew: dict, persona=None
             crew=crew,
             hub=get_hub(cfg, persona),
             folder=persona.folder,
+            owner=persona.name,
         )
     if not persona and cfg.use_tools:
         return Toolbox(cfg, found, tuple(args.allow), crew=crew, hub=get_hub(cfg))
@@ -646,6 +656,35 @@ def cmd_usage(args) -> int:
         speed = usage.rate(total.completion, total.seconds)
         numbers = f"{requests:>8,}  {total.prompt:>13,}  {total.completion:>13,}  {speed:>6}"
         print(clean(f"{name:<{width}}  {numbers}"))
+    return 0
+
+
+def cmd_activity(args) -> int:
+    if args.delete:
+        if args.text or args.agent or args.problems or args.csv:
+            raise ConfigError("--delete deletes the whole record, so it cannot be combined")
+        activity.delete()
+        print("Deleted the record of activity")
+        return 0
+    if args.days < 1 or args.count < 1:
+        raise ConfigError("--days and --count must be at least 1")
+    found = activity.entries(args.days, " ".join(args.text), args.agent, args.problems)
+    if args.csv:
+        activity.export(found, Path(args.csv))
+        print(f"Wrote {len(found)} calls to {args.csv}")
+        return 0
+    if not found:
+        note(f"No matching tool calls recorded in the last {args.days} days")
+        return 0
+    if len(found) > args.count:
+        note(f"The latest {args.count} of {len(found)} calls; -n shows more")
+    for entry in map(activity.readable, found[-args.count :]):
+        who = f"{entry['agent']}: " if entry["agent"] else ""
+        how = ", ".join(x for x in (entry["status"], entry["approval"], f"{entry['seconds']} s") if x)
+        print(clean(f"{entry['time']}  {who}{entry['tool']}  ({how})"))
+        for line in (entry["arguments"], entry["detail"]):
+            if line:
+                print(clean(f"    {' '.join(line.split())}"))
     return 0
 
 

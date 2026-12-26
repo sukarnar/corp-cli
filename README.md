@@ -29,6 +29,7 @@ llmc chat
 llmc chat --resume                            # continue the latest chat
 llmc history                                  # list saved chats
 llmc usage                                    # tokens used, by model
+llmc activity                                 # tools used, and who approved them
 llmc prompts                                  # list saved prompts
 llmc chat --tools                             # let the model read files, edit, run commands
 llmc ask "Bob" --skill greet                  # use a skill
@@ -274,6 +275,30 @@ llmc usage --delete
 
 - The record is `usage.jsonl`, next to the configuration file. It has the time, server, model, agent and numbers of each request, but no text. Scripts are included. With `--no-history`, or `history = false`, nothing is recorded.
 - Pictures, recordings and replies you stopped are not counted.
+
+## Activity log
+
+`llmc` records every tool a model calls, in `llmc ask`, `llmc chat`, the GUI and scheduled runs such as the [daily briefing](#example-a-daily-briefing). It shows what an agent did, and which steps it left out. In the GUI, choose **Show activity**.
+
+```
+llmc activity                          # the latest 50 calls of the last 7 days
+llmc activity web_browser --days 30    # only calls that contain a text
+llmc activity --agent flexdeploy
+llmc activity --problems               # only what failed, or was declined or stopped
+llmc activity --csv activity.csv       # all calls of these days, for Excel
+llmc activity --delete
+```
+
+```
+2026-12-26 09:31:05  flexdeploy: web_browser_click  (ok, you approved, 0.8 s)
+    target: e11, element: Deploy
+```
+
+- Each call is recorded when it ends: time, agent, tool, arguments, folder, model, how it was approved, how long it took and how it ended. A failure is recorded with its message.
+- **Results are not recorded,** and arguments are cut after 300 characters. Arguments called `password`, `token` or similar are left out, but a secret inside a command or a text is not noticed.
+- The record is `activity.jsonl`, next to the configuration file. It is not encrypted and grows until you delete it.
+- It follows the setting for saving chats: with `--no-history` or `history = false`, nothing is recorded. `activity = true` records always, `activity = false` never.
+- **It is a help, not proof.** You can change or delete the file, and a program that is ended by force cannot record its last call. What an approved command or a server does by itself is not in it either.
 
 ## Tools
 
@@ -929,7 +954,8 @@ allowed_hosts = ["llm.corp.example", "127.0.0.1"]
 disabled_tools = ["run_command"]
 mcp = "managed"        # only MCP servers from this file; "off" for none
 mcp_read_only = true   # force read_only on every MCP server
-history = false        # never save chats
+history = false        # never save chats, and record no activity
+activity = true        # record tool calls in each user's folder anyway; false: never
 ```
 
 Make that folder writable by administrators only; Windows does not do this by default. Tools defined in this file replace user tools of the same name. `[policy]` prevents mistakes, but a determined user can bypass any client-side check, so enforce access on the network too.

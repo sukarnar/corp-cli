@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -97,6 +98,19 @@ def _delegate(
     client: Client, model: str, box: Toolbox, arguments: str, options: dict
 ) -> Iterator[tuple[str, Any]]:
     """Let another agent do a task. Returns (status, text for the calling model)."""
+    began, start = time.time(), time.monotonic()
+    status = result = "stopped"
+    try:
+        status, result = yield from _help(client, model, box, arguments, options)
+        return status, result
+    finally:
+        detail = result if status == "failed" else ""
+        box.record("run_agent", arguments, began, status, time.monotonic() - start, detail)
+
+
+def _help(
+    client: Client, model: str, box: Toolbox, arguments: str, options: dict
+) -> Iterator[tuple[str, Any]]:
     try:
         persona, task, tools = box.helper(arguments)
         messages = system_messages(box.cfg, tools, persona)

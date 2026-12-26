@@ -35,6 +35,7 @@ SETTINGS = {
     "allow_plain_http": bool,
     "use_tools": bool,
     "history": bool,
+    "activity": bool,
     "context": (int, dict),
     "connect_timeout": (int, float),
     "read_timeout": (int, float),
@@ -92,6 +93,9 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # Save chats in the "history" folder next to this file, so you can continue them.
 # history = true
+
+# Record which tools were used and approved, for "llmc activity". Without this line, the same as history.
+# activity = true
 
 # How many tokens the model can take in, if the server does not say so. llmc then shows how full
 # a chat is, and shortens old tool results in time. For Ollama, use the value of num_ctx.
@@ -165,6 +169,7 @@ class Config:
     allow_plain_http: bool = False
     use_tools: bool = False
     history: bool = True
+    activity: bool | None = None  # None: like history
     context: int | dict[str, int] | None = None  # tokens the models can take in
     connect_timeout: float = 10
     read_timeout: float = 300
@@ -210,6 +215,10 @@ class Config:
             api_key_env=self.audio_api_key_env or (self.api_key_env if same else "LLMC_AUDIO_API_KEY"),
             api_key_header=self.audio_api_key_header or self.api_key_header,
         )
+
+    @property
+    def records_activity(self) -> bool:
+        return self.history if self.activity is None else self.activity
 
     @property
     def is_tls(self) -> bool:
@@ -330,7 +339,7 @@ def _flatten(table: dict, where: str, base: Path) -> dict:
 
 
 def _policy(policy: object, path: Path) -> dict:
-    known = ("allowed_hosts", "disabled_tools", "mcp", "mcp_read_only", "history")
+    known = ("allowed_hosts", "disabled_tools", "mcp", "mcp_read_only", "history", "activity")
     if not isinstance(policy, dict) or not policy.keys() <= set(known):
         raise ConfigError(f"{path}: [policy] may contain only {', '.join(known)}")
     if policy.get("mcp", "off") not in ("managed", "off"):
@@ -339,8 +348,10 @@ def _policy(policy: object, path: Path) -> dict:
         raise ConfigError(f"{path}: [policy] mcp_read_only must be true or false")
     if policy.get("history", False) is not False:
         raise ConfigError(f"{path}: [policy] history can only be false")
+    if not isinstance(policy.get("activity", False), bool):
+        raise ConfigError(f"{path}: [policy] activity must be true or false")
     for key, value in policy.items():
-        if key.startswith("mcp") or key == "history":
+        if key.startswith("mcp") or key in ("history", "activity"):
             continue
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise ConfigError(f"{path}: [policy] {key} must be a list of names")
@@ -464,7 +475,9 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
     if merged.get("models") and not merged.get("model"):
         merged["model"] = merged["models"][0]
     if "history" in rules:
-        merged["history"] = rules.pop("history")
+        merged["history"] = merged["activity"] = rules.pop("history")
+    if "activity" in rules:  # IT may want this record although chats are not saved
+        merged["activity"] = rules.pop("activity")
     if rules.get("mcp") == "off":
         servers = {}
     if rules.get("mcp_read_only"):

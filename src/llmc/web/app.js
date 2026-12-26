@@ -644,6 +644,21 @@ const loadModels = attempt(async () => {
   }
 });
 
+const activity = attempt(async () => {
+  const { on, entries } = await get("activity");
+  const items = entries.map((e) => el("li", { className: e.status === "ok" ? "" : "problem" },
+    el("strong", { textContent: (e.agent ? `${e.agent}: ` : "") + e.tool }),
+    el("span", { textContent: [e.time, e.status, e.approval, `${e.seconds} s`].filter(Boolean).join(" · ") }),
+    ...[e.arguments, e.detail].filter(Boolean).map((text) => el("p", { className: "path", textContent: text }))));
+  const about = on
+    ? "The latest 200 tool calls of the last 30 days. llmc activity shows and exports more."
+    : "Recording is off. Only older calls are shown.";
+  $("report-title").textContent = "Activity";
+  $("report-body").replaceChildren(el("p", { textContent: about }),
+    items.length ? el("ol", { className: "activity" }, ...items) : el("p", { textContent: "No tool was used yet." }));
+  $("report").showModal();
+});
+
 const check = attempt(async () => {
   $("check").disabled = true;
   $("check").textContent = "Checking…";
@@ -756,6 +771,7 @@ $("agent").onchange = attempt(async (e) => {
   await start();
 });
 $("check").onclick = check;
+$("activity").onclick = activity;
 $("attach").onclick = () => $("files").click();
 $("files").onchange = async (e) => {
   await attach([...e.target.files]);

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import documents
+from . import activity, documents
 from .config import Config
 from .errors import ConfigError, LlmcError
 from .process import environment, kill_tree
@@ -105,10 +105,13 @@ class Toolbox:
         label: str | None = None,
         hub: Hub | None = None,
         folder: Path | None = None,
+        owner: str | None = None,
     ):
         """only: limit to these tools. crew: agents that may be given work.
         label: name of the helper agent this toolbox is for, shown in approvals.
-        folder: where the tools work; default: the current folder."""
+        folder: where the tools work; default: the current folder.
+        owner: name of the agent that uses this toolbox, for the record of activity."""
+        self.owner = owner or label
         self.allow = allow
         self.crew = crew or {}
         self.label = label
@@ -232,15 +235,43 @@ class Toolbox:
         return agent, args["task"], self.helpers[agent.name]
 
     def call(self, name: str, arguments: str) -> tuple[str, str]:
-        """Run one tool call. Return (short status, text for the model)."""
+        """Run one tool call and record it. Return (short status, text for the model)."""
+        entry = {"approval": "", "running": 0.0}  # filled in on the way
+        began = time.time()
+        status = result = "stopped"
+        try:
+            status, result = self._call(name, arguments, entry)
+            return status, result
+        finally:
+            running = entry.pop("running")
+            seconds = time.monotonic() - running if running else 0
+            # What a command answered to is worth knowing: it is "ok" even if it failed.
+            code = result.partition("\n")[0] if status == "ok" and name == "run_command" else ""
+            detail = result if status == "failed" else "" if code == "exit code 0" else code
+            self.record(name, arguments, began, status, seconds, detail, **entry)
+
+    def record(
+        self, name: str, arguments: str, began: float, status: str, seconds: float, detail: str = "", approval: str = "none"
+    ) -> None:
+        activity.record(
+            self.cfg, name, arguments, time=round(began, 3), agent=self.owner, approval=approval, status=status,
+            detail=detail, seconds=round(seconds, 1), folder=str(self.root), model=self.model,
+        )  # fmt: skip
+
+    def _call(self, name: str, arguments: str, entry: dict) -> tuple[str, str]:
         try:
             tool = self.tools.get(name)
             if not tool:
                 raise ToolError(self._why_missing(name))
             args = self._arguments(tool, arguments)
             details = tool.review(**args)
+            if details is None:
+                entry["approval"] = "none"
+            elif not tool.every_time and name in self.allowed:
+                entry["approval"] = "--allow" if name in self.allow else "before"
             if details is not None and (tool.every_time or name not in self.allowed):
                 if not self.ask and (not sys.stdin or not sys.stdin.isatty()):
+                    entry["approval"] = "nobody"
                     return "denied", (
                         f"Denied: {name} needs approval and nobody is there to give it. "
                         "Tell the user what you could not do."
@@ -249,12 +280,14 @@ class Toolbox:
                 if self.elsewhere:
                     title += f" in {self.root}"
                 answer = (self.ask or ask_user)(title, visible(details), tool.repeatable)
+                entry["approval"] = answer
                 if answer == "no":
                     return "declined", "The user declined this action."
                 if answer == "always":
                     self.allowed.add(name)
             if self.cancelled:
                 raise ToolError("stopped by the user")
+            entry["running"] = time.monotonic()
             result = tool.run(**args)
         except (ToolError, LlmcError, OSError, ValueError) as e:
             return "failed", f"Error: {e}"

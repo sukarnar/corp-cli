@@ -19,7 +19,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, agent, agents, context, doctor, documents, store, usage, window
+from . import __version__, activity, agent, agents, context, doctor, documents, store, usage, window
 from .client import Client
 from .config import Config
 from .errors import LlmcError
@@ -154,6 +154,11 @@ class Session:
             error = {"text": str(e), "hint": e.hint}
         return {"lines": lines, "error": error}
 
+    def activity(self) -> dict:
+        """The latest tool calls, newest first."""
+        found = activity.entries(30)[-200:]
+        return {"on": self.cfg.records_activity, "entries": [activity.readable(e) for e in reversed(found)]}
+
     def _choose(self, name: str | None) -> None:
         """Switch agent. Each has its own toolbox, so "always allow" is not shared."""
         chosen = agents.get(self.crew, str(name)) if name else None
@@ -172,6 +177,7 @@ class Session:
                 crew=others,
                 hub=self.hub,
                 folder=chosen.folder,
+                owner=key,
             )
         self.agent, self.box = chosen, self.boxes[key]
         if chosen and chosen.model:
@@ -606,6 +612,8 @@ class Handler(BaseHTTPRequestHandler):
             self._run(session.models)
         elif self.path == "/api/library":
             self._run(session.library)
+        elif self.path == "/api/activity":
+            self._run(session.activity)
         elif self.path == "/api/check":
             self._run(session.check)
         else:

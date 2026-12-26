@@ -137,6 +137,11 @@ dialog h2 { font-size: 17px; color: var(--text); }
 dialog dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 14px 0; }
 dialog dt { color: var(--soft); }
 dialog dd { overflow-wrap: anywhere; }
+.activity { list-style: none; margin: 14px 0; padding: 0; max-height: 60vh; overflow-y: auto; }
+.activity li { padding: 8px 0; border-top: 1px solid var(--line); }
+.activity span { display: block; color: var(--soft); font-size: 13px; }
+.activity .problem span { color: var(--bad); }
+.activity p { margin: 3px 0 0; }
 dialog form { margin-top: 16px; text-align: right; }
 #naming-form { text-align: left; display: flex; flex-direction: column; gap: 8px; }
 #naming-form .buttons { text-align: right; }
