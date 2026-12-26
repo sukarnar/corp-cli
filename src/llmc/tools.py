@@ -13,11 +13,13 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import documents
 from .config import Config
 from .errors import ConfigError, LlmcError
 from .process import environment, kill_tree
@@ -32,6 +34,7 @@ MAX_OUTPUT = 20_000  # characters returned to the model per call
 MAX_FILE = 2_000_000
 PREVIEW_LINES = 60
 COMMAND_TIMEOUT = 120
+SEARCH_SECONDS = 60  # for opening documents in one search
 SKIP_DIRS = {".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__"}
 SECRET_FILES = (
     ".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "*.kdbx", "id_rsa*", "id_ecdsa*",
@@ -116,6 +119,7 @@ class Toolbox:
         self.ask = ask  # None: ask at the terminal
         self.cancelled = False
         self._proc: subprocess.Popen | None = None
+        self._documents: dict[Path, tuple[tuple, str]] = {}  # reading one can take long
         start = Path.cwd().resolve()
         self.root = folder.resolve() if folder else start
         if not self.root.is_dir():
@@ -323,6 +327,31 @@ class Toolbox:
             raise ToolError(f"{path} is too large")
         return read_text(path.read_bytes(), str(path))
 
+    def _content(self, path: Path) -> str:
+        """The text of a file for reading, also of a Word, Excel or PDF file."""
+        if not documents.is_document(path.name) or not path.is_file():
+            return self._text(path)
+        stat = path.stat()
+        if stat.st_size > documents.MAX_BYTES:
+            raise ToolError(f"{path} is too large")
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        if self._documents.get(path, (None,))[0] != stamp:
+            text = documents.read(path.read_bytes(), str(path))
+            self._documents.pop(path, None)
+            self._documents[path] = (stamp, text)
+            while len(self._documents) > 20:
+                self._documents.pop(next(iter(self._documents)))
+        return self._documents[path][1]
+
+    def _writable(self, name: str) -> Path:
+        path = self._path(name)
+        if documents.is_document(path.name):
+            raise ToolError(
+                f"{name} is a Word, Excel or PDF file, which can be read but not written. "
+                "Write a text file such as .md or .csv instead, or tell the user what to change"
+            )
+        return path
+
     def _files(self, base: Path) -> Iterator[Path]:
         for folder, dirs, files in os.walk(base):
             dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
@@ -337,7 +366,7 @@ class Toolbox:
         return [
             Tool(
                 "read_file",
-                "Read a text file. Returns numbered lines.",
+                "Read a text file, or the text of a Word, Excel or PDF file. Returns numbered lines.",
                 path
                 | {
                     "start_line": (int, "First line to read, from 1"),
@@ -357,7 +386,7 @@ class Toolbox:
             ),
             Tool(
                 "search_files",
-                "Find lines containing a text (not a regex, ignores case) in files.",
+                "Find lines containing a text (not a regex, ignores case) in files, also in Word, Excel and PDF files.",
                 {"text": (str, "Text to find")}
                 | folder
                 | {"pattern": (str, "File name pattern, such as *.py")},
@@ -422,12 +451,17 @@ class Toolbox:
         return None
 
     def _read_file(self, path: str, start_line: int = 1, line_count: int = 400) -> str:
-        lines = self._text(self._path(path, reading=True)).splitlines()
+        lines = self._content(self._path(path, reading=True)).splitlines()
         first = max(start_line, 1)
-        chosen = lines[first - 1 : first - 1 + max(line_count, 1)]
-        text = "\n".join(f"{i}\t{line}" for i, line in enumerate(chosen, first))
-        left = len(lines) - (first - 1 + len(chosen))
-        return text + (f"\n[{left} more lines]" if left > 0 else "")
+        chosen, size = [], 0
+        for i, line in enumerate(lines[first - 1 : first - 1 + max(line_count, 1)], first):
+            size += len(line) + len(str(i)) + 2
+            if chosen and size > MAX_OUTPUT - 100:  # stop between lines, so none gets lost
+                break
+            chosen.append(f"{i}\t{line}")
+        after = first + len(chosen)
+        left = len(lines) - after + 1
+        return "\n".join(chosen) + (f"\n[{left} more lines, from start_line {after}]" if left > 0 else "")
 
     def _list_files(self, path: str = ".", pattern: str = "*") -> str:
         base = self._path(path, reading=True)
@@ -449,25 +483,42 @@ class Toolbox:
         if not base.exists():
             raise ToolError(f"there is no file or folder {path}")
         out: list[str] = []
+        unread: list[str] = []
+        end = time.monotonic() + SEARCH_SECONDS
+
+        def result() -> str:
+            text = "\n".join(out) or "No matches."
+            if unread:
+                names = ", ".join(unread[:10]) + (", ..." if len(unread) > 10 else "")
+                text += f"\n[{len(unread)} documents were not searched: {names}. read_file tells why]"
+            return text
+
         for file in [base] if base.is_file() else self._files(base):
             if not fnmatch.fnmatch(file.name, pattern):
                 continue
+            if self.cancelled:
+                raise ToolError("stopped by the user")
+            shown = file.name if base.is_file() else file.relative_to(base).as_posix()
             try:
                 real = self._path(str(file), reading=True)  # a link may lead elsewhere
                 if self._secret(file) or self._secret(real):
                     raise ToolError(f"{file.name} may hold secrets and is not searched")
-                content = self._text(real)
+                if documents.is_document(real.name) and time.monotonic() > end:
+                    raise ToolError("no time left")
+                content = self._content(real)
             except (ToolError, LlmcError, OSError):
                 if base.is_file():  # asked for by name, so "No matches" would be wrong
                     raise
+                if documents.is_document(file.name):
+                    unread.append(shown)
                 continue  # binary, too large, unreadable or outside
-            shown = file.name if base.is_file() else file.relative_to(base).as_posix()
             for number, line in enumerate(content.splitlines(), 1):
                 if text.lower() in line.lower():
                     out.append(f"{shown}:{number}: {line.strip()[:300]}")
                     if len(out) == 100:
-                        return "\n".join(out) + "\n[more matches not shown]"
-        return "\n".join(out) or "No matches."
+                        out.append("[more matches not shown]")
+                        return result()
+        return result()
 
     def _change(self, target: Path, old: str, new: str) -> str:
         diff = list(
@@ -479,7 +530,7 @@ class Toolbox:
         return f"{'Change' if target.exists() else 'Create'} {target}\n{text}"
 
     def _review_write(self, path: str, content: str) -> str:
-        target = self._path(path)
+        target = self._writable(path)
         if target.is_dir():
             raise ToolError(f"{path} is a folder")
         old = ""
@@ -491,13 +542,13 @@ class Toolbox:
         return self._change(target, old, content)
 
     def _write_file(self, path: str, content: str) -> str:
-        target = self._path(path)
+        target = self._writable(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content.encode())
         return f"Wrote {target.relative_to(self.root).as_posix()}"
 
     def _edited(self, path: str, old_text: str, new_text: str) -> tuple[Path, str, str]:
-        target = self._path(path)
+        target = self._writable(path)
         self._text(target)  # checks that it exists and its size
         content = target.read_bytes().decode("utf-8")
         if "\r\n" in content:  # keep Windows line endings

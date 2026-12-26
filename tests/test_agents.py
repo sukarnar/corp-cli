@@ -301,7 +301,8 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
     assert not {"write_file", "edit_file", "run_command"} & set(found["reviewer"].tools)
 
 
-def test_example_skills_are_valid(tmp_path):
+def test_example_skills_are_valid(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path.parent)  # not where someone may have skills of their own
     shutil.copytree(EXAMPLES / "skills", tmp_path / ".llmc" / "skills")
     found, warnings = skills.discover()
     assert set(found) == {"plsql-tests", "servicenow", "flexdeploy", "travel", "release"} and warnings == []

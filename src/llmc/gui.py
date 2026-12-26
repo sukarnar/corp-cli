@@ -19,7 +19,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, agent, agents, context, doctor, store, usage, window
+from . import __version__, agent, agents, context, doctor, documents, store, usage, window
 from .client import Client
 from .config import Config
 from .errors import LlmcError
@@ -458,6 +458,14 @@ class Session:
         pieces = self.speech.fresh().transcribe(self.audio_model, name, data)
         return {"text": "".join(value for kind, value in pieces if kind == "text")}
 
+    def document(self, body: dict) -> dict:
+        """The text of a Word, Excel or PDF file that is being attached."""
+        try:
+            name, data = str(body["name"]), base64.b64decode(body["data"], validate=True)
+        except (TypeError, KeyError, ValueError, binascii.Error):
+            raise BadRequest("wrong file format") from None
+        return {"text": documents.read(data, name)}
+
     def _transcribe(self, client: Client, recordings: list[tuple[str, bytes]]) -> list[dict]:
         """The text of each recording, in the form of attached files."""
         if not self.audio_model:
@@ -624,6 +632,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/stop": session.stop,
             "/api/answer": session.answer,
             "/api/dictate": session.dictate,
+            "/api/document": session.document,
             "/api/open": session.open,
             "/api/forget": session.forget,
             "/api/save-prompt": session.save_prompt,

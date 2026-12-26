@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, agent, agents, config, context, doctor, skills, store, usage
+from . import __version__, agent, agents, config, context, doctor, documents, skills, store, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -80,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ask = sub.add_parser("ask", parents=[conn, gen], help="ask one question; piped input is included")
     ask.add_argument("prompt", nargs="*")
-    ask.add_argument("-f", "--file", action="append", default=[], help="attach a text file")
+    ask.add_argument("-f", "--file", action="append", default=[], help="attach a text, Word, Excel or PDF file")
     ask.add_argument("--skill", help="use a skill")
     ask.add_argument("--prompt", dest="saved_prompt", metavar="NAME", help="start with a saved prompt")
     ask.add_argument("--json", action="store_true", help="answer with JSON only, for scripts")
@@ -416,7 +416,7 @@ def cmd_ask(args) -> int:
             data = Path(name).read_bytes()
         except OSError as e:
             raise LlmcError(f"cannot read {name}: {e.strerror or e}") from None
-        sections.append(f"File {Path(name).name}:\n\n{read_text(data, name)}")
+        sections.append(f"File {Path(name).name}:\n\n{documents.read(data, name)}")
     if sys.stdin and not sys.stdin.isatty():
         piped = read_text(sys.stdin.buffer.read(), "piped input")
         if piped.strip():

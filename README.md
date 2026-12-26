@@ -11,6 +11,7 @@ Needs Python 3.11 or later. From this folder:
 ```
 pip install .
 pip install ".[pfx]"    # also read .pfx / .p12 client certificates
+pip install ".[pdf]"    # also read PDF files
 ```
 
 ## Use
@@ -21,6 +22,7 @@ llmc models
 llmc mcp                                      # check MCP servers
 llmc ask "Explain mutual TLS in two sentences"
 llmc ask "Review this" -f app.py
+llmc ask "List the open points" -f spec.docx   # also .xlsx and .pdf
 git diff | llmc ask "Write a commit message"
 llmc ask "Sort this ticket" -f ticket.txt --schema ticket.json   # JSON, for scripts
 llmc chat
@@ -164,9 +166,38 @@ audio_model = "whisper"
 - The key is sent in the same header as for `base_url`, unless you set `audio_api_key_header`.
 - The `[tls]` settings apply to both servers. If IT set `allowed_hosts`, the speech host must be in it.
 
+## Word, Excel and PDF files
+
+Attach them with `-f` or in the GUI, or let an agent read them from its folder: `read_file` and `search_files` open them like text files.
+
+```
+llmc ask "Which requirements have no test?" -f spec.docx -f tests.xlsx
+llmc ask --agent reviewer "Which PDF in this folder mentions a penalty?"
+```
+
+Word and Excel work without anything extra. PDF needs one package, in the same Python as `llmc`:
+
+```powershell
+python -m pip install pypdf
+```
+
+| File | What the model gets |
+|---|---|
+| `.docx`, `.docm` | Text, headings, lists, tables, text boxes, footnotes and comments |
+| `.xlsx`, `.xlsm` | Every sheet with its row numbers and column letters, also hidden ones. Of formulas, the last result |
+| `.pdf` | The text of each page, with page numbers |
+
+- **Only text is read.** Pictures, charts and scanned pages are not. A scan is reported as one; a picture inside a document is not mentioned.
+- Not read either: headers and footers, the numbers Word puts in front of headings, comments in Excel, and deleted text of tracked changes. Hidden text in Word is left out, and the model is told so.
+- Tables in a PDF arrive as plain lines, so check figures from them. The Excel or Word original is more reliable.
+- Files with a password or an encrypting company label cannot be read. Older formats such as `.doc` and `.xls` have to be saved as `.docx` or `.xlsx` first.
+- An attached file goes to the model as a whole and may not fit; see [Long chats and token usage](#long-chats-and-token-usage). For a large one, put it in the working folder and let the model read it in parts with its tools.
+- Agents cannot write these formats. Ask for a `.csv` or `.md` file instead.
+- Limits: 50 MB for each file, 2 million characters of text, and 60 seconds for a PDF.
+
 ## Graphical interface
 
-`llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, [pictures](#pictures), [recordings](#recordings), text file attachments and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.
+`llmc gui` opens a chat page in your browser. It has the same features as the command line: model choice, tools with approval buttons, skills, [pictures](#pictures), [recordings](#recordings), [attached documents](#word-excel-and-pdf-files) and the connection check. It takes the same options, such as `--profile`, `--cert` and `--tools`.
 
 **As an app with an icon:** `llmc gui --app` opens a window of its own, without tabs, using Edge or Chrome. Closing the window quits `llmc`. On Windows, this puts an icon for it on the desktop:
 

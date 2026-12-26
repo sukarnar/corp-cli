@@ -16,6 +16,7 @@ const token = sessionStorage.getItem("token") || "";
 
 let skill = null;
 let files = [];
+let reading = 0; // documents whose text is not there yet
 let sounds = []; // recordings to turn into text
 let busy = false;
 let recorder = null; // while the microphone is on
@@ -309,7 +310,7 @@ function setBusy(value) {
 async function send(event) {
   event?.preventDefault();
   const text = $("text").value;
-  if (recorder) return; // choose Done first
+  if (recorder || reading) return; // choose Done first, or wait for the document
   if (busy || !(text.trim() || (!picture && (files.length || sounds.length || skill)))) return;
   const [maker, missing] = picture ? ["image-model", "Choose a picture model first"] : ["audio-model", "Choose a speech model first"];
   if ((picture || sounds.length) && !$(maker).value) {
@@ -412,7 +413,8 @@ function choose(name) {
 }
 
 const isSound = (file) => /^(audio|video)\//.test(file.type) || /\.(mp3|m4a|wav|webm|og[ga]|opus|flac|mp4|mpe?ga?)$/i.test(file.name);
-const readSound = (file) => new Promise((done, fail) => {
+const isDocument = (file) => /\.(docx?|docm|dot|rtf|xls[xmb]?|pdf)$/i.test(file.name);
+const readData = (file) => new Promise((done, fail) => {
   const reader = new FileReader();
   reader.onload = () => done(reader.result.slice(reader.result.indexOf(",") + 1));
   reader.onerror = () => fail(new Error(`${file.name} cannot be read.`));
@@ -426,8 +428,23 @@ const attach = attempt(async (chosen) => {
       const total = sounds.reduce((sum, s) => sum + s.size, file.size);
       if (!file.size) throw new Error(`${file.name} is empty.`);
       if (total > 100_000_000) throw new Error("Recordings can be 100 MB together. Split them, or use llmc transcribe.");
-      sounds.push({ name: file.name, size: file.size, data: await readSound(file) });
+      sounds.push({ name: file.name, size: file.size, data: await readData(file) });
       chips();
+      continue;
+    }
+    if (isDocument(file)) {
+      if (!file.size) throw new Error(`${file.name} is empty.`);
+      if (file.size > 50_000_000) throw new Error(`${file.name} is larger than 50 MB.`);
+      reading++;
+      if (!busy) status(`Reading ${file.name}…`);
+      try {
+        const reply = await api("document", { name: file.name, data: await readData(file) });
+        files.push({ name: file.name, text: (await reply.json()).text });
+      } finally {
+        reading--;
+        if (!busy) status("");
+        chips();
+      }
       continue;
     }
     if (file.size > 2_000_000) throw new Error(`${file.name} is larger than 2 MB.`);
@@ -436,7 +453,7 @@ const attach = attempt(async (chosen) => {
     try {
       files.push({ name: file.name, text: new TextDecoder(wide || "utf-8", { fatal: true }).decode(bytes) });
     } catch {
-      throw new Error(`${file.name} is not a text file.`);
+      throw new Error(`${file.name} is not a text, Word, Excel or PDF file.`);
     } finally {
       chips();
     }
@@ -540,7 +557,7 @@ const speak = attempt(async () => {
     button.ariaPressed = "false";
     status("Turning speech into text…");
     const file = await toWav(blob);
-    const { text } = await (await api("dictate", { name: file.name, data: await readSound(file) })).json();
+    const { text } = await (await api("dictate", { name: file.name, data: await readData(file) })).json();
     if (text) insert(text);
     else problem = "No speech was heard";
   } finally {
