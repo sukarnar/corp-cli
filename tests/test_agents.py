@@ -267,7 +267,7 @@ def example_tools(tmp_path, script="compare_emails_tool.py", sql=None):
     """Set up the example tools the way the README says."""
     text = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
     blocks = []
-    for name in ("compare_emails", "apex_validate", "plsql_test"):
+    for name in ("compare_emails", "apex_validate", "apex_theme", "plsql_test"):
         start = text.index(f"[tools.{name}]")
         blocks.append(text[start : text.index("```", start)])
     block = "\n".join(blocks)
@@ -289,7 +289,7 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
             f.write("\n" + text[start : text.index("```", start)])
     shutil.copytree(EXAMPLES / "agents", tmp_path / ".llmc" / "agents")
     found, warnings = agents.discover()
-    names = {"reviewer", "fixer", "documents", "email-reader", "email-checker", "email-compare", "apex", "plsql-tester", "browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "database", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"}
+    names = {"reviewer", "fixer", "documents", "email-reader", "email-checker", "email-compare", "apex", "apex-theme", "plsql-tester", "browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "database", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"}
     assert set(found) == names and warnings == []
     skill = {"s": skills.Skill("s", "d", "b", work, "user")}
     # Their tools come from servers that are not running here; their own tests check them.
@@ -305,7 +305,7 @@ def test_example_skills_are_valid(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path.parent)  # not where someone may have skills of their own
     shutil.copytree(EXAMPLES / "skills", tmp_path / ".llmc" / "skills")
     found, warnings = skills.discover()
-    assert set(found) == {"plsql-tests", "servicenow", "flexdeploy", "travel", "database", "release"} and warnings == []
+    assert set(found) == {"plsql-tests", "apex-universal-theme-migration", "servicenow", "flexdeploy", "travel", "database", "release"} and warnings == []
 
 
 @pytest.mark.parametrize(
@@ -357,6 +357,110 @@ def test_example_apex_tool(tmp_path, work):  # noqa: F811
             run(folder=folder)
     (tmp_path / "sql.py").unlink()
     assert run(folder="my app").startswith("NOT VALID")
+
+
+THEME_EXPORT = """prompt --application/pages/page_00001
+begin
+wwv_flow_imp_shared.create_plug_template(p_id=>wwv_flow_imp.id(11),p_page_plug_template_name=>'Hide and Show Region',p_theme_id=>THEME);
+wwv_flow_imp_shared.create_theme(p_id=>wwv_flow_imp.id(1),p_theme_id=>THEME,p_theme_name=>'T');
+wwv_flow_imp_page.create_page(p_id=>1,p_name=>'Home');
+wwv_flow_imp_page.create_page_plug(p_id=>wwv_flow_imp.id(2),p_plug_name=>'Orders, ''new'' (all)',p_plug_template=>wwv_flow_imp.id(11));
+wwv_flow_imp_page.create_page_button(p_id=>wwv_flow_imp.id(3),p_button_name=>'SAVE');
+end;
+/
+"""
+
+
+def test_example_apex_theme_tool(tmp_path, work):  # noqa: F811
+    example_tools(tmp_path)
+    after = "\n".join(x for x in THEME_EXPORT.replace("THEME", "42").split("\n") if "SAVE" not in x)
+    (work / "before").mkdir()
+    (work / "before" / "f100.sql").write_text(THEME_EXPORT.replace("THEME", "25"), "utf-8")
+    (work / "after.sql").write_text(after, "utf-8")
+    (work / "empty.sql").write_text("select 1 from dual;")
+    (tmp_path / "outside.sql").write_text(after)
+    tool = tools.Toolbox(config.load(), {}).tools["apex_theme"]
+    assert tool.review(export="before", compare_with="", menu_for_app="") is not None  # it writes files, so it asks
+    assert "region,Hide and Show Region,25,1,Collapsible" in tool.run(export="before", compare_with="", menu_for_app="")
+    assert {p.name for p in (work / "theme-audit").iterdir()} == {"summary.md", "mapping.csv", "risks.csv"}
+    out = tool.run(export="before", compare_with="after.sql", menu_for_app="")
+    assert "missing,1,button,SAVE" in out and "Orders" not in out and "old-template" not in out
+    for name, problem in (("../outside.sql", "outside"), ("none.sql", "not found"), ("empty.sql", "no APEX pages"), ("", "name the export")):
+        with pytest.raises(tools.ToolError, match=problem):
+            tool.run(export=name, compare_with="", menu_for_app="")
+
+
+TABS = """begin
+wwv_flow_imp.import_begin (
+ p_version_yyyy_mm_dd=>'2024.05.31'
+,p_release=>'24.1.0'
+,p_default_workspace_id=>11
+,p_default_application_id=>200
+,p_default_id_offset=>0
+,p_default_owner=>'DEMO'
+);
+end;
+/
+begin
+wwv_flow_imp_shared.create_tab(p_id=>wwv_flow_imp.id(1),p_tab_set=>'S1',p_tab_sequence=>10,p_tab_text=>'Home',p_tab_step=>1,p_tab_also_current_for_pages=>'2,3');
+wwv_flow_imp_shared.create_tab(p_id=>wwv_flow_imp.id(2),p_tab_set=>'S2',p_tab_sequence=>20,p_tab_text=>unistr('Men\\00FC & ''x'''),p_tab_step=>7);
+wwv_flow_imp_shared.create_tab(p_id=>wwv_flow_imp.id(3),p_tab_set=>'S2',p_tab_sequence=>10,p_tab_text=>'Users',p_tab_step=>6,p_display_condition_type=>'ITEM_IS_NOT_NULL',p_tab_plsql_condition=>'P1_X');
+wwv_flow_imp_shared.create_toplevel_tab(p_id=>wwv_flow_imp.id(5),p_tab_set=>'main',p_tab_sequence=>20,p_tab_text=>'Admin',p_tab_target=>'f?p=&APP_ID.:6:&SESSION.',p_current_on_tabset=>'S2',p_security_scheme=>wwv_flow_imp.id(77));
+wwv_flow_imp_shared.create_toplevel_tab(p_id=>wwv_flow_imp.id(4),p_tab_set=>'main',p_tab_sequence=>10,p_tab_text=>'Start',p_tab_target=>'f?p=&APP_ID.:1:&SESSION.',p_current_on_tabset=>'S1');
+end;
+/
+begin
+wwv_flow_imp_page.create_page(p_id=>1,p_name=>'Home',p_tab_set=>'S1');
+end;
+/
+"""
+
+
+def test_example_apex_theme_menu(tmp_path, work):  # noqa: F811
+    example_tools(tmp_path)
+    (work / "copy.sql").write_text(TABS, "utf-8")
+    (work / "odd.sql").write_text(TABS.replace("p_security_scheme=>wwv_flow_imp.id(77)", "p_security_scheme=>f(77)"), "utf-8")
+    run = tools.Toolbox(config.load(), {}).tools["apex_theme"].run
+    assert "BLOCKER" in run(export="copy.sql", compare_with="", menu_for_app="")
+    out = run(export="copy.sql", compare_with="", menu_for_app="200")
+    assert "2 parent tabs and 3 standard tabs became 4 menu entries" in out
+    rows = [line.split(",") for line in (work / "theme-audit" / "navigation.csv").read_text("utf-8").splitlines()[1:]]
+    # The only tab of Start opens the same page, so they are one entry.
+    assert [r[:3] for r in rows] == [["1", "", "Start"], ["1", "", "Admin"], ["2", "Admin", "Users"], ["2", "Admin", "Men\u00fc & 'x'"]]
+    sql = (work / "theme-audit" / "create_navigation_menu.sql").read_text("ascii")
+    assert sql.count("create_list_item(") == 4 and sql.count("p_parent_list_item_id") == 2
+    assert sql.count("p_security_scheme=>wwv_flow_imp.id(77)") == 3  # the tabs below Admin need its authorization too
+    assert "'1,2,3'" in sql and "||unistr('\\00FC')" in sql and "' & ''x'''" in sql
+    assert "p_list_item_disp_cond_type=>'ITEM_IS_NOT_NULL'" in sql and "p_list_item_disp_condition=>'P1_X'" in sql
+    for name, copy, problem in (("copy.sql", "100", "not 100"), ("odd.sql", "200", "cannot read p_security_scheme")):
+        with pytest.raises(tools.ToolError, match=problem):
+            run(export=name, compare_with="", menu_for_app=copy)
+
+
+def test_example_apex_theme_script_is_safe(tmp_path, work):  # noqa: F811
+    example_tools(tmp_path)
+    run = tools.Toolbox(config.load(), {}).tools["apex_theme"].run
+    script = work / "theme-audit" / "create_navigation_menu.sql"
+    # In SQLcl a line with only a dot ends the block, and the next line would run as a command.
+    for old, new in (("'DEMO'", "'DEMO\n.\nhost calc\n'"), (",p_default_owner=>", ",p_x\n.\nhost calc\n--=>1,p_default_owner=>")):
+        (work / "bad.sql").write_text(TABS.replace(old, new), "utf-8")
+        with pytest.raises(tools.ToolError, match="cannot read import_begin"):
+            run(export="bad.sql", compare_with="", menu_for_app="200")
+    assert not script.exists()
+    # An emoji is written as two codes, and a double backslash is one character
+    (work / "copy").mkdir()
+    (work / "copy" / "f200.sql").write_text(TABS.replace("Men\\00FC", "\\D83D\\DE00 a\\\\00FC"), "utf-8")
+    assert "\U0001f600 a\\00FC" in run(export="copy", compare_with="", menu_for_app="200")
+    assert "unistr('\\D83D\\DE00')" in script.read_text("ascii") and "p_is_component_import" not in script.read_text("ascii")
+    # The script lies next to the export here. It must not count as part of it.
+    (work / "copy" / "f200.sql").rename(work / "f200.sql")
+    out = run(export=".", compare_with="f200.sql", menu_for_app="")
+    assert "missing-menu-entry" in out
+    (work / "bad.sql").unlink()
+    assert "missing-menu-entry" in run(export="f200.sql", compare_with=".", menu_for_app="")
+    (work / "old.sql").write_text(TABS.replace("wwv_flow_imp_shared", "wwv_flow_api").replace("wwv_flow_imp", "wwv_flow_api"), "utf-8")
+    run(export="old.sql", compare_with="", menu_for_app="200")
+    assert "p_is_component_import => true" in script.read_text("ascii")
 
 
 # --- an agent with its own folder ---

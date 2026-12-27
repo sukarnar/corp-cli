@@ -47,7 +47,7 @@ def test_every_example_can_be_installed(shop, run, tmp_path):  # noqa: F811
     (home / "config.toml").write_text(block, "utf-8")
     cfg = config.load()
     assert set(cfg.mcp_servers) == {"web", "git", "outlook", "oracle"}
-    assert set(cfg.custom_tools) == {"apex_validate", "plsql_test", "compare_emails"}
+    assert set(cfg.custom_tools) == {"apex_validate", "apex_theme", "plsql_test", "compare_emails"}
     assert {"--drafts", "--book"} <= set(cfg.mcp_servers["outlook"]["command"])
     assert "--send" not in cfg.mcp_servers["outlook"]["command"]  # that is for the user to decide
     for command in [s["command"] for s in (*cfg.mcp_servers.values(), *cfg.custom_tools.values())]:

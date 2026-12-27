@@ -27,6 +27,15 @@ WEB, GIT, OUTLOOK = "mcp/browser_server.py", "mcp/git_server.py", "mcp/outlook_s
 # What each agent needs besides its own file.
 AGENTS: dict[str, tuple[str, ...]] = {
     "apex": ("tools/apex_validate_tool.py",),
+    "apex-theme": (
+        "skills/apex-universal-theme-migration/SKILL.md",
+        "skills/apex-universal-theme-migration/README.md",
+        "skills/apex-universal-theme-migration/references/mapping.md",
+        "skills/apex-universal-theme-migration/references/cleanup.md",
+        "skills/apex-universal-theme-migration/scripts/apex_audit.py",
+        "skills/apex-universal-theme-migration/scripts/apexlang_remap.py",
+        "tools/apex_theme_tool.py",
+    ),
     "briefing": (OUTLOOK, "briefing/briefing.py"),
     "browser": (WEB,),
     "database": ("skills/database/SKILL.md",),
@@ -75,6 +84,15 @@ ask = false
 [tools.apex_validate.parameters]
 folder = "Folder that holds application.apx, relative to the working folder, such as ."
 """,
+    "tools.apex_theme": """[tools.apex_theme]
+description = "Audit an APEX SQL export before a move to Universal Theme 42, write a script that creates a menu from its tabs, or compare the exports from before and after. Writes reports to the folder theme-audit."
+command = [{python}, {file}]
+
+[tools.apex_theme.parameters]
+export = "SQL export, relative to the working folder: a .sql file, a .zip file or the folder of a split export, such as before"
+compare_with = "Usually empty. To compare, the export made after the switch, such as after"
+menu_for_app = "Empty, or the application ID of the copy, to write a script that creates a navigation menu from its tabs"
+""",
     "tools.plsql_test": """[tools.plsql_test]
 description = "Run a PL/SQL test script in the development database and roll back. Returns the RESULT line and every PASS, FAIL and ERROR."
 command = [{python}, {file}, 'C:\\PATH\\TO\\sqlcl\\bin\\sql.exe', 'DEVELOPMENT_CONNECTION']
@@ -93,7 +111,8 @@ target = "Target CSV file, such as target.csv"
 """,
 }  # fmt: skip
 SCRIPTS = {"mcp.web": WEB, "mcp.git": GIT, "mcp.outlook": OUTLOOK, "tools.compare_emails": "tools/compare_emails_tool.py",
-           "tools.apex_validate": "tools/apex_validate_tool.py", "tools.plsql_test": "tools/plsql_test_tool.py"}  # fmt: skip
+           "tools.apex_validate": "tools/apex_validate_tool.py", "tools.plsql_test": "tools/plsql_test_tool.py",
+           "tools.apex_theme": "tools/apex_theme_tool.py"}  # fmt: skip
 OPTIONS = {"outlook-writer": ("--drafts",), "outlook-sender": ("--drafts",),
            "outlook-calendar": ("--calendar", "--book"), "briefing": ("--calendar",)}  # fmt: skip
 HINTS = {
