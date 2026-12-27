@@ -7,7 +7,7 @@ import textwrap
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, config, context, doctor, documents, installer, library, office, skills, store, symbols, usage
+from . import __version__, activity, agent, agents, config, context, doctor, documents, installer, library, notes, office, schedule, skills, store, symbols, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -122,6 +122,21 @@ def build_parser() -> argparse.ArgumentParser:
     audio.add_argument("--language", metavar="CODE", help="such as en or de; default: the server detects it")
     audio.add_argument("--replace", action="store_true", help="replace an existing file")
     audio.set_defaults(run=cmd_transcribe)
+    meeting = sub.add_parser("notes", parents=[conn], help="write meeting notes from a recording or a transcript")
+    meeting.add_argument(
+        "files", nargs="+", metavar="FILE",
+        help="recordings, or transcripts such as .vtt, .docx or .txt; several are taken as one meeting, in this order",
+    )  # fmt: skip
+    meeting.add_argument("-o", "--output", metavar="FILE", help="save as .docx, .xlsx, .md or .txt; default: print")
+    meeting.add_argument("--transcript", metavar="FILE", help="also save what was said, as text")
+    meeting.add_argument("--about", metavar="TEXT", default="", help="what the model should know, such as the date and who took part")
+    meeting.add_argument("-m", "--model", help="the model that writes the notes")
+    meeting.add_argument("--audio-model", help="the speech model; default: audio_model in the configuration")
+    meeting.add_argument("--language", metavar="CODE", help="spoken language, such as en or de; default: the server detects it")
+    meeting.add_argument("--max-tokens", type=int)
+    meeting.add_argument("--no-history", dest="history", action="store_false", default=None, help="do not save this as a chat")
+    meeting.add_argument("--replace", action="store_true", help="replace existing files")
+    meeting.set_defaults(run=cmd_notes)
     models = sub.add_parser("models", parents=[conn], help="list models")
     models.add_argument("--all", action="store_true", help="ask the server, even if you configured a list")
     models.set_defaults(run=cmd_models)
@@ -137,6 +152,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="take the new files also where you changed them; keeps your settings and a copy of the old file",
     )  # fmt: skip
     add.set_defaults(run=cmd_add)
+    timed = sub.add_parser("schedule", parents=[conn], help="let an agent run at fixed times")
+    timed.add_argument("action", nargs="?", default="list", choices=["list", "add", "show", "run", "remove"])
+    timed.add_argument("name", nargs="?", help="a name for the schedule")
+    timed.add_argument("--agent", metavar="NAME", help="the agent that does the work")
+    timed.add_argument("--task", metavar="TEXT", help="what it should do")
+    timed.add_argument("--at", nargs="+", metavar="HH:MM", help="one or more times")
+    timed.add_argument("--days", default="workdays", help="workdays, daily, or a list such as mon,thu; default: workdays")
+    timed.add_argument(
+        "--allow", action="append", default=[], metavar="TOOL",
+        help="let it use this tool without asking (repeatable); it cannot use others that need approval",
+    )  # fmt: skip
+    timed.add_argument(
+        "--notify", choices=schedule.NOTIFY, default="always",
+        help="when to show a message: always, only if the agent has something to report (needed), or never; default: always",
+    )  # fmt: skip
+    timed.add_argument("-m", "--model")
+    timed.add_argument("--replace", action="store_true", help="replace an existing schedule")
+    timed.set_defaults(run=cmd_schedule)
     past = sub.add_parser("history", help="list, show or delete saved chats")
     past.add_argument("action", nargs="?", default="list", choices=["list", "show", "delete"])
     past.add_argument("words", nargs="*", metavar="ID", help="chats; for list: a text to search for")
@@ -531,6 +564,110 @@ def cmd_image(args) -> int:
     return 0
 
 
+def check_target(name: str | None, replace: bool) -> Path | None:
+    """The file to write, checked before work that can take minutes."""
+    if not name:
+        return None
+    target = Path(name)
+    if target.is_dir() or not target.parent.is_dir():
+        raise ConfigError(f"cannot write {target}", "Give a file name in an existing folder.")
+    if target.exists() and not replace:
+        raise ConfigError(f"{target} already exists", "Use --replace to replace it.")
+    return target
+
+
+def save_result(target: Path, data: bytes, replace: bool) -> None:
+    try:
+        with target.open("wb" if replace else "xb") as f:
+            f.write(data)
+    except OSError as e:
+        raise LlmcError(f"cannot write {target}: {e.strerror or e}") from None
+    print(target)
+
+
+def transcribed(client: Client, cfg: config.Config, name: str, data: bytes, language: str | None) -> str:
+    """What is said in a recording."""
+    text = ""
+    for kind, value in notes.hear(client.for_audio(), cfg.audio_model, name, data, language=language):
+        if kind == "text":
+            text = value
+        elif kind == "part" and sys.stderr.isatty():
+            note(f"[part {value[0]} of {value[1]}]")
+    return text
+
+
+def cmd_notes(args) -> int:
+    cfg = load_config(args)
+    sounds = [name for name in args.files if notes.is_sound(name)]
+    if sounds and not cfg.audio_model:
+        raise ConfigError(
+            "which speech model?",
+            'Name it with --audio-model, or set audio_model = "NAME" in the configuration file.',
+        )
+    target, words = check_target(args.output, args.replace), check_target(args.transcript, args.replace)
+    if target and words and target.resolve() == words.resolve():
+        raise ConfigError("the notes and the transcript need different files")
+    if target and target.suffix.lower() not in (".docx", ".xlsx", ".md", ".txt"):
+        raise ConfigError(f"{target} must end with .docx, .xlsx, .md or .txt")
+    if words and office.is_office(words.name):
+        raise ConfigError("the transcript is saved as text", "Give it a name such as transcript.txt")
+    contents = []
+    for name in args.files:  # all of them first, to notice a wrong name at once
+        try:
+            data = Path(name).read_bytes()
+        except OSError as e:
+            raise LlmcError(f"cannot read {name}: {e.strerror or e}") from None
+        if not data:
+            raise ConfigError(f"{name} is empty")
+        contents.append(data if name in sounds else documents.read(data, name))
+    client = Client(cfg)
+    model = args.model or client.pick_model()
+    says = note if sys.stderr.isatty() else lambda text: None
+
+    keep = Keeper(cfg, cfg.history)
+    names = [Path(name).name for name in args.files]
+    keep.chat.info.title = f"Notes: {', '.join(names)}"[:80]
+    keep.begin(model, None, args.about or "Write meeting notes.", names)
+    try:
+        sources = []
+        for name, content in zip(names, contents):
+            if isinstance(content, bytes):
+                says(f"Transcribing {name}. This can take minutes; Ctrl+C stops waiting.")
+                content = transcribed(client, cfg, name, content, args.language)
+                if not content:
+                    note(clean(f"warning: no speech was found in {name}"))
+                keep.chat.add({"type": "transcript", "name": name, "text": content or "(no speech found)"})
+                keep.save()  # now, so a problem with the model does not cost the transcript
+            sources.append((name, content))
+        text = notes.join(sources)
+        if words and text:
+            save_result(words, f"{text}\n".encode("utf-8", "replace"), args.replace)
+        says("Writing the notes")
+        for kind, value in notes.write(client, model, text, args.about, max_tokens=args.max_tokens):
+            if kind == "usage":
+                usage.record(cfg, value, None)
+            elif kind == "part":
+                says(f"[reading part {value[0]} of {value[1]}]")
+            elif kind == "notes":
+                written = value
+    except LlmcError as e:
+        keep.failed(e)
+        if keep.on and any(event["type"] == "transcript" for event in keep.chat.log):
+            e.hint = f"{e.hint or ''} The transcript is kept: llmc history show {keep.chat.info.id}".strip()
+        raise
+    keep.chat.add({"type": "text", "text": written})
+    keep.chat.messages = notes.memory(client, model, f"Write notes of the meeting in {', '.join(names)}.", text, written)
+    keep.save()
+    if not target:
+        print(clean(written) if sys.stdout.isatty() else written)
+    else:
+        data = office.write(written, target.name) if office.is_office(target.name) else f"{written}\n".encode("utf-8", "replace")
+        save_result(target, data, args.replace)
+    if keep.on:
+        says(f"To ask about the meeting: llmc chat --resume {keep.chat.info.id}")
+    return 0
+
+
 def cmd_transcribe(args) -> int:
     cfg = load_config(args)
     if not cfg.audio_model:
@@ -538,12 +675,7 @@ def cmd_transcribe(args) -> int:
             "which speech model?",
             'Name it with -m, or set audio_model = "NAME" in the configuration file.',
         )
-    source, target = Path(args.file), Path(args.output) if args.output else None
-    if target:  # checked first: this can take minutes
-        if target.is_dir() or not target.parent.is_dir():
-            raise ConfigError(f"cannot write {target}", "Give a file name in an existing folder.")
-        if target.exists() and not args.replace:
-            raise ConfigError(f"{target} already exists", "Use --replace to replace it.")
+    source, target = Path(args.file), check_target(args.output, args.replace)
     try:
         data = source.read_bytes()
     except OSError as e:
@@ -554,20 +686,14 @@ def cmd_transcribe(args) -> int:
         note("Transcribing. This can take minutes; Ctrl+C stops waiting.")
     if args.base_url:  # names the server for this command
         cfg.audio_base_url = None
-    pieces = Client(cfg).for_audio().transcribe(cfg.audio_model, source.name, data, language=args.language)
-    text = "".join(value for kind, value in pieces if kind == "text")
+    text = transcribed(Client(cfg), cfg, source.name, data, args.language)
     if not text:
         note("[no speech found]")
         return 1
     if not target:
         print(clean(text) if sys.stdout.isatty() else text)
         return 0
-    try:
-        with target.open("w" if args.replace else "x", encoding="utf-8") as f:
-            f.write(text + "\n")
-    except OSError as e:
-        raise LlmcError(f"cannot write {target}: {e.strerror or e}") from None
-    print(target)
+    save_result(target, f"{text}\n".encode("utf-8", "replace"), args.replace)
     return 0
 
 
@@ -971,6 +1097,119 @@ def cmd_add(args) -> int:
     if any(r.state in words for r in results):
         print("\nRestart llmc if it is open")
     return 1 if kept else 0
+
+
+def when(plan: schedule.Schedule) -> str:
+    days = {5: "workdays", 7: "daily"}.get(len(plan.days)) if plan.days == list(schedule.DAYS[: len(plan.days)]) else None
+    return f"{days or ', '.join(plan.days)} at {', '.join(plan.times)}"
+
+
+def show_schedule(plan: schedule.Schedule) -> None:
+    print(clean(f"{plan.name:<20} {when(plan)}  [{plan.agent}]"))
+    if not schedule.exists(plan.name):
+        print(f"{'':<20} does NOT run: its task is missing in the Windows Task Scheduler. Add it again with --replace")
+    if done := schedule.runs(plan.name):
+        last = done[-1]
+        words = {"ok": f"answer in chat {last.chat}", "nothing": "nothing to report", "failed": "FAILED"}
+        print(f"{'':<20} last run {time.strftime('%Y-%m-%d %H:%M', time.localtime(last.time))}: {words[last.status]}")
+        for line in [last.text] if last.text else []:
+            print(clean(f"{'':<20} {' '.join(line.split())}"))
+        if last.denied:
+            print(clean(f"{'':<20} {schedule.refused(last.denied)}"))
+    else:
+        print(f"{'':<20} has not run yet")
+
+
+def alone(cfg: config.Config, box: Toolbox, allow: list[str]) -> tuple[list[str], list[str]]:
+    """The tools of an agent that run while nobody is there, and those that llmc refuses."""
+    names = set(box.tools)
+    if "run_agent" in names:  # and those of the agents it can give work to
+        names |= {t for a in box.crew.values() for t in a.tools if t != "run_agent"} - set(cfg.disabled_tools)
+    trusted = {shown for shown, server, tool in box.hub.offered() if server.trusts(tool)} if box.hub else set()
+    trusted |= {name for name, spec in cfg.custom_tools.items() if not spec["ask"]}
+    trusted |= {"read_file", "list_files", "search_files", "search_documents", "load_skill", "run_agent"}
+    free = names & (trusted | set(allow))
+    return sorted(free), sorted(names - free)
+
+
+def add_schedule(args) -> int:
+    schedule.only_windows()
+    for option in ("name", "agent", "task", "at"):
+        if not getattr(args, option):
+            shown = option if option == "name" else f"--{option}"
+            raise ConfigError(
+                f"{shown} is missing",
+                'Try: llmc schedule add NAME --agent AGENT --at 08:30 --task "what it should do"',
+            )
+    settings = ("base_url", "api_key_header", "ca_bundle", "ca_only", "client_cert", "client_key")
+    if any(getattr(args, option) is not None for option in settings):
+        raise ConfigError("a schedule takes the connection from the configuration file", "Use --profile to choose one.")
+    cfg = load_config(args)
+    if not cfg.history:
+        raise ConfigError("the answers could not be kept, because saving chats is off")
+    crew = find_agents()
+    persona = agents.get(crew, args.agent)
+    args.use_tools = None
+    box = make_toolbox(cfg, find_skills(), args, crew, persona)  # also checks --allow
+    for name in args.allow:
+        if name in box.tools and box.tools[name].every_time:
+            raise ConfigError(f"{name} needs your approval every time, so a schedule cannot use it")
+    plan = schedule.Schedule(
+        args.name, persona.name, args.task.strip(), sorted({schedule.clock(t) for t in args.at}),
+        schedule.weekdays(args.days), str(Path.cwd()), persona.source, args.allow, args.model, args.profile, args.notify,
+    )  # fmt: skip
+    schedule.add(plan, args.replace)
+    free, blocked = alone(cfg, box, args.allow)
+    print(clean(f"{plan.name}: {persona.name} runs {when(plan)}, while you are signed in to Windows"))
+    print(clean(f"It uses without asking: {', '.join(free) or 'nothing'}"))
+    if blocked:
+        print(clean(f"It cannot use, because nobody is there to approve: {', '.join(blocked)}"))
+        print("To allow one of them, add --allow TOOL and --replace")
+    if persona.source == "project":
+        print(clean(f"The agent's file is in {Path.cwd()}. Whoever can change that folder can change what it does"))
+    if schedule.temporary(cfg.api_key_env):
+        note(f"warning: {cfg.api_key_env} is set only in this window, so the schedule will not find it. Make it permanent:")
+        note(f'  [Environment]::SetEnvironmentVariable("{cfg.api_key_env}", $env:{cfg.api_key_env}, "User")')
+    print(f"Try it now: llmc schedule run {plan.name}")
+    return 0
+
+
+def cmd_schedule(args) -> int:
+    if args.action == "add":
+        return add_schedule(args)
+    if args.action == "list":
+        found = schedule.everything()
+        for plan in found:
+            show_schedule(plan)
+        if not found:
+            note('No schedules. Make one with: llmc schedule add NAME --agent AGENT --at 08:30 --task "what it should do"')
+        return 0
+    if not args.name:
+        raise ConfigError("which schedule?", f"Try: llmc schedule {args.action} NAME")
+    if args.action == "remove":
+        schedule.remove(args.name)
+        print(f"Removed {args.name}. Its answers stay in your chats")
+        return 0
+    plan = schedule.load(args.name)
+    if args.action == "show":
+        show_schedule(plan)
+        print(clean(f"\nTask: {plan.task}"))
+        print(clean(f"Folder: {plan.folder}"))
+        print(clean(f"Uses without asking: {', '.join(plan.allow) or 'only tools that never ask'}"))
+        print(f"Message: {plan.notify}")
+        for past in reversed(schedule.runs(plan.name)):
+            print(f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(past.time))}  {past.status}  {past.chat}".rstrip())
+        return 0
+    note(f"Running {plan.name} as Windows would. This can take minutes")
+    result = schedule.run(plan)
+    if result.status == "failed":
+        raise LlmcError(result.text)
+    print(clean(result.text) if sys.stdout.isatty() else result.text)
+    if result.denied:
+        note(clean(schedule.refused(result.denied)))
+    if result.chat:
+        note(f"Saved as chat {result.chat}")
+    return 0
 
 
 def cmd_tools(args) -> int:

@@ -37,6 +37,7 @@ llmc ask "Bob" --skill greet                  # use a skill
 llmc ask "Review app.py" --agent reviewer      # use a named agent
 llmc image "a red bicycle" -m flux -o bike.png  # make a picture
 llmc transcribe meeting.mp3 -m whisper        # turn a recording into text
+llmc notes meeting.mp3 -o notes.docx          # write meeting notes from a recording
 llmc gui                                      # graphical interface in your browser
 ```
 
@@ -152,6 +153,24 @@ llmc ask "List the decisions and action items" -f meeting.txt
 In the GUI, attach the recording like any file and pick the speech model. Send it alone to get the text, or with a question, such as "Summarize this", to have the chat model answer it. The text is saved with the chat; the recording is not. Recordings can be 100 MB together, if your server accepts that.
 
 To talk instead of typing, choose **Speak**, say your message and choose **Done**. The text appears in the message box, where you can correct it, choose a model and send it. Nothing is sent to the chat model before that, and the sound is not saved. With `audio_model` set, you never have to pick the speech model. The browser asks for permission to use the microphone, and can remember it only if the address stays the same: start with `llmc gui --port 8765`. One message can be ten minutes long.
+
+### Meeting notes
+
+`llmc notes` turns a recording into a summary, the decisions, a table of action items and the open questions:
+
+```
+llmc notes meeting.mp3 -o notes.docx --about "Release meeting on 3 March, with Ann Lee and Bob Ray"
+```
+
+In the GUI, attach the recording, tick **Write meeting notes** and choose **Send**. What you type in the message box is the same as `--about`. **Save as Word** and **Save as Excel** are under the notes.
+
+- **You do not need a recording.** A transcript works too: `.vtt` from Teams, `.srt`, `.docx` or `.txt`. If the transcript names the speakers, the notes can say who has to do what. A speech model such as Whisper does not say who is speaking, so without `--about` or names spoken in the meeting, many action items will say "not said".
+- **Read the notes before you send them on.** Speech models mishear names and numbers, and a model can take a suggestion for a decision. `--transcript said.txt` also saves the text to compare with; in the GUI it is above the notes.
+- Several files are taken as one meeting, in the order you give them.
+- If the server refuses a long recording, split it, or save it as `.wav`: `llmc` cuts WAV files over 24 MB by itself, where it is quiet. This also works for `llmc transcribe`.
+- If the transcript is longer than the model can take in, the model reads it in parts and writes the notes from what it found in each. Small details can get lost.
+- Notes and transcript are saved as a chat, so you can ask about the meeting afterwards. The recording is not. `--no-history` saves nothing.
+- Everyone in a meeting should know that it is recorded. Ask what your company allows.
 
 ### A separate server for speech
 
@@ -954,6 +973,31 @@ The [outlook-calendar agent](examples/agents/outlook-calendar.md) can look at yo
 - **Invitations are not sent.** A meeting with other people is saved in your calendar only. Open it in Outlook, check it and click **Send**.
 - If the time overlaps with something else, nothing is booked until you agree.
 - It sees when you are free, not when others are; use the Scheduling Assistant in Outlook for that. It cannot book repeating meetings, add a Teams link, or change or delete entries.
+
+### Run an agent at fixed times
+
+`llmc schedule` has an agent work while you do something else, and tells you when the answer is there. This works on Windows, with its Task Scheduler. For example, with the [documents agent](#search-a-folder-of-documents):
+
+```powershell
+llmc schedule add contracts --agent documents --at 08:30 --days mon --task "Which contracts end in the next 60 days?"
+llmc schedule run contracts
+```
+
+The second line tries it at once. Do this once for each schedule, because it also shows which tools were refused.
+
+```
+llmc schedule                    # list them, with the last result
+llmc schedule show contracts     # the task and all runs of the last 14 days
+llmc schedule remove contracts
+```
+
+- `--at 08:30 13:00` takes several times. `--days` takes `workdays`, `daily` or a list such as `mon,thu`. To change a schedule, add it again with `--replace`.
+- **Nobody is there to approve anything**, so the agent can use only tools that never ask, and those you name with `--allow`, such as `--allow save_document`. `llmc schedule add` lists both kinds. Before you allow a tool, remember that a document, email or web page the agent reads can mislead it. Tools that need your yes every time, such as sending an email, cannot be scheduled.
+- **When it is done**, a message asks whether to open the answer. **Yes** opens it as a chat, where you can go on asking. With `--notify needed` there is a message only if the agent has something to report, which suits checks that run often. `--notify never` only saves the chat. A failure is always shown.
+- It runs in the folder where you added it, or in the `folder:` of the agent, while you are signed in to Windows. A time missed because the computer was off is made up for later. A run may take 30 minutes.
+- `LLMC_API_KEY` must be a permanent variable of your Windows account. `llmc schedule add` warns you if it is not.
+- Answers are deleted after 14 days, except chats you continued since. With `history = false`, schedules are not possible.
+- The [daily briefing](#example-a-daily-briefing) has its own script and does not need this.
 
 ### Handing work to other agents
 

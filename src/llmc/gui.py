@@ -19,7 +19,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, context, doctor, documents, office, store, symbols, usage, window
+from . import __version__, activity, agent, agents, context, doctor, documents, notes, office, store, symbols, usage, window
 from .client import Client
 from .config import Config
 from .errors import LlmcError
@@ -47,6 +47,9 @@ ATTACHED = (
     "first find the original in the working folder with your tools, and edit it there. If it is "
     "not there, do not write a new file: say that you cannot reach it, and show the change."
 )
+
+
+SILENCE = "(no speech found)"
 
 
 class Stopped(Exception):
@@ -352,6 +355,9 @@ class Session:
         if picture and (body.get("files") or body.get("skill") or body.get("audio")):
             raise BadRequest("a picture is made from text only")
         recordings = self._recordings(body)
+        meeting = bool(body.get("notes"))
+        if meeting and (picture or body.get("skill") or not (recordings or body.get("files"))):
+            raise BadRequest("meeting notes are written from recordings or transcripts only")
         files = body.get("files") or []
         tools = bool(box and box.tools and files)
         if recordings and isinstance(files, list):  # their text comes later
@@ -369,7 +375,7 @@ class Session:
                 self.active = self.speech.fresh()
                 heard = self._transcribe(self.active, recordings)
                 self.active = client
-                if not files and not body.get("skill") and not body.get("text", "").strip():
+                if not meeting and not files and not body.get("skill") and not body.get("text", "").strip():
                     # Nothing was asked, so the text is the answer. It can be discussed next.
                     request = f"Transcribe {', '.join(shown['files'])}."
                     self.messages.append({"role": "user", "content": request})
@@ -379,6 +385,9 @@ class Session:
                 text, _ = self._request_text(body | {"files": files + heard}, tools)
             if not self.model:
                 raise LlmcError("no model selected", "Choose a model first.")
+            if meeting:
+                self._meeting(client, [*(heard if recordings else []), *files], body.get("text") or "", shown["files"])
+                return
             system = agent.system_messages(self.cfg, box, self.agent)
             messages = system + self.messages + [{"role": "user", "content": text}]
             answered = False
@@ -428,6 +437,23 @@ class Session:
         finally:
             self.active = None
             self._save()
+
+    def _meeting(self, client: Client, sources: list[dict], about: str, names: list[str]) -> None:
+        """Notes from recordings and transcripts, which can be discussed next."""
+        text = notes.join([(f["name"], f["text"]) for f in sources if f["text"] != SILENCE])
+        options = {"max_tokens": self.options.get("max_tokens"), "temperature": self.options.get("temperature")}
+        self._emit({"type": "waiting"})
+        for kind, value in notes.write(client, self.model, text, about, **options):
+            if self.stopping.is_set():
+                raise Stopped
+            if kind == "usage":
+                usage.record(self.cfg, value, None)
+            elif kind == "notes":
+                self._show({"type": "text", "text": value})
+                request = f"Write notes of the meeting in {', '.join(names)}."
+                self.messages.extend(notes.memory(client, self.model, request, text, value))
+            else:
+                self._emit({"type": "ping"})  # notices when the page has been closed
 
     def _compact(self, client: Client) -> None:
         """Replace what the model remembers by a summary. The page still shows everything."""
@@ -492,11 +518,11 @@ class Session:
             raise LlmcError("no speech model selected", "Choose a speech model first.")
         heard = []
         for name, data in recordings:
-            for kind, value in client.transcribe(self.audio_model, name, data):
+            for kind, value in notes.hear(client, self.audio_model, name, data):
                 if self.stopping.is_set():
                     raise Stopped
                 if kind == "text":
-                    text = value or "(no speech found)"
+                    text = value or SILENCE
                     self._show({"type": "transcript", "name": name, "text": text})
                     heard.append({"name": f"{name} (transcript)", "text": text})
                 else:

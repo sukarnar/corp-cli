@@ -341,7 +341,7 @@ async function send(event) {
     return;
   }
   const making = picture ? "Making the picture… this can take minutes" : sounds.length ? "Transcribing… this can take minutes" : "Working…";
-  await talk(picture ? { text, picture } : { text, files, skill, audio: sounds }, making, () => {
+  await talk(picture ? { text, picture } : { text, files, skill, audio: sounds, notes: $("notes").checked }, making, () => {
     $("text").value = "";
     grow();
     files = [];
@@ -366,7 +366,7 @@ async function talk(body, making, accepted = () => {}) {
       rest = lines.pop();
       for (const line of lines) {
         const item = JSON.parse(line);
-        if (item.type === "transcript") making = "Working…";
+        if (item.type === "transcript") making = body.notes ? "Writing the notes… this can take minutes" : "Working…";
         if (item.type === "thinking") status("Thinking…");
         else if (item.type === "approval") status("Waiting for your approval");
         else if (item.type !== "ping") status(making);
@@ -413,8 +413,17 @@ function chips() {
   showSpeechModel();
 }
 
+const isTranscript = (file) => /\.(vtt|srt)$/i.test(file.name);
+
 function showSpeechModel() {
   $("audio-box").hidden = !voice && (picture || !sounds.length);
+  $("notes-box").hidden = picture || Boolean(skill) || !(sounds.length || files.some(isTranscript));
+  if ($("notes-box").hidden) $("notes").checked = false;
+  notesHint();
+}
+
+function notesHint() {
+  if (!picture) $("text").placeholder = $("notes").checked ? "Optional: the date, who took part, what matters to you" : "Message";
 }
 
 function setPicture(on) {
@@ -423,7 +432,7 @@ function setPicture(on) {
   $("picture-box").hidden = !on;
   $("chips").hidden = on;
   showSpeechModel();
-  $("text").placeholder = on ? "Describe the picture" : "Message";
+  if (on) $("text").placeholder = "Describe the picture";
   if (!busy) status("");
 }
 
@@ -794,6 +803,7 @@ $("audio-model").onchange = attempt(async (e) => {
   await api("settings", { audio_model: e.target.value });
   if (!busy) status("");
 });
+$("notes").onchange = notesHint;
 $("speak").onclick = speak;
 $("compact").onclick = () => busy || recorder || talk({ compact: true }, "Writing a summary…");
 $("picture").onclick = () => {
