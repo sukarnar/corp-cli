@@ -560,6 +560,7 @@ Ready-made agents are in [examples/agents](examples/agents). Install one with a 
 - `email-checker` flags the emails of one CSV file that exist in another. It can do this alone.
 - `email-reader` reads the emails and hands them to `email-checker`, as an example of two agents working together.
 - `apex` changes Oracle APEX applications written in APEXlang. It needs [some setup](#example-oracle-apex-with-apexlang).
+- `apex-theme` prepares the move of an older APEX application to Universal Theme and [checks the result](#example-move-an-apex-application-to-universal-theme).
 - `email-compare` does the same check with your own Python function, which is more reliable. It needs the [`compare_emails` tool](#example-use-your-own-python-function).
 - `database`, `documents`, `browser`, `servicenow`, `flexdeploy`, `travel`, `git`, `release`, `outlook`, `briefing` and `plsql-tester` have their own examples below.
 
@@ -620,6 +621,47 @@ folder = "Folder that holds application.apx, relative to the working folder, suc
 **6. Import the result yourself** in SQLcl, connected to the development schema: `apex import -input .`
 
 The agent reads a lot of documentation. If the model forgets its instructions, raise its context length. A file that passes the check can still do the wrong thing, so test the application before you use it.
+
+### Example: move an APEX application to Universal Theme
+
+The [apex-theme agent](examples/agents/apex-theme.md) prepares the move of an older APEX application to Universal Theme 42. It lists the templates in use, suggests new ones, ranks the pages by risk and writes a plan. From old tabs it makes a script that creates the navigation menu. Afterwards it compares the exports, to show what got lost. The [step-by-step guide](examples/skills/apex-universal-theme-migration/README.md) covers the whole migration; the instructions for the AI are in the [skill](examples/skills/apex-universal-theme-migration/SKILL.md).
+
+**You switch the theme yourself**, with the Switch Theme wizard in APEX, on a copy of the application. The switch cannot easily be undone.
+
+**1. Install the skill, the agent and the tool:**
+
+```powershell
+llmc add apex-theme
+```
+
+**2. Add the tool** at the end of the configuration file, with your path to Python. It needs no database and no SQLcl:
+
+```toml
+[tools.apex_theme]
+description = "Audit an APEX SQL export before a move to Universal Theme 42, write a script that creates a menu from its tabs, or compare the exports from before and after. Writes reports to the folder theme-audit."
+command = ['C:\path\to\python.exe', '%USERPROFILE%\.llmc\tools\apex_theme_tool.py']
+
+[tools.apex_theme.parameters]
+export = "SQL export, relative to the working folder: a .sql file, a .zip file or the folder of a split export, such as before"
+compare_with = "Usually empty. To compare, the export made after the switch, such as after"
+menu_for_app = "Empty, or the application ID of the copy, to write a script that creates a navigation menu from its tabs"
+```
+
+**3. Export the application as SQL** in SQLcl: `apex export -applicationid 100 -split -dir before`. On APEX 26.1 or later, add `-exptype SQL`.
+
+**4. Start the agent** in the folder that holds `before`:
+
+```
+llmc chat --agent apex-theme
+```
+
+Ask it to audit `before`. The reports and `plan.md` go to the folder `theme-audit`.
+
+**5. If the application has tabs**, create the menu before the switch, because two levels of tabs block it. Copy the application, export the copy as SQL, and ask the agent to make the menu, with the ID of the copy. Review `navigation.csv`, then run the script in SQLcl as the parsing schema: `@theme-audit/create_navigation_menu.sql`. It creates the list "Migrated Navigation Menu" with the parent tabs at the top level. Then delete the parent tabs in APEX, and after the switch choose the list as the navigation menu. Oracle does not support scripts that APEX did not write, so run it only on the copy.
+
+**6. After the switch**, export the copy into the folder `after` and ask the agent to compare the two.
+
+The suggested templates are based on common names, not on an official Oracle table, so check them before the switch. No tool here sees how a page looks: open the pages yourself.
 
 ### Example: test PL/SQL code
 
@@ -985,9 +1027,12 @@ llmc schedule run contracts
 
 The second line tries it at once. Do this once for each schedule, because it also shows which tools were refused.
 
+**In the GUI,** choose **Schedules** at the bottom left. There you can add, change, try, pause and remove schedules, tick the tools an agent may use, and open the answers. These are the same schedules as in the terminal. A new one works in the folder where you started the GUI. If you started it with options for the connection, such as `--base-url`, it cannot add or change schedules, because they take the connection from the configuration file. Closing `llmc` stops a run you started with **Try now**, but not the runs that Windows starts.
+
 ```
 llmc schedule                    # list them, with the last result
 llmc schedule show contracts     # the task and all runs of the last 14 days
+llmc schedule pause contracts    # and later: llmc schedule resume contracts
 llmc schedule remove contracts
 ```
 

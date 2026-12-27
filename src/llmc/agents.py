@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from . import skills
@@ -29,10 +30,10 @@ class Agent:
     folder: Path | None = None  # where its tools work; None: where llmc was started
 
 
-def _folder(value: str, source: str) -> Path:
+def _folder(value: str, source: str, start: Path) -> Path:
     if not value:
         raise ValueError("folder is empty")
-    start = Path.cwd().resolve()
+    start = start.resolve()
     if source != "project":
         return start / Path(os.path.expandvars(value)).expanduser()
     # A downloaded project must not open other folders to the model. Look at the
@@ -43,7 +44,7 @@ def _folder(value: str, source: str) -> Path:
     return start / path
 
 
-def _build(name: str, fields: dict[str, str], body: str, path: Path, source: str) -> Agent:
+def _build(name: str, fields: dict[str, str], body: str, path: Path, source: str, start: Path) -> Agent:
     if unknown := fields.keys() - FIELDS:
         raise ValueError(f"unknown setting {', '.join(sorted(unknown))}")
     if not body:
@@ -51,14 +52,15 @@ def _build(name: str, fields: dict[str, str], body: str, path: Path, source: str
     tools = READ_ONLY  # safe default when the file does not say
     if "tools" in fields:
         tools = tuple(t for t in re.split(r"[\s,]+", fields["tools"].strip("[] ")) if t)
-    folder = _folder(fields["folder"], source) if "folder" in fields else None
+    folder = _folder(fields["folder"], source, start) if "folder" in fields else None
     model = fields.get("model") or None
     return Agent(name, fields["description"], body, tools, model, source, folder)
 
 
-def discover() -> tuple[dict[str, Agent], list[str]]:
-    """Return the agents found, and warnings about broken ones."""
-    return skills.scan("agent", "*.md", lambda path: path.stem, _build)
+def discover(start: Path | None = None) -> tuple[dict[str, Agent], list[str]]:
+    """Return the agents found, and warnings about broken ones. start: another folder than the current one."""
+    start = start or Path.cwd()
+    return skills.scan("agent", "*.md", lambda path: path.stem, partial(_build, start=start), start)
 
 
 def get(agents: dict[str, Agent], name: str) -> Agent:

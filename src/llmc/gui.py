@@ -24,6 +24,7 @@ from .client import Client
 from .config import Config
 from .errors import LlmcError
 from .mcp import Hub
+from .planner import Planner
 from .skills import Skill, get
 from .tools import Toolbox
 
@@ -74,10 +75,12 @@ class Session:
         start_model: str | None = None,
         hub: Hub | None = None,
         warnings: list[str] | None = None,
+        planner: Planner | None = None,
     ):
         # About agent files that were skipped, and MCP servers that did not start.
         self.warnings = (warnings or []) + (hub.warnings() if hub else [])
         self.hub = hub
+        self.planner = planner or Planner(cfg, skills, hub)
         self.cfg = cfg
         self.skills = skills
         self.options = options
@@ -654,6 +657,8 @@ class Handler(BaseHTTPRequestHandler):
             self._run(session.library)
         elif self.path == "/api/activity":
             self._run(session.activity)
+        elif self.path == "/api/schedules":
+            self._run(session.planner.show)
         elif self.path == "/api/check":
             self._run(session.check)
         else:
@@ -685,6 +690,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/export": session.export,
             "/api/regions": session.regions,
             "/api/forget": session.forget,
+            "/api/schedule": session.planner.act,
+            "/api/schedule-tools": session.planner.tools,
             "/api/save-prompt": session.save_prompt,
             "/api/delete-prompt": session.delete_prompt,
         }
@@ -732,8 +739,9 @@ def serve(
     warnings: list[str],
     app: bool = False,
     resume: str | None = None,
+    planner: Planner | None = None,
 ) -> int:
-    session = Session(cfg, skills, allow, options, crew, start_agent, start_model, hub, warnings)
+    session = Session(cfg, skills, allow, options, crew, start_agent, start_model, hub, warnings, planner)
     if resume:
         session.warnings = session.warnings + session.open({"id": resume})["notes"]
     own = None
@@ -762,6 +770,7 @@ def serve(
         pass
     finally:
         server.session.stop()
+        server.session.planner.close()
         server.server_close()
         crashed = own and own.proc and own.proc.poll()  # None if it still runs, as after Ctrl+C
         if own:

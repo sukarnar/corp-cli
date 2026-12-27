@@ -52,6 +52,7 @@
     <p class="path" id="server"></p>
     <button id="check" type="button">Check connection</button>
     <button id="activity" type="button">Show activity</button>
+    <button id="schedules" type="button">Schedules</button>
   </section>
 </aside>
 
@@ -94,6 +95,37 @@
   <h2 id="report-title">Connection</h2>
   <div id="report-body"></div>
   <form method="dialog"><button class="primary">Close</button></form>
+</dialog>
+
+<dialog id="planner" aria-labelledby="planner-title">
+  <h2 id="planner-title">Schedules</h2>
+  <p class="help warning" id="planner-error" role="alert"></p>
+  <div id="planner-list">
+    <p class="help" id="planner-about"></p>
+    <div id="plans"></div>
+    <div class="buttons"><button id="plan-new" type="button">New schedule</button> <button id="planner-close" type="button" class="primary">Close</button></div>
+  </div>
+  <form id="plan-form" hidden>
+    <label for="plan-name">Name</label>
+    <input id="plan-name" type="text" required maxlength="64" autocomplete="off" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" title="Letters, digits, - and _">
+    <label for="plan-agent">Agent</label>
+    <select id="plan-agent" required></select>
+    <p class="help" id="plan-agent-about"></p>
+    <label for="plan-task">What should it do?</label>
+    <textarea id="plan-task" rows="3" required maxlength="8000" placeholder="For example: Which contracts end in the next 60 days?"></textarea>
+    <fieldset><legend>Days</legend><div id="plan-days" class="choices"></div></fieldset>
+    <fieldset><legend>Times</legend><div class="choices"><span id="plan-times" class="choices"></span><button id="plan-time" type="button">Add a time</button></div></fieldset>
+    <fieldset id="plan-tools"></fieldset>
+    <label for="plan-notify">Show a message</label>
+    <select id="plan-notify">
+      <option value="always">Each time it is done</option>
+      <option value="needed">Only if there is something to report, or if it fails</option>
+      <option value="never">Only if it fails</option>
+    </select>
+    <label for="plan-model">Model</label>
+    <select id="plan-model"></select>
+    <div class="buttons"><button id="plan-cancel" type="button">Cancel</button> <button id="plan-save" class="primary">Save</button></div>
+  </form>
 </dialog>
 
 <dialog id="naming" aria-labelledby="naming-title">

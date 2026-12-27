@@ -153,7 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     add.set_defaults(run=cmd_add)
     timed = sub.add_parser("schedule", parents=[conn], help="let an agent run at fixed times")
-    timed.add_argument("action", nargs="?", default="list", choices=["list", "add", "show", "run", "remove"])
+    timed.add_argument("action", nargs="?", default="list", choices=["list", "add", "show", "run", "pause", "resume", "remove"])
     timed.add_argument("name", nargs="?", help="a name for the schedule")
     timed.add_argument("--agent", metavar="NAME", help="the agent that does the work")
     timed.add_argument("--task", metavar="TEXT", help="what it should do")
@@ -1106,8 +1106,10 @@ def when(plan: schedule.Schedule) -> str:
 
 def show_schedule(plan: schedule.Schedule) -> None:
     print(clean(f"{plan.name:<20} {when(plan)}  [{plan.agent}]"))
-    if not schedule.exists(plan.name):
-        print(f"{'':<20} does NOT run: its task is missing in the Windows Task Scheduler. Add it again with --replace")
+    if plan.paused:
+        print(f"{'':<20} paused. Go on with: llmc schedule resume {plan.name}")
+    elif not schedule.exists(plan.name):
+        print(f"{'':<20} does NOT run: its task is missing in the Windows Task Scheduler. Repair it with: llmc schedule resume {plan.name}")
     if done := schedule.runs(plan.name):
         last = done[-1]
         words = {"ok": f"answer in chat {last.chat}", "nothing": "nothing to report", "failed": "FAILED"}
@@ -1120,16 +1122,10 @@ def show_schedule(plan: schedule.Schedule) -> None:
         print(f"{'':<20} has not run yet")
 
 
-def alone(cfg: config.Config, box: Toolbox, allow: list[str]) -> tuple[list[str], list[str]]:
-    """The tools of an agent that run while nobody is there, and those that llmc refuses."""
-    names = set(box.tools)
-    if "run_agent" in names:  # and those of the agents it can give work to
-        names |= {t for a in box.crew.values() for t in a.tools if t != "run_agent"} - set(cfg.disabled_tools)
-    trusted = {shown for shown, server, tool in box.hub.offered() if server.trusts(tool)} if box.hub else set()
-    trusted |= {name for name, spec in cfg.custom_tools.items() if not spec["ask"]}
-    trusted |= {"read_file", "list_files", "search_files", "search_documents", "load_skill", "run_agent"}
-    free = names & (trusted | set(allow))
-    return sorted(free), sorted(names - free)
+def connection_given(args) -> bool:
+    """Whether options describe the connection, which a schedule would not know."""
+    options = ("base_url", "api_key_header", "ca_bundle", "ca_only", "client_cert", "client_key")
+    return any(getattr(args, option) is not None for option in options)
 
 
 def add_schedule(args) -> int:
@@ -1141,25 +1137,18 @@ def add_schedule(args) -> int:
                 f"{shown} is missing",
                 'Try: llmc schedule add NAME --agent AGENT --at 08:30 --task "what it should do"',
             )
-    settings = ("base_url", "api_key_header", "ca_bundle", "ca_only", "client_cert", "client_key")
-    if any(getattr(args, option) is not None for option in settings):
+    if connection_given(args):
         raise ConfigError("a schedule takes the connection from the configuration file", "Use --profile to choose one.")
     cfg = load_config(args)
-    if not cfg.history:
-        raise ConfigError("the answers could not be kept, because saving chats is off")
     crew = find_agents()
     persona = agents.get(crew, args.agent)
-    args.use_tools = None
-    box = make_toolbox(cfg, find_skills(), args, crew, persona)  # also checks --allow
-    for name in args.allow:
-        if name in box.tools and box.tools[name].every_time:
-            raise ConfigError(f"{name} needs your approval every time, so a schedule cannot use it")
+    box = schedule.toolbox(cfg, find_skills(), crew, persona, Path.cwd(), args.allow, get_hub(cfg, persona))
     plan = schedule.Schedule(
         args.name, persona.name, args.task.strip(), sorted({schedule.clock(t) for t in args.at}),
         schedule.weekdays(args.days), str(Path.cwd()), persona.source, args.allow, args.model, args.profile, args.notify,
     )  # fmt: skip
     schedule.add(plan, args.replace)
-    free, blocked = alone(cfg, box, args.allow)
+    free, blocked = schedule.alone(box, args.allow)
     print(clean(f"{plan.name}: {persona.name} runs {when(plan)}, while you are signed in to Windows"))
     print(clean(f"It uses without asking: {', '.join(free) or 'nothing'}"))
     if blocked:
@@ -1191,6 +1180,10 @@ def cmd_schedule(args) -> int:
         print(f"Removed {args.name}. Its answers stay in your chats")
         return 0
     plan = schedule.load(args.name)
+    if args.action in ("pause", "resume"):
+        schedule.pause(plan, args.action == "pause")
+        print(f"{plan.name} is paused" if plan.paused else f"{plan.name} runs {when(plan)}")
+        return 0
     if args.action == "show":
         show_schedule(plan)
         print(clean(f"\nTask: {plan.task}"))
@@ -1283,7 +1276,7 @@ def cmd_doctor(args) -> int:
 
 
 def cmd_gui(args) -> int:
-    from . import gui, window
+    from . import gui, planner, window
 
     cfg = load_config(args)
     if args.shortcut:
@@ -1297,9 +1290,10 @@ def cmd_gui(args) -> int:
     for warning in warnings:
         note(clean(f"warning: {warning}"))
     options = {"temperature": args.temperature, "max_tokens": args.max_tokens}
+    found, hub = find_skills(), get_hub(cfg)
     return gui.serve(
         cfg,
-        find_skills(),
+        found,
         tuple(args.allow),
         args.port,
         not args.no_browser,
@@ -1307,10 +1301,11 @@ def cmd_gui(args) -> int:
         crew,
         args.agent,
         args.model,
-        get_hub(cfg),
+        hub,
         warnings,
         args.app,
         args.resume,
+        planner.Planner(cfg, found, hub, args.profile, connection_given(args)),
     )
 
 

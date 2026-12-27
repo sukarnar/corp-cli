@@ -4,15 +4,17 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
+from test_gui import Page
 from test_llmc import isolated, run  # noqa: F401
 from test_tools import llm, work  # noqa: F401
 
-from llmc import config, schedule, store
+from llmc import agents, config, gui, schedule, skills, store
 from llmc.errors import LlmcError
 
 NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
@@ -264,3 +266,125 @@ def test_windows_understands_the_task(ready, work, tmp_path):  # noqa: F811
     )  # fmt: skip
     count, days, arguments = done.stdout.splitlines()
     assert (count, days) == ("2", "3") and "llmc.schedule check" in arguments, done.stderr
+
+
+# --- pausing, and the page of the GUI --------------------------------------------
+
+
+@windows
+def test_pause_and_resume(run, ready, tasks, shown, monkeypatch):  # noqa: F811
+    assert run(*ADD)[0] == 0 and "<Enabled>true</Enabled>" in tasks["llmc agent check"]
+    assert run("schedule", "pause", "check")[0] == 0 and "<Enabled>false</Enabled>" in tasks["llmc agent check"]
+    assert "paused" in run("schedule")[1]
+    monkeypatch.setattr(schedule, "run", lambda *a: pytest.fail("must not run"))
+    assert schedule.main(["check"]) == 0 and shown == []
+    tasks.clear()  # resuming also repairs
+    assert run("schedule", "resume", "check")[0] == 0 and "<Enabled>true</Enabled>" in tasks["llmc agent check"]
+    assert not schedule.load("check").paused
+
+
+@pytest.fixture
+def page(ready, tasks, work):  # noqa: F811
+    cfg = config.load()
+    server = gui.Server(gui.Session(cfg, skills.discover()[0], (), {}, agents.discover()[0]))
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+    yield Page(server)
+    server.session.planner.close()
+    server.shutdown()
+    server.server_close()
+
+
+FORM = {
+    "action": "save", "name": "check", "agent": "helper", "task": "Do it.", "times": ["13:00", "08:30"],
+    "days": ["fri", "mon"], "allow": ["write_file"], "notify": "always", "model": "",
+}  # fmt: skip
+
+
+def wait_for_run(page):
+    end = time.monotonic() + 30
+    while page.get("/api/schedules")["schedules"][0]["running"]:
+        assert time.monotonic() < end
+        time.sleep(0.1)
+    return page.get("/api/schedules")["schedules"][0]
+
+
+@windows
+def test_page_makes_and_changes_a_schedule(page, tasks, work):  # noqa: F811
+    offer = page.post("/api/schedule-tools", {"agent": "helper"})[1]
+    assert offer["free"] == ["look", "read_file"] and offer["folder"] == str(work) and not offer["project"]
+    assert [t["name"] for t in offer["blocked"]] == ["save_document", "write_file"] and offer["never"] == []
+    assert page.get("/api/schedules")["problem"] is None
+    assert page.post("/api/schedule", FORM)[0] == 200
+    (shown,) = page.get("/api/schedules")["schedules"]
+    assert shown["times"] == ["08:30", "13:00"] and shown["days"] == ["mon", "fri"] and shown["allow"] == ["write_file"]
+    assert not shown["missing"] and not shown["paused"] and shown["runs"] == [] and shown["model"] is None
+    status, reply = page.post("/api/schedule", FORM)
+    assert status == 502 and "already" in reply["error"]
+    assert page.post("/api/schedule", {"action": "pause", "name": "check"})[0] == 200
+    # A change keeps it paused, and in the folder it was made for
+    page.server.session.planner.folder = work.parent
+    assert page.post("/api/schedule", FORM | {"replace": True, "allow": [], "notify": "needed"})[0] == 200
+    plan = schedule.load("check")
+    assert plan.paused and plan.folder == str(work) and plan.allow == [] and plan.notify == "needed"
+    assert page.post("/api/schedule", {"action": "resume", "name": "check"})[0] == 200 and not schedule.load("check").paused
+    assert page.post("/api/schedule", {"action": "remove", "name": "check"})[0] == 200
+    assert page.get("/api/schedules")["schedules"] == [] and tasks == {}
+
+
+@windows
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": ""}, {"name": "../x"}, {"agent": "nobody"}, {"task": " "}, {"times": []}, {"times": ["25:00"]}, {"days": []},
+        {"days": ["x"]}, {"allow": ["run_command"]}, {"allow": "write_file"}, {"times": [1]}, {"notify": "x"}, {"action": "x"},
+    ],
+)  # fmt: skip
+def test_page_mistakes(page, tasks, change):
+    status, reply = page.post("/api/schedule", FORM | change)
+    assert status == 502 and reply["error"] and tasks == {} and schedule.everything() == []
+
+
+@windows
+def test_page_tries_a_schedule(page, llm, work):  # noqa: F811
+    page.post("/api/schedule", FORM)
+    llm.srv.script = [[("save_document", {"path": "r.docx", "content": "x"})], "All fine"]
+    assert page.post("/api/schedule", {"action": "run", "name": "check"})[0] == 200
+    (last,) = wait_for_run(page)["runs"]
+    assert last["status"] == "ok" and last["denied"] == ["save_document"]
+    assert page.post("/api/open", {"id": last["chat"]})[0] == 200
+    assert page.get("/api/state")["log"][-1]["text"] == "All fine" and page.get("/api/state")["agent"] == "helper"
+
+
+@windows
+def test_page_stops_a_run(page, monkeypatch):
+    page.post("/api/schedule", FORM)
+    monkeypatch.setattr(schedule, "_command", lambda plan: [sys.executable, "-c", "import time; time.sleep(30)"])
+    began = time.monotonic()
+    page.post("/api/schedule", {"action": "run", "name": "check"})
+    for action in ("run", "remove", "save"):  # not while it runs
+        status, reply = page.post("/api/schedule", FORM | {"action": action, "replace": True})
+        assert status == 502 and "is running" in reply["error"]
+    assert page.post("/api/schedule", {"action": "stop", "name": "check"})[0] == 200
+    (last,) = wait_for_run(page)["runs"]
+    assert last["status"] == "failed" and "stopped" in last["text"] and time.monotonic() - began < 15
+
+
+@windows
+def test_page_says_why_it_cannot(page, monkeypatch):
+    planner = page.server.session.planner
+    planner.connection_given = True
+    assert "--base-url" in page.get("/api/schedules")["problem"] and page.post("/api/schedule", FORM)[0] == 502
+    planner.connection_given = False
+    monkeypatch.setattr(planner.cfg, "history", False)
+    assert "Saving chats is off" in page.get("/api/schedules")["problem"] and page.post("/api/schedule", FORM)[0] == 502
+    for path in ("schedule", "schedule-tools"):
+        assert page.raw("POST", f"/api/{path}", FORM, headers={}).status == 401
+    assert page.raw("GET", "/api/schedules", headers={}).status == 401 and schedule.everything() == []
+
+
+@windows
+def test_gui_command_knows_how_it_was_started(ready, run, monkeypatch):  # noqa: F811
+    given = []
+    monkeypatch.setattr(gui, "serve", lambda *args: given.append(args[-1]) or 0)
+    assert run("gui")[0] == 0 and run("gui", "--base-url", "http://127.0.0.1:1/v1")[0] == 0
+    assert [p.connection_given for p in given] == [False, True]

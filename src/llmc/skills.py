@@ -36,10 +36,10 @@ class Skill:
         return f"{text}\n\nRequest: {request}" if request else text
 
 
-def locations(kind: str = "skills") -> list[tuple[str, Path]]:
+def locations(kind: str = "skills", start: Path | None = None) -> list[tuple[str, Path]]:
     # Later entries win, so a cloned project cannot replace your own or IT's files.
     return [
-        ("project", Path.cwd() / ".llmc" / kind),
+        ("project", (start or Path.cwd()) / ".llmc" / kind),
         ("user", config.user_path().parent / kind),
         ("managed", config.managed_path().parent / kind),
     ]
@@ -75,12 +75,13 @@ def parse(text: str) -> tuple[dict[str, str], str]:
 
 
 def scan(
-    kind: str, pattern: str, default_name: Callable[[Path], str], build: Callable[..., Any]
+    kind: str, pattern: str, default_name: Callable[[Path], str], build: Callable[..., Any],
+    start: Path | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Load the files of one kind from all locations. Shared by skills and agents."""
     found: dict[str, Any] = {}
     warnings: list[str] = []
-    for source, root in locations(f"{kind}s"):
+    for source, root in locations(f"{kind}s", start):
         if not root.is_dir():
             continue
         for path in sorted(root.glob(pattern)):

@@ -19,11 +19,17 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 
 from . import agents, config, store
-from .errors import LlmcError
+from .errors import ConfigError, LlmcError
 from .process import kill_tree
+from .tools import Toolbox
+
+if TYPE_CHECKING:
+    from .mcp import Hub
+    from .skills import Skill
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -46,6 +52,7 @@ TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
     <MultipleInstancesPolicy>StopExisting</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <Enabled>{enabled}</Enabled>
     <StartWhenAvailable>true</StartWhenAvailable>
     <ExecutionTimeLimit>PT12H</ExecutionTimeLimit>
   </Settings>
@@ -68,6 +75,7 @@ class Schedule:
     model: str | None = None
     profile: str | None = None
     notify: str = "always"
+    paused: bool = False
 
 
 @dataclass
@@ -176,6 +184,7 @@ def task_xml(plan: Schedule) -> str:
     if os.environ.get("LLMC_CONFIG"):
         arguments.append(str(config.user_path().absolute()))
     return TASK_XML.format(
+        enabled=str(not plan.paused).lower(),
         triggers="".join(TRIGGER.format(day=today, time=t, days=names) for t in plan.times),
         program=escape(str(_program())),
         arguments=escape(subprocess.list2cmdline(arguments)),
@@ -219,6 +228,16 @@ def add(plan: Schedule, replace: bool = False) -> None:
         raise LlmcError(f"cannot write {path}: {e.strerror or e}") from None
 
 
+def pause(plan: Schedule, on: bool) -> None:
+    """Also makes the task anew, if it is missing."""
+    before, plan.paused = plan.paused, on
+    try:
+        add(plan, replace=True)
+    except LlmcError:
+        plan.paused = before
+        raise
+
+
 def remove(name: str) -> None:
     """Chats of earlier runs stay."""
     path = _path(name)
@@ -249,6 +268,44 @@ def temporary(variable: str) -> bool:
     return True
 
 
+# --- what it may do ---------------------------------------------------------------
+
+
+def toolbox(
+    cfg: config.Config, skills: dict[str, Skill], crew: dict[str, agents.Agent], persona: agents.Agent,
+    folder: Path, allow: list[str], hub: Hub | None,
+) -> Toolbox:  # fmt: skip
+    """The tools the agent will have. Fails if the schedule cannot work this way."""
+    if not cfg.history:
+        raise ConfigError("the answers could not be kept, because saving chats is off")
+    others = {name: a for name, a in crew.items() if name != persona.name}
+    box = Toolbox(
+        cfg, skills, tuple(allow), only=persona.tools, crew=others, hub=hub, folder=persona.folder or folder, owner=persona.name
+    )
+    for name in allow:
+        if name in never(box):
+            raise ConfigError(f"{name} needs your approval every time, so a schedule cannot use it")
+    return box
+
+
+def never(box: Toolbox) -> set[str]:
+    """Tools that need a person each time."""
+    offered = box.hub.offered() if box.hub else []
+    return {shown for shown, server, tool in offered if server.every_time(tool)}
+
+
+def alone(box: Toolbox, allow: list[str]) -> tuple[list[str], list[str]]:
+    """The tools of an agent that run while nobody is there, and those that llmc refuses."""
+    names = set(box.tools)
+    if "run_agent" in names:  # and those of the agents it can give work to
+        names |= {t for a in box.crew.values() for t in a.tools if t != "run_agent"} - set(box.cfg.disabled_tools)
+    trusted = {shown for shown, server, tool in box.hub.offered() if server.trusts(tool)} if box.hub else set()
+    trusted |= {name for name, spec in box.cfg.custom_tools.items() if not spec["ask"]}
+    trusted |= {"read_file", "list_files", "search_files", "search_documents", "load_skill", "run_agent"}
+    free = names & (trusted | set(allow))
+    return sorted(free), sorted(names - free)
+
+
 # --- one run --------------------------------------------------------------------
 
 
@@ -269,9 +326,23 @@ def _command(plan: Schedule) -> list[str]:
     return [*command, f"It is {now:%A, %Y-%m-%d, %H:%M}. Nobody is there to answer questions. {plan.task}{ending}"]
 
 
+class Watch:
+    """Lets another thread stop a run."""
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen | None = None
+        self.stopped = False
+
+    def stop(self) -> None:
+        self.stopped = True
+        if self.proc:
+            kill_tree(self.proc)
+
+
 def _check_agent(plan: Schedule) -> None:
-    with contextlib.chdir(plan.folder):
-        found = agents.get(agents.discover()[0], plan.agent)
+    if not Path(plan.folder).is_dir():
+        raise LlmcError(f"the folder {plan.folder} does not exist")
+    found = agents.get(agents.discover(Path(plan.folder))[0], plan.agent)
     if found.source != plan.source:
         raise LlmcError(
             f"the agent {plan.agent} is now another one: it came from {plan.source!r}, now from {found.source!r}",
@@ -279,12 +350,12 @@ def _check_agent(plan: Schedule) -> None:
         )
 
 
-def run(plan: Schedule) -> Run:
+def run(plan: Schedule, watch: Watch | None = None) -> Run:
     """Let the agent work. A failure is a result too."""
     began = time.time()
     try:
         _check_agent(plan)
-        result = _run(plan, began)
+        result = _run(plan, began, watch or Watch())
     except (LlmcError, OSError) as e:
         result = Run(began, "failed", "\n".join(filter(None, (str(e), getattr(e, "hint", None)))))
     with contextlib.suppress(OSError):
@@ -292,7 +363,7 @@ def run(plan: Schedule) -> Run:
     return result
 
 
-def _run(plan: Schedule, began: float) -> Run:
+def _run(plan: Schedule, began: float, watch: Watch) -> Run:
     proc = subprocess.Popen(
         _command(plan),
         cwd=plan.folder,
@@ -303,6 +374,9 @@ def _run(plan: Schedule, began: float) -> Run:
         creationflags=NO_WINDOW,
         start_new_session=sys.platform != "win32",
     )
+    watch.proc = proc
+    if watch.stopped:  # before there was a program to stop
+        kill_tree(proc)
     late = False
     try:
         out, err = proc.communicate(b"", timeout=MINUTES * 60)
@@ -317,6 +391,9 @@ def _run(plan: Schedule, began: float) -> Run:
     found = SAVED.search(said)
     chat = found[1] if found else ""
     denied = sorted(set(DENIED.findall(said)))
+    if watch.stopped:
+        _forget(chat)
+        return Run(began, "failed", "You stopped it.", denied=denied)
     if late or proc.returncode or not text:
         _forget(chat)
         reason = f"The agent did not finish within {MINUTES} minutes." if late else SAVED.sub("", said).strip()[-600:]
@@ -355,6 +432,8 @@ def main(argv: list[str] | None = None) -> int:
     except LlmcError as e:
         _message(title, f"The schedule cannot run.\n\n{e}", False)
         return 1
+    if plan.paused:
+        return 0
     result = run(plan)
     if result.status == "failed":  # always shown: silence would look like good news
         _message(title, f"The agent {plan.agent} did not finish.\n\n{result.text}", False)

@@ -631,6 +631,14 @@ for (const r of regions) {
     api("regions", { closed: regions.filter((x) => !x.open).map((x) => x.dataset.region) })));
 }
 
+async function openChat(id) {
+  const { notes } = await (await api("open", { id })).json();
+  await start();
+  for (const text of notes) show({ type: "error", text });
+  $("scroll").scrollTop = $("scroll").scrollHeight;
+  $("text").focus();
+}
+
 const loadLibrary = attempt(async () => {
   const { history: on, current, context, chats, prompts, closed } = await get("library");
   if (!foldsKnown) {
@@ -643,13 +651,7 @@ const loadLibrary = attempt(async () => {
   $("history-off").hidden = on;
   $("chats").replaceChildren(...chats.map((c) => {
     const when = new Date(c.updated * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-    const row = savedRow(c.title, c.agent ? `${when}, ${c.agent}` : when, attempt(async () => {
-      const { notes } = await (await api("open", { id: c.id })).json();
-      await start();
-      for (const text of notes) show({ type: "error", text });
-      $("scroll").scrollTop = $("scroll").scrollHeight;
-      $("text").focus();
-    }), attempt(async () => {
+    const row = savedRow(c.title, c.agent ? `${when}, ${c.agent}` : when, attempt(() => openChat(c.id)), attempt(async () => {
       if (!confirm(`Delete the chat "${c.title}"? This cannot be undone.`)) return;
       await api("forget", { id: c.id });
       await (c.id === current ? start() : loadLibrary());
@@ -705,6 +707,195 @@ const activity = attempt(async () => {
   $("report-body").replaceChildren(el("p", { textContent: about }),
     items.length ? el("ol", { className: "activity" }, ...items) : el("p", { textContent: "No tool was used yet." }));
   $("report").showModal();
+});
+
+// --- Schedules ---
+
+const DAYS = [["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"], ["fri", "Fri"], ["sat", "Sat"], ["sun", "Sun"]];
+let plans = { agents: [], schedules: [] };
+let editing = null; // the schedule in the form, if it is not a new one
+let polling = 0;
+
+/** Problems are shown in the dialog, because it covers the chat. */
+const planned = (action) => async (...args) => {
+  $("planner-error").textContent = "";
+  try {
+    await action(...args);
+  } catch (error) {
+    $("planner-error").textContent = [error.message, error.hint].filter(Boolean).join(". ");
+    $("planner-error").scrollIntoView({ block: "nearest" });
+  }
+};
+const runTime = (run) => new Date(run.time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const small = (label, action) => el("button", { type: "button", textContent: label, onclick: planned(action) });
+
+function when(plan) {
+  const days = plan.days.length === 7 ? "Daily" : plan.days.join() === "mon,tue,wed,thu,fri" ? "Workdays"
+    : DAYS.filter(([d]) => plan.days.includes(d)).map(([, label]) => label).join(", ");
+  return `${days} at ${plan.times.join(", ")}`;
+}
+
+function outcome(run) {
+  const text = { ok: "done", nothing: "nothing to report", failed: "failed" }[run.status];
+  const node = el("span", {}, `${runTime(run)}: `, el("span", { className: run.status === "failed" ? "warning" : "", textContent: text }), " ");
+  if (run.chat) node.append(small("Open answer", async () => {
+    await openChat(run.chat);
+    closePlanner();
+  }));
+  return node;
+}
+
+function card(plan) {
+  const act = (label, action) => small(label, async () => {
+    await api("schedule", { action, name: plan.name });
+    await loadPlans();
+  });
+  const [latest, ...older] = plan.runs;
+  const state = plan.running ? "Running now…" : plan.paused ? "Paused"
+    : plan.missing ? "Does not run: Windows no longer has this task. Choose Repair to add it again." : "";
+  const node = el("div", { className: "plan" },
+    el("h3", {}, plan.name, el("small", { textContent: ` · ${plan.agent} · ${when(plan)}` })),
+    el("p", { className: "task", textContent: plan.task }));
+  node.dataset.name = plan.name;
+  if (state) node.append(el("p", { className: "help state", textContent: state }));
+  node.append(el("p", { className: "help" }, ...(latest ? ["Last run ", outcome(latest)] : ["Has not run yet."])));
+  if (latest?.status === "failed") node.append(el("p", { className: "help warning", textContent: latest.text }));
+  if (latest?.denied.length) {
+    node.append(el("p", { className: "help warning", textContent: `Not allowed, because nobody was there to approve it: ${latest.denied.join(", ")}. Choose Edit to allow it.` }));
+  }
+  if (older.length) {
+    node.append(el("details", {}, el("summary", { textContent: "Earlier runs" }), el("ul", {}, ...older.map((r) => el("li", {}, outcome(r))))));
+  }
+  const buttons = plan.running ? [act("Stop", "stop")] : [
+    act("Try now", "run"), small("Edit", () => openForm(plan)),
+    plan.paused ? act("Resume", "resume") : plan.missing ? act("Repair", "resume") : act("Pause", "pause"),
+    small("Remove", async () => {
+      if (!confirm(`Remove the schedule "${plan.name}"? Its answers stay in your chats.`)) return;
+      await api("schedule", { action: "remove", name: plan.name });
+      await loadPlans();
+    })];
+  node.append(el("div", { className: "choices" }, ...buttons));
+  return node;
+}
+
+async function loadPlans() {
+  clearTimeout(polling);
+  const before = JSON.stringify(plans.schedules);
+  plans = await get("schedules");
+  $("planner-about").textContent = plans.problem
+    || `An agent works at these times while you are signed in to Windows. New ones work in ${plans.folder}. Answers are deleted after ${plans.keep_days} days, unless you continue the chat.`;
+  $("plan-new").disabled = Boolean(plans.problem) || !plans.agents.length;
+  if (JSON.stringify(plans.schedules) !== before || !$("plans").children.length) { // or the focus would get lost
+    const focused = document.activeElement?.closest?.(".plan")?.dataset.name;
+    $("plans").replaceChildren(...plans.schedules.map(card));
+    if (focused) $("plans").querySelector(`[data-name="${focused}"] .choices button`)?.focus();
+    if (!plans.schedules.length) {
+      $("plans").append(el("p", { className: "plan", textContent: plans.agents.length ? "No schedules yet." : "You have no agents yet. Install one with llmc add." }));
+    }
+  }
+  if ($("planner").open && plans.schedules.some((p) => p.running)) polling = setTimeout(planned(loadPlans), 2000);
+}
+
+function closePlanner() {
+  clearTimeout(polling);
+  $("planner").close();
+  loadLibrary(); // runs add chats
+}
+
+function timeField(value) {
+  const field = el("input", { type: "time", required: true, value, ariaLabel: "Time" });
+  const row = el("span", {}, field);
+  if ($("plan-times").children.length) {
+    row.append(" ", el("button", { type: "button", title: "Remove", ariaLabel: "Remove this time", textContent: "✕", onclick: () => row.remove() }));
+  }
+  $("plan-times").append(row);
+  return field;
+}
+
+function showForm(on) {
+  $("plan-form").hidden = !on;
+  $("planner-list").hidden = on;
+  $("planner-title").textContent = !on ? "Schedules" : editing ? `Edit ${editing.name}` : "New schedule";
+}
+
+const toolBox = (name, about, checked) => {
+  const box = el("input", { type: "checkbox", value: name, checked });
+  return el("label", {}, box, el("div", {}, name, " ", el("span", { textContent: about })));
+};
+
+async function showTools(allowed) {
+  const agent = $("plan-agent").value;
+  $("plan-agent-about").textContent = plans.agents.find((a) => a.name === agent)?.about || "";
+  $("plan-save").disabled = true; // until it is known what the agent may use
+  const found = await (await api("schedule-tools", { agent, name: editing?.name })).json();
+  if (agent !== $("plan-agent").value) return; // another one was chosen meanwhile
+  const help = (text, more = "") => el("p", { className: `help ${more}`, textContent: text });
+  const gone = allowed.filter((name) => !found.free.includes(name) && !found.blocked.some((t) => t.name === name));
+  const boxes = [...found.blocked.map((t) => toolBox(t.name, t.about, allowed.includes(t.name))),
+    ...gone.map((name) => toolBox(name, "is not available now. Untick it, or check its server with llmc mcp.", true))];
+  $("plan-tools").replaceChildren(el("legend", { textContent: "Tools" }),
+    help(`It works in ${found.folder} and always uses: ${found.free.join(", ") || "nothing"}.`));
+  if (boxes.length) {
+    $("plan-tools").append(help("It can use these only if you tick them, because nobody is there to approve. A document, email or web page it reads can mislead it, so tick only what you would accept without looking:"),
+      el("div", { className: "list" }, ...boxes));
+  }
+  if (found.never.length) $("plan-tools").append(help(`Never in a schedule, because they need your approval every time: ${found.never.join(", ")}.`));
+  if (found.project) $("plan-tools").append(help("This agent's file is in the project folder. Whoever can change that folder can change what it does.", "warning"));
+  $("plan-save").disabled = false;
+}
+
+async function openForm(plan) {
+  if (plans.problem) throw new Error(plans.problem);
+  editing = plan;
+  $("plan-name").value = plan?.name || "";
+  $("plan-name").readOnly = Boolean(plan);
+  const names = plans.agents.map((a) => a.name);
+  if (plan && !names.includes(plan.agent)) names.unshift(plan.agent);
+  $("plan-agent").replaceChildren(...names.map((n) => new Option(n, n)));
+  const wanted = plan?.agent || $("agent").value;
+  if (names.includes(wanted)) $("plan-agent").value = wanted;
+  $("plan-task").value = plan?.task || "";
+  const days = plan?.days || ["mon", "tue", "wed", "thu", "fri"];
+  $("plan-days").replaceChildren(...DAYS.map(([d, label]) => el("label", {}, el("input", { type: "checkbox", value: d, checked: days.includes(d) }), label)));
+  $("plan-times").replaceChildren();
+  for (const time of plan?.times || ["08:30"]) timeField(time);
+  $("plan-notify").value = plan?.notify || "always";
+  const models = [...$("model").options].map((o) => o.value).filter(Boolean);
+  if (plan?.model && !models.includes(plan.model)) models.unshift(plan.model);
+  $("plan-model").replaceChildren(new Option("The agent's own, or the default", ""), ...models.map((n) => new Option(n, n)));
+  $("plan-model").value = plan?.model || "";
+  $("plan-tools").replaceChildren();
+  showForm(true);
+  $(plan ? "plan-task" : "plan-name").focus();
+  await showTools(plan?.allow || []);
+}
+
+const ticked = (id) => [...$(id).querySelectorAll("input:checked")].map((box) => box.value);
+
+const savePlan = planned(async () => {
+  $("plan-save").disabled = true;
+  try {
+    const reply = await api("schedule", {
+      action: "save", replace: Boolean(editing), name: $("plan-name").value, agent: $("plan-agent").value,
+      task: $("plan-task").value, days: ticked("plan-days"), times: [...$("plan-times").querySelectorAll("input")].map((t) => t.value),
+      allow: ticked("plan-tools"), notify: $("plan-notify").value, model: $("plan-model").value,
+    });
+    const { note } = await reply.json();
+    showForm(false);
+    await loadPlans();
+    if (note) $("planner-error").textContent = note;
+  } finally {
+    $("plan-save").disabled = false;
+  }
+});
+
+const openPlanner = attempt(async () => {
+  $("planner-error").textContent = "";
+  $("plans").replaceChildren();
+  showForm(false);
+  await loadPlans();
+  $("planner").showModal();
+  if (plans.schedules.some((p) => p.running)) await loadPlans(); // goes on asking now that it is open
 });
 
 const check = attempt(async () => {
@@ -822,6 +1013,24 @@ $("agent").onchange = attempt(async (e) => {
 });
 $("check").onclick = check;
 $("activity").onclick = activity;
+$("schedules").onclick = openPlanner;
+$("planner-close").onclick = closePlanner;
+$("planner").oncancel = (e) => { // Escape: leave the form first, without losing the list
+  e.preventDefault();
+  if ($("plan-form").hidden) closePlanner();
+  else $("plan-cancel").click();
+};
+$("plan-new").onclick = planned(() => openForm(null));
+$("plan-cancel").onclick = planned(async () => {
+  showForm(false);
+  await loadPlans();
+});
+$("plan-agent").onchange = planned(() => showTools([]));
+$("plan-time").onclick = () => timeField("").focus();
+$("plan-form").onsubmit = (e) => {
+  e.preventDefault();
+  savePlan();
+};
 $("attach").onclick = () => $("files").click();
 $("files").onchange = async (e) => {
   await attach([...e.target.files]);
