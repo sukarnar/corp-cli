@@ -717,15 +717,16 @@ let editing = null; // the schedule in the form, if it is not a new one
 let polling = 0;
 
 /** Problems are shown in the dialog, because it covers the chat. */
-const planned = (action) => async (...args) => {
-  $("planner-error").textContent = "";
+const reporting = (id) => (action) => async (...args) => {
+  $(id).textContent = "";
   try {
     await action(...args);
   } catch (error) {
-    $("planner-error").textContent = [error.message, error.hint].filter(Boolean).join(". ");
-    $("planner-error").scrollIntoView({ block: "nearest" });
+    $(id).textContent = [error.message, error.hint].filter(Boolean).map((text) => text.replace(/\.$/, "")).join(". ");
+    $(id).scrollIntoView({ block: "nearest" });
   }
 };
+const planned = reporting("planner-error");
 const runTime = (run) => new Date(run.time * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 const small = (label, action) => el("button", { type: "button", textContent: label, onclick: planned(action) });
 
@@ -898,6 +899,141 @@ const openPlanner = attempt(async () => {
   if (plans.schedules.some((p) => p.running)) await loadPlans(); // goes on asking now that it is open
 });
 
+// --- Agents ---
+
+let crew = { agents: [], tools: [] };
+let member = null; // the agent in the form, if it is not a new one
+let crewChanged = false;
+let untouched = ""; // the form as it was opened
+const guarded = reporting("crew-error");
+const press = (label, action) => el("button", { type: "button", textContent: label, onclick: guarded(action) });
+
+function memberCard(a) {
+  const node = el("div", { className: "plan" },
+    el("h3", {}, a.name, el("small", { textContent: a.name === crew.current && a.used ? " · in use" : "" })));
+  if (a.about) node.append(el("p", { className: "task", textContent: a.about }));
+  if (a.replaced_by) {
+    node.append(el("p", { className: "help state", textContent: `Not used, because the ${{ user: "one in your own folder", managed: "one from IT" }[a.replaced_by] || a.replaced_by} has the same name. Remove one of them.` }));
+  } else if (a.problem) {
+    node.append(el("p", { className: "help warning", textContent: `Does not work: ${a.problem}` }));
+  }
+  if (a.used) node.append(el("p", { className: "help", textContent: `Works in ${a.works_in}${a.folder ? "" : ", where you started llmc"}` }));
+  if (a.schedules.length) node.append(el("p", { className: "help", textContent: `Used by the schedule${a.schedules.length > 1 ? "s" : ""} ${a.schedules.join(", ")}` }));
+  const origin = { project: " (in the project folder)", managed: " (from IT, cannot be changed)" }[a.source] || "";
+  node.append(el("p", { className: "path", textContent: a.path + origin }));
+  const buttons = [];
+  if (a.used && !a.problem && a.name !== crew.current) {
+    buttons.push(press("Use", async () => {
+      await api("settings", { agent: a.name });
+      crewChanged = true;
+      closeCrew();
+    }));
+  }
+  if (a.editable) buttons.push(press("Edit", () => openMember(a)));
+  if (a.body) buttons.push(press("Copy", () => openMember(a, true)));
+  if (a.editable) {
+    buttons.push(press("Remove", async () => {
+      const plans = a.schedules.length ? ` The schedules that use it will fail: ${a.schedules.join(", ")}.` : "";
+      if (!confirm(`Remove the agent "${a.name}"?${plans} Its file is kept as ${a.name}.md.old, which llmc does not read.`)) return;
+      await api("agent", { action: "remove", path: a.path, stamp: a.stamp });
+      crewChanged = true;
+      await loadCrew();
+    }));
+  }
+  if (buttons.length) node.append(el("div", { className: "choices" }, ...buttons));
+  return node;
+}
+
+async function loadCrew() {
+  crew = await get("agents");
+  $("crew-about").textContent = `Your own agents are files in ${crew.place}. Install ready-made ones with llmc add.`;
+  $("members").replaceChildren(...crew.agents.map(memberCard));
+  if (!crew.agents.length) $("members").append(el("p", { className: "plan", textContent: "You have no agents yet." }));
+}
+
+function showMember(on) {
+  $("member-form").hidden = !on;
+  $("crew-list").hidden = on;
+  $("crew").scrollTop = 0;
+  $("crew-title").textContent = !on ? "Agents" : member ? `Edit ${member.name}` : "New agent";
+}
+
+function memberTools(chosen) {
+  const asks = { no: "", yes: " Asks first.", "every time": " Asks every time." };
+  const groups = new Map([["Not available now", chosen.filter((n) => !crew.tools.some((t) => t.name === n))
+    .map((name) => ({ name, about: "", asks: "no" }))]]);
+  for (const tool of crew.tools) groups.set(tool.group, [...(groups.get(tool.group) || []), tool]);
+  const boxes = [...groups].filter(([, tools]) => tools.length).map(([name, tools]) => {
+    const total = el("span", { className: "help" });
+    const node = el("details", { open: tools.some((t) => chosen.includes(t.name)) }, el("summary", {}, name, " ", total),
+      el("div", { className: "list" }, ...tools.map((t) => toolBox(t.name, t.about + asks[t.asks], chosen.includes(t.name)))));
+    const recount = () => (total.textContent = `${node.querySelectorAll("input:checked").length} of ${tools.length}`);
+    node.onchange = recount;
+    recount();
+    return node;
+  });
+  $("member-tools").replaceChildren(el("legend", { textContent: "Tools it may use" }),
+    el("p", { className: "help", textContent: "Tick only what it needs: with fewer tools, a model makes fewer mistakes. Tools from servers and your own tools come from config.toml." }), ...boxes);
+}
+
+const memberValues = () => ({
+  name: $("member-name").value, description: $("member-about").value, body: $("member-body").value, tools: ticked("member-tools"),
+  folder: $("member-folder").value, model: $("member-model").value,
+});
+
+function openMember(a, copy = false) {
+  member = copy ? null : a;
+  $("member-name").value = !a ? "" : copy ? `${a.name}-copy` : a.name;
+  $("member-name").readOnly = Boolean(member);
+  $("member-about").value = a?.about || "";
+  $("member-body").value = a?.body || "";
+  memberTools(a ? a.tools : ["read_file", "list_files", "search_files"]);
+  $("member-folder").value = a?.folder || "";
+  $("member-folder-about").textContent = a?.source === "project" && member
+    ? `A folder inside the project ${crew.folder}. Leave it empty for the folder where you start llmc.`
+    : "Leave it empty for the folder where you start llmc. It cannot reach files outside its folder.";
+  const models = [...$("model").options].map((o) => o.value).filter(Boolean);
+  if (a?.model && !models.includes(a.model)) models.unshift(a.model);
+  $("member-model").replaceChildren(new Option("The one chosen in llmc", ""), ...models.map((n) => new Option(n, n)));
+  $("member-model").value = a?.model || "";
+  $("member-path").textContent = member ? a.path : "";
+  untouched = JSON.stringify(memberValues());
+  showMember(true);
+  $(member ? "member-body" : "member-name").focus();
+}
+
+const saveMember = guarded(async () => {
+  $("member-save").disabled = true;
+  try {
+    await api("agent", { action: "save", path: member?.path, stamp: member?.stamp, ...memberValues() });
+    crewChanged = true;
+    showMember(false);
+    await loadCrew();
+  } finally {
+    $("member-save").disabled = false;
+  }
+});
+
+function leaveMember() {
+  if (JSON.stringify(memberValues()) !== untouched && !confirm("Close without saving your changes?")) return;
+  $("crew-error").textContent = "";
+  showMember(false);
+}
+
+function closeCrew() {
+  $("crew").close();
+  if (crewChanged && !busy) start();
+  crewChanged = false;
+}
+
+const openCrew = attempt(async () => {
+  $("crew-error").textContent = "";
+  crewChanged = (await (await api("agent", { action: "reload" })).json()).changed;
+  showMember(false);
+  await loadCrew();
+  $("crew").showModal();
+});
+
 const check = attempt(async () => {
   $("check").disabled = true;
   $("check").textContent = "Checking…";
@@ -920,7 +1056,6 @@ const start = attempt(async () => {
   $("folder").textContent = state.folder;
   $("server").textContent = state.server;
   const agent = state.agents.find((a) => a.name === state.agent);
-  $("agent-box").hidden = !state.agents.length && !state.warnings.length;
   $("agent-warnings").replaceChildren(...state.warnings.map((w) => el("p", { className: "help warning", textContent: w })));
   $("agent").replaceChildren(new Option("None", ""), ...state.agents.map((a) => new Option(a.name, a.name)));
   $("agent").value = state.agent || "";
@@ -1014,6 +1149,19 @@ $("agent").onchange = attempt(async (e) => {
 $("check").onclick = check;
 $("activity").onclick = activity;
 $("schedules").onclick = openPlanner;
+$("agents").onclick = openCrew;
+$("crew-close").onclick = closeCrew;
+$("crew").oncancel = (e) => {
+  e.preventDefault();
+  if ($("member-form").hidden) closeCrew();
+  else leaveMember();
+};
+$("member-new").onclick = guarded(() => openMember(null));
+$("member-cancel").onclick = leaveMember;
+$("member-form").onsubmit = (e) => {
+  e.preventDefault();
+  saveMember();
+};
 $("planner-close").onclick = closePlanner;
 $("planner").oncancel = (e) => { // Escape: leave the form first, without losing the list
   e.preventDefault();

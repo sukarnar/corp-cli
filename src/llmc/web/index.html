@@ -33,6 +33,7 @@
     <select id="agent"></select>
     <p class="help" id="agent-about"></p>
     <div id="agent-warnings"></div>
+    <button id="agents" type="button">Agents</button>
   </section>
 
   <section>
@@ -97,15 +98,42 @@
   <form method="dialog"><button class="primary">Close</button></form>
 </dialog>
 
-<dialog id="planner" aria-labelledby="planner-title">
+<dialog id="crew" class="wide" aria-labelledby="crew-title">
+  <h2 id="crew-title">Agents</h2>
+  <p class="help warning problem" id="crew-error" role="alert"></p>
+  <div id="crew-list">
+    <p class="help" id="crew-about"></p>
+    <div id="members"></div>
+    <div class="buttons"><button id="member-new" type="button">New agent</button> <button id="crew-close" type="button" class="primary">Close</button></div>
+  </div>
+  <form id="member-form" class="fields" hidden>
+    <label for="member-name">Name</label>
+    <input id="member-name" type="text" required maxlength="64" autocomplete="off" pattern="[a-z0-9][a-z0-9\-]*" title="a-z, 0-9 and hyphens">
+    <label for="member-about">What is it for?</label>
+    <input id="member-about" type="text" required autocomplete="off" placeholder="For example: Answers questions about our contracts">
+    <p class="help">Other agents read this to decide when to give it work.</p>
+    <label for="member-body">Instructions</label>
+    <textarea id="member-body" rows="12" required placeholder="Tell it what to do step by step, what to watch out for, and how the answer should look."></textarea>
+    <fieldset id="member-tools" class="ticks"></fieldset>
+    <label for="member-folder">Folder it works in</label>
+    <input id="member-folder" type="text" autocomplete="off" placeholder="For example: C:\work\contracts">
+    <p class="help" id="member-folder-about"></p>
+    <label for="member-model">Model</label>
+    <select id="member-model"></select>
+    <p class="path" id="member-path"></p>
+    <div class="buttons"><button id="member-cancel" type="button">Cancel</button> <button id="member-save" class="primary">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="planner" class="wide" aria-labelledby="planner-title">
   <h2 id="planner-title">Schedules</h2>
-  <p class="help warning" id="planner-error" role="alert"></p>
+  <p class="help warning problem" id="planner-error" role="alert"></p>
   <div id="planner-list">
     <p class="help" id="planner-about"></p>
     <div id="plans"></div>
     <div class="buttons"><button id="plan-new" type="button">New schedule</button> <button id="planner-close" type="button" class="primary">Close</button></div>
   </div>
-  <form id="plan-form" hidden>
+  <form id="plan-form" class="fields" hidden>
     <label for="plan-name">Name</label>
     <input id="plan-name" type="text" required maxlength="64" autocomplete="off" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" title="Letters, digits, - and _">
     <label for="plan-agent">Agent</label>
@@ -115,7 +143,7 @@
     <textarea id="plan-task" rows="3" required maxlength="8000" placeholder="For example: Which contracts end in the next 60 days?"></textarea>
     <fieldset><legend>Days</legend><div id="plan-days" class="choices"></div></fieldset>
     <fieldset><legend>Times</legend><div class="choices"><span id="plan-times" class="choices"></span><button id="plan-time" type="button">Add a time</button></div></fieldset>
-    <fieldset id="plan-tools"></fieldset>
+    <fieldset id="plan-tools" class="ticks"></fieldset>
     <label for="plan-notify">Show a message</label>
     <select id="plan-notify">
       <option value="always">Each time it is done</option>

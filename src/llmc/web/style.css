@@ -154,9 +154,9 @@ dialog form { margin-top: 16px; text-align: right; }
 #naming-form pre { max-height: 200px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #prompt-name { font: inherit; color: inherit; min-height: 34px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); }
 
-#planner { width: min(720px, 94vw); max-height: 90dvh; }
-#planner .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-#planner-error:empty { display: none; }
+dialog.wide { width: min(720px, 94vw); max-height: 90dvh; }
+dialog.wide .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.problem:empty { display: none; }
 .plan { border-top: 1px solid var(--line); padding: 12px 0; display: flex; flex-direction: column; gap: 4px; }
 .plan:first-child { margin-top: 12px; }
 .plan h3 { margin: 0; font-size: 15px; }
@@ -168,15 +168,19 @@ dialog form { margin-top: 16px; text-align: right; }
 .plan ul { list-style: none; margin: 4px 0 0; padding: 0; }
 .choices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .plan .choices { gap: 8px; margin-top: 4px; }
-#plan-form { text-align: left; display: flex; flex-direction: column; gap: 6px; }
-#plan-form > label, #plan-form legend { font-size: 13px; font-weight: 600; color: var(--soft); padding: 0; margin-top: 6px; }
-#plan-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-#plan-form input:not([type=checkbox]), #plan-form textarea { font: inherit; color: inherit; min-height: 34px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); }
-#plan-form textarea { resize: vertical; }
-#plan-form .choices label { display: flex; align-items: center; gap: 6px; }
-#plan-tools label { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; }
-#plan-tools label span { color: var(--soft); font-size: 13px; }
-#plan-tools .list { max-height: 180px; overflow-y: auto; }
+.fields { text-align: left; display: flex; flex-direction: column; gap: 6px; }
+.fields > label, .fields legend { font-size: 13px; font-weight: 600; color: var(--soft); padding: 0; margin-top: 6px; }
+.fields fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.fields input:not([type=checkbox]), .fields textarea { font: inherit; color: inherit; min-height: 34px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); }
+.fields textarea { resize: vertical; }
+.fields .choices label { display: flex; align-items: center; gap: 6px; }
+.ticks label { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; }
+.ticks label span { color: var(--soft); font-size: 13px; }
+.ticks .list { max-height: 180px; overflow-y: auto; }
+.ticks details { margin-top: 4px; }
+.ticks details .list { padding-left: 18px; }
+#member-tools .list { max-height: 260px; }
+.fields #member-body { font: 13px/1.5 ui-monospace, Consolas, monospace; }
 
 @media (max-width: 760px) {
   body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }

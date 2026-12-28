@@ -7,7 +7,7 @@ instructions with the load_skill tool, or the user names a skill directly.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -74,6 +74,28 @@ def parse(text: str) -> tuple[dict[str, str], str]:
     return fields, "\n".join(lines[end + 1 :]).strip()
 
 
+def entries(
+    kind: str, pattern: str, default_name: Callable[[Path], str], build: Callable[..., Any],
+    start: Path | None = None,
+) -> Iterator[tuple[str, Path, str, Any]]:  # fmt: skip
+    """(source, path, name, item) for every file of one kind. A broken file has the reason as its item."""
+    for source, root in locations(f"{kind}s", start):
+        if not root.is_dir():
+            continue
+        for path in sorted(root.glob(pattern)):
+            name = default_name(path)
+            try:
+                fields, body = parse(read_text(path.read_bytes(), str(path)))
+                name = fields.get("name") or name
+                if not NAME.fullmatch(name):
+                    raise ValueError("name must use only a-z, 0-9 and hyphens")
+                if not fields.get("description"):
+                    raise ValueError("description is missing")
+                yield source, path, name, build(name, fields, body, path, source)
+            except (OSError, ValueError, LlmcError) as e:
+                yield source, path, name, str(e)
+
+
 def scan(
     kind: str, pattern: str, default_name: Callable[[Path], str], build: Callable[..., Any],
     start: Path | None = None,
@@ -81,24 +103,13 @@ def scan(
     """Load the files of one kind from all locations. Shared by skills and agents."""
     found: dict[str, Any] = {}
     warnings: list[str] = []
-    for source, root in locations(f"{kind}s", start):
-        if not root.is_dir():
+    for source, path, name, item in entries(kind, pattern, default_name, build, start):
+        if isinstance(item, str):
+            warnings.append(f"skipped {kind} {path}: {item}")
             continue
-        for path in sorted(root.glob(pattern)):
-            try:
-                fields, body = parse(read_text(path.read_bytes(), str(path)))
-                name = fields.get("name") or default_name(path)
-                if not NAME.fullmatch(name):
-                    raise ValueError("name must use only a-z, 0-9 and hyphens")
-                if not fields.get("description"):
-                    raise ValueError("description is missing")
-                item = build(name, fields, body, path, source)
-            except (OSError, ValueError, LlmcError) as e:
-                warnings.append(f"skipped {kind} {path}: {e}")
-                continue
-            if name in found:
-                warnings.append(f"{source} {kind} {name!r} replaces the {found[name].source} one")
-            found[name] = item
+        if name in found:
+            warnings.append(f"{source} {kind} {name!r} replaces the {found[name].source} one")
+        found[name] = item
     return found, warnings
 
 

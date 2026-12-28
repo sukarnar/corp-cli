@@ -49,12 +49,27 @@ def _build(name: str, fields: dict[str, str], body: str, path: Path, source: str
         raise ValueError(f"unknown setting {', '.join(sorted(unknown))}")
     if not body:
         raise ValueError("the instructions are missing")
-    tools = READ_ONLY  # safe default when the file does not say
-    if "tools" in fields:
-        tools = tuple(t for t in re.split(r"[\s,]+", fields["tools"].strip("[] ")) if t)
     folder = _folder(fields["folder"], source, start) if "folder" in fields else None
     model = fields.get("model") or None
-    return Agent(name, fields["description"], body, tools, model, source, folder)
+    return Agent(name, fields["description"], body, tool_names(fields), model, source, folder)
+
+
+def tool_names(fields: dict[str, str]) -> tuple[str, ...]:
+    if "tools" not in fields:
+        return READ_ONLY  # safe default when the file does not say
+    return tuple(t for t in re.split(r"[\s,]+", fields["tools"].strip("[] ")) if t)
+
+
+def read(text: str, name: str, path: Path, source: str, start: Path) -> Agent:
+    """The agent in the text of a file. Raises ValueError if it is not valid."""
+    fields, body = skills.parse(text)
+    return _build(name, fields, body, path, source, start)
+
+
+def everything(start: Path) -> list[tuple[str, Path, str, Agent | str]]:
+    """(source, path, name, agent) of every file, also of those that another one replaces.
+    A broken file has the reason instead of the agent."""
+    return list(skills.entries("agent", "*.md", lambda path: path.stem, partial(_build, start=start), start))
 
 
 def discover(start: Path | None = None) -> tuple[dict[str, Agent], list[str]]:

@@ -9,19 +9,21 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hmac
 import json
 import secrets
 import sys
 import threading
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, context, doctor, documents, notes, office, store, symbols, usage, window
+from . import __version__, activity, agent, agents, context, doctor, documents, notes, office, skills as skill_files, store, symbols, usage, window
 from .client import Client
 from .config import Config
+from .editor import Editor
 from .errors import LlmcError
 from .mcp import Hub
 from .planner import Planner
@@ -78,9 +80,11 @@ class Session:
         planner: Planner | None = None,
     ):
         # About agent files that were skipped, and MCP servers that did not start.
-        self.warnings = (warnings or []) + (hub.warnings() if hub else [])
+        self.agent_warnings = warnings or []
+        self.warnings = self.agent_warnings + (hub.warnings() if hub else [])
         self.hub = hub
         self.planner = planner or Planner(cfg, skills, hub)
+        self.editor = Editor(self)
         self.cfg = cfg
         self.skills = skills
         self.options = options
@@ -90,7 +94,7 @@ class Session:
         self.crew = crew or {}
         self.allow = allow
         self.agent: agents.Agent | None = None
-        self.boxes = {None: Toolbox(cfg, skills, allow, ask=self._ask, crew=self.crew, hub=hub)}
+        self.boxes = self._boxes()
         self.box = self.boxes[None]
         self.model = cfg.model
         self.image_model = cfg.image_model
@@ -164,6 +168,51 @@ class Session:
         """The latest tool calls, newest first."""
         found = activity.entries(30)[-200:]
         return {"on": self.cfg.records_activity, "entries": [activity.readable(e) for e in reversed(found)]}
+
+    def _boxes(self) -> dict[str | None, Toolbox]:
+        return {None: Toolbox(self.cfg, self.skills, self.allow, ask=self._ask, crew=self.crew, hub=self.hub)}
+
+    @contextlib.contextmanager
+    def idle(self) -> Iterator[None]:
+        """No reply may be written meanwhile, or begin."""
+        if not self.busy.acquire(blocking=False):
+            raise LlmcError("a reply is being written", "Stop it first, or wait until it is done.")
+        try:
+            yield
+        finally:
+            self.busy.release()
+
+    def refresh(self) -> bool:
+        """Read the agent and skill files again. Return whether something changed.
+
+        Tools approved for the whole session then ask again: an agent may have become another one."""
+        if not self.busy.acquire(blocking=False):
+            return False  # the next time
+        try:
+            crew, warnings = agents.discover()
+            found = skill_files.discover()[0]
+            if (crew, warnings, found) == (self.crew, self.agent_warnings, self.skills):
+                return False
+            old, model, before = self.agent, self.model, (self.crew, self.skills)
+            self.crew, self.skills = crew, found
+            try:
+                self.boxes = self._boxes()
+            except LlmcError:  # such as --allow for a tool that only a removed agent had
+                self.crew, self.skills = before
+                raise
+            self.warnings = warnings + [w for w in self.warnings if w not in self.agent_warnings]
+            self.agent_warnings = warnings
+            self.planner.skills = found
+            try:
+                self._choose(old.name if old and old.name in crew else None)
+            except LlmcError as e:  # it no longer works, for example without its folder
+                self._choose(None)
+                self.warnings = [*self.warnings, f"The agent {old.name} cannot be used: {e}"]
+            if old and self.agent and self.agent.model == old.model:
+                self.model = model  # keep what the user chose since
+            return True
+        finally:
+            self.busy.release()
 
     def _choose(self, name: str | None) -> None:
         """Switch agent. Each has its own toolbox, so "always allow" is not shared."""
@@ -659,6 +708,8 @@ class Handler(BaseHTTPRequestHandler):
             self._run(session.activity)
         elif self.path == "/api/schedules":
             self._run(session.planner.show)
+        elif self.path == "/api/agents":
+            self._run(session.editor.show)
         elif self.path == "/api/check":
             self._run(session.check)
         else:
@@ -690,6 +741,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/export": session.export,
             "/api/regions": session.regions,
             "/api/forget": session.forget,
+            "/api/agent": session.editor.act,
             "/api/schedule": session.planner.act,
             "/api/schedule-tools": session.planner.tools,
             "/api/save-prompt": session.save_prompt,

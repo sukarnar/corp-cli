@@ -277,6 +277,7 @@ Run it in the folder where the tools should work, with the options you want, suc
 - Formulas and symbols that the model writes as LaTeX, such as `$\rightarrow$`, are shown as plain characters (→). This also works in the terminal, but output sent to a file or program stays as the model wrote it. LaTeX that is too complicated for this, such as a matrix, stays as it is.
 - Click **Chats**, **Saved prompts** or **Skills** on the left to fold that part away, and again to open it. `llmc` remembers this for the next time.
 - Reloading the page keeps the conversation, unless a reply is being written: that reply is stopped.
+- **Agents** on the left [makes and changes agents](#make-and-change-agents-in-the-gui), and **Schedules** [runs them at fixed times](#run-an-agent-at-fixed-times).
 - Certificates and the server address are shown but not edited here. Change them in the configuration file and restart.
 - The page is served by `llmc` on `127.0.0.1` only and loads nothing from the internet. The address contains a random key, new at every start, that gives access to the conversation and tools, so do not share it.
 - `--no-browser` prints the address without opening it. `--port` sets a fixed port.
@@ -570,6 +571,17 @@ Ready-made agents are in [examples/agents](examples/agents). Install one with a 
 - To have a file changed, name it in your message, such as `src/app.py`, instead of attaching it in the GUI. A browser does not tell `llmc` where an attached file is stored.
 - An agent file inside a project can only name a folder inside that project.
 - `-m` wins over the agent's model, which wins over the configuration file.
+
+### Make and change agents in the GUI
+
+In `llmc gui`, choose **Agents** on the left. The page lists all your agents with the file each one comes from and the folder it works in.
+
+- **New agent** asks for a name, what the agent is for, its instructions, tools, folder and model. It is saved in `~/.llmc/agents/`. **Copy** starts from an existing agent.
+- For each tool you see whether it asks before it runs. Tick only what the agent needs. Tools from servers and your own Python tools must be in `config.toml` first.
+- **It says why an agent does not work**, for example because a tool is not set up or its folder does not exist, and which file is used if two agents have the same name.
+- **Edit** also works for agents in a project's `.llmc/agents/`, but not for those from IT. It changes only the lines you changed, so `llmc add --update` still works.
+- **Remove** keeps the file as `NAME.md.old`. It warns you if a schedule uses the agent.
+- Opening the page also reads agent and skill files that you copied or changed by hand, without a restart. If anything changed, tools you allowed for the session ask again. Changes to `config.toml` still need a restart.
 
 ### Install and update ready-made agents
 
