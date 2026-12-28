@@ -1044,6 +1044,54 @@ llmc schedule remove contracts
 - Answers are deleted after 14 days, except chats you continued since. With `history = false`, schedules are not possible.
 - The [daily briefing](#example-a-daily-briefing) has its own script and does not need this.
 
+### Test an agent
+
+Save questions whose answers you know, and `llmc test` tells you whether an agent still gets them right. Run it after you change an agent or a skill, update `llmc`, or get a new model.
+
+```
+llmc test documents --init     # makes ~/.llmc/tests/documents.toml with an example
+llmc test documents            # asks the questions and checks the answers
+```
+
+Fill in the file, with one block for each question:
+
+```toml
+[[test]]
+name = "notice period"
+ask = "What is the notice period in the Acme contract?"
+contains = ["acme", ["90 days", "three months"]]
+uses = ["search_documents"]
+
+[[test]]
+name = "open orders"
+ask = "How many orders are open?"
+contains = ["42"]
+never_uses = ["write_file"]
+```
+
+| Setting | The test passes only if |
+|---|---|
+| `contains` | all of these are in the answer; in inner brackets, one of them is enough |
+| `lacks` | none of these is in the answer |
+| `uses` | the agent used all of these tools, and they worked. After a colon you can add a text that the call must contain, such as `"search_documents: acme"` |
+| `never_uses` | the agent did not even try to use any of these tools |
+
+Capital letters, spacing and bold text make no difference. A number must be a whole one: `42` is not found in `1,042`. If the answer may be written in several ways, list them in inner brackets, such as `["1,042", "1042"]`. `llmc tools` shows the names of the tools.
+
+```
+llmc test                      # list all tests with their last result
+llmc test --all                # test every agent that has tests
+llmc test documents --only notice --times 3
+llmc test documents -m NEW-MODEL --show
+```
+
+- It shows why a test failed, with the answer and the tools used, and marks what was better or worse last time. It also says if the model, or the agent's instructions or tools, changed since then.
+- A model does not always answer the same. `--times 3` asks each question three times, and every answer must pass.
+- **The tools really run**, so ask questions that only look something up. Nobody is asked for approval: tools that need it are refused, unless you name them with `--allow`. Tools that need your yes every time are always refused.
+- It checks words, not meaning. "Not 90 days" also contains "90 days", so read the answers once with `--show` when you write a test.
+- The answers are not saved, only which tests passed. Tool calls and tokens are recorded as usual.
+- The exit code is 0 if everything passed and 1 if not. A project can have tests in `.llmc/tests/`; your own file for the same agent wins.
+
 ### Handing work to other agents
 
 With tools on, the model can give a task to one of your agents with the `run_agent` tool and gets back only the answer. The `description` tells it which agent to choose, so make it specific. This keeps long file contents out of the main conversation, and lets you mix models.

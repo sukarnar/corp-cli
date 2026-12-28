@@ -272,17 +272,19 @@ class Toolbox:
             elif not tool.every_time and name in self.allowed:
                 entry["approval"] = "--allow" if name in self.allow else "before"
             if details is not None and (tool.every_time or name not in self.allowed):
+                title = f"{name} (agent {self.label})" if self.label else name
+                if self.elsewhere:
+                    title += f" in {self.root}"
                 if not self.ask and (not sys.stdin or not sys.stdin.isatty()):
-                    entry["approval"] = "nobody"
+                    answer = "nobody"
+                else:
+                    answer = (self.ask or ask_user)(title, visible(details), tool.repeatable)
+                entry["approval"] = answer
+                if answer == "nobody":
                     return "denied", (
                         f"Denied: {name} needs approval and nobody is there to give it. "
                         "Tell the user what you could not do."
                     )
-                title = f"{name} (agent {self.label})" if self.label else name
-                if self.elsewhere:
-                    title += f" in {self.root}"
-                answer = (self.ask or ask_user)(title, visible(details), tool.repeatable)
-                entry["approval"] = answer
                 if answer == "no":
                     return "declined", "The user declined this action."
                 if answer == "always":

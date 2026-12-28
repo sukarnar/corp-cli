@@ -7,7 +7,7 @@ import textwrap
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, config, context, doctor, documents, installer, library, notes, office, schedule, skills, store, symbols, usage
+from . import __version__, activity, agent, agents, checks, config, context, doctor, documents, installer, library, notes, office, schedule, skills, store, symbols, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -170,6 +170,21 @@ def build_parser() -> argparse.ArgumentParser:
     timed.add_argument("-m", "--model")
     timed.add_argument("--replace", action="store_true", help="replace an existing schedule")
     timed.set_defaults(run=cmd_schedule)
+    test = sub.add_parser("test", parents=[conn], help="ask an agent your saved questions and check the answers")
+    test.add_argument("names", nargs="*", metavar="AGENT", help="default: list the tests")
+    test.add_argument("--all", action="store_true", help="test every agent that has tests")
+    test.add_argument("--init", action="store_true", help="make a file with an example to fill in")
+    test.add_argument("--only", metavar="TEXT", help="only tests with this text in their name")
+    test.add_argument("--times", type=int, default=1, metavar="N", help="ask each question N times; every answer must pass")
+    test.add_argument("--show", action="store_true", help="print the answers of tests that passed too")
+    test.add_argument(
+        "--allow", action="append", default=[], metavar="TOOL",
+        help="let the agent really use this tool (repeatable); others that need approval are refused",
+    )  # fmt: skip
+    test.add_argument("-m", "--model")
+    test.add_argument("-t", "--temperature", type=float)
+    test.add_argument("--max-tokens", type=int)
+    test.set_defaults(run=cmd_test)
     past = sub.add_parser("history", help="list, show or delete saved chats")
     past.add_argument("action", nargs="?", default="list", choices=["list", "show", "delete"])
     past.add_argument("words", nargs="*", metavar="ID", help="chats; for list: a text to search for")
@@ -1203,6 +1218,121 @@ def cmd_schedule(args) -> int:
     if result.chat:
         note(f"Saved as chat {result.chat}")
     return 0
+
+
+def list_tests() -> None:
+    found = checks.available()
+    for name in found:
+        try:
+            path, tests = checks.load(name)
+        except LlmcError as e:
+            print(clean(f"{name:<20} cannot be used: {e}"))
+            continue
+        known = checks.past(name, path)
+        print(clean(f"{name:<20} {path}"))
+        for test in tests:
+            last = known.get(test.name)
+            print(clean(f"  {verdict(last) if last else 'not run yet':<12} {test.name}"))
+    if not found:
+        note("No tests. Make a file for an agent with: llmc test AGENT --init")
+
+
+def verdict(result: checks.Past) -> str:
+    if result.passed == result.tries:
+        return "ok"
+    return "FAILED" if result.tries == 1 else f"FAILED {result.tries - result.passed}/{result.tries}"
+
+
+def cmd_test(args) -> int:
+    if args.times < 1:
+        raise ConfigError("--times must be at least 1")
+    if args.names and args.all:
+        raise ConfigError("give either agents or --all")
+    if args.init:
+        if not args.names:
+            raise ConfigError("which agent?", "Try: llmc test AGENT --init")
+        crew = find_agents()
+        for name in args.names:
+            print(f"Created {checks.create(agents.get(crew, name).name)}")
+        print("Fill in your questions, then run: llmc test " + " ".join(args.names))
+        return 0
+    names = checks.available() if args.all else list(dict.fromkeys(args.names))
+    if not names:
+        if args.only or args.all:
+            raise ConfigError("which agent?" if args.only else "no agent has tests", "See them with: llmc test")
+        list_tests()
+        return 0
+    cfg, crew, found = load_config(args), find_agents(), find_skills()
+    client = Client(cfg)
+    work = []
+    for name in names:  # everything first, to notice a mistake before minutes of waiting
+        persona = agents.get(crew, name)
+        path, tests = checks.load(name)
+        others = {n: a for n, a in crew.items() if n != name}
+        allow = tuple(args.allow)
+        box = Toolbox(
+            cfg, found, allow, checks.nobody, persona.tools, others, hub=get_hub(cfg, persona), folder=persona.folder, owner=name
+        )
+        checks.check_tools(tests, box)
+        tests = [t for t in tests if not args.only or args.only.casefold() in t.name.casefold()]
+        if tests:
+            work.append((persona, box, path, tests, args.model or persona.model or client.pick_model()))
+    if not work:
+        raise ConfigError(f"no test has {args.only!r} in its name", "See them with: llmc test")
+    total = good = worse = better = 0
+    for persona, box, path, tests, model in work:
+        print(clean(f"{persona.name}, with {model}  ({path})"))
+        known = checks.past(persona.name, path)
+        before = [known[t.name] for t in tests if t.name in known]
+        changes = []
+        if other := sorted({p.model for p in before} - {model}):
+            changes.append(f"the model was {', '.join(other)}")
+        if any(p.agent != checks.fingerprint(persona) for p in before):
+            changes.append("the agent's instructions or tools were different")
+        if changes:
+            print(clean(f"  Last time, {' and '.join(changes)}"))
+        for test in tests:
+            tries, began = [], time.monotonic()
+            for _ in range(args.times):
+                if sys.stdout.isatty():
+                    print(clean(f"\r  ...          {test.name}"), end="", flush=True)
+                try:
+                    options = {"temperature": args.temperature, "max_tokens": args.max_tokens}
+                    tries.append(checks.attempt(client, model, persona, box, test, **options))
+                except BaseException:
+                    if sys.stdout.isatty():
+                        print()  # the message gets its own line
+                    raise
+            result, last = checks.now(model, persona, tries), known.get(test.name)
+            known[test.name] = result
+            try:  # after each one, so that stopping loses nothing
+                checks.remember(persona.name, path, known)
+            except OSError as e:
+                note(clean(f"warning: the results are not being saved: {e}"))
+            ok, was = result.passed == result.tries, last and last.passed == last.tries
+            total, good = total + 1, good + ok
+            worse, better = worse + bool(last and was and not ok), better + bool(last and ok and not was)
+            change = "" if not last or was == ok else "  (failed last time)" if ok else "  (was ok last time)"
+            start = "\r" if sys.stdout.isatty() else ""
+            print(start + clean(f"  {verdict(result):<12} {test.name}  {time.monotonic() - began:.0f} s{change}"), flush=True)
+            show_tries(tries, args.show)
+    print(f"{good} of {total} passed" + (f", {worse} got worse" if worse else "") + (f", {better} got better" if better else ""))
+    return 0 if good == total else 1
+
+
+def show_tries(tries: list[checks.Try], everything: bool) -> None:
+    for number, one in enumerate(tries, 1):
+        if not one.problems and not everything:
+            continue
+        if len(tries) > 1:
+            print(f"      answer {number} of {len(tries)}:")
+        for problem in one.problems:
+            print(clean(f"      - {problem}"))
+        used = [name if status == "ok" else f"{name} ({status})" for name, _, status in one.calls]
+        print(clean(f"      tools: {', '.join(used) or 'none'}"))
+        if one.answer:
+            text = " ".join(one.answer.split())
+            print(clean(f"      answer: {text[:600]}" + (" [...]" if len(text) > 600 else "")))
 
 
 def cmd_tools(args) -> int:
