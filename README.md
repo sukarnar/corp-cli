@@ -272,15 +272,27 @@ llmc gui --shortcut
 
 Run it in the folder where the tools should work, with the options you want, such as `--tools`. Right-click the icon to pin it to Start or the taskbar. The icon belongs to this Python: make it again if you move or recreate the virtual environment. `LLMC_API_KEY` must be a permanent variable of your Windows account, not only set in one window.
 
-- Tools work in the folder you start it in.
+- Tools work in the folder you start it in, until you choose another one with **Change folder** on the left. See [The working folder](#the-working-folder).
 - Chats are saved and listed on the left; click one to continue it. Under each of your messages, **Use again** puts it back in the message box and **Save prompt** keeps it under a name. See [Saved chats and prompts](#saved-chats-and-prompts).
 - Formulas and symbols that the model writes as LaTeX, such as `$\rightarrow$`, are shown as plain characters (→). This also works in the terminal, but output sent to a file or program stays as the model wrote it. LaTeX that is too complicated for this, such as a matrix, stays as it is.
 - Click **Chats**, **Saved prompts** or **Skills** on the left to fold that part away, and again to open it. `llmc` remembers this for the next time.
 - Reloading the page keeps the conversation, unless a reply is being written: that reply is stopped.
 - **Agents** on the left [makes and changes agents](#make-and-change-agents-in-the-gui), and **Schedules** [runs them at fixed times](#run-an-agent-at-fixed-times).
-- Certificates and the server address are shown but not edited here. Change them in the configuration file and restart.
+- **Settings** [changes the server, certificates, models and connections](#settings-in-the-gui).
 - The page is served by `llmc` on `127.0.0.1` only and loads nothing from the internet. The address contains a random key, new at every start, that gives access to the conversation and tools, so do not share it.
 - `--no-browser` prints the address without opening it. `--port` sets a fixed port.
+
+### The working folder
+
+**Change folder** on the left lists the folders of this computer and those you used lately. You can also paste a path. **Work in this folder** has the same effect as starting `llmc` there:
+
+- The model, and agents without a `folder:` of their own, read and change files there. Agents, skills and tests in its `.llmc` folder are used, and those of the old folder are not.
+- The chat goes on. Tools that you allowed for the session ask again; those from `--allow` do not.
+- New schedules run there. Existing ones stay in their folder.
+- A chat that you open again says so if it was held in another folder, and offers to go there.
+- It lasts until you close `llmc`. The next time, the folder where you start it counts again, or the one of the icon.
+
+The model can read every file in the folder and below without asking, so choose a small one rather than your whole user folder.
 
 ## Saved chats and prompts
 

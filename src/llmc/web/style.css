@@ -197,3 +197,14 @@ dialog.wide .buttons { display: flex; justify-content: flex-end; gap: 8px; margi
   #side { border-right: 0; border-bottom: 1px solid var(--line); max-height: 34dvh; gap: 14px; }
   #log, #composer { padding-left: 16px; padding-right: 16px; }
 }
+
+.line { display: flex; gap: 8px; }
+.line input { flex: 1; min-width: 0; }
+#place form { text-align: left; }
+#place h3 { margin: 14px 0 6px; font-size: 13px; }
+#place-list { max-height: 230px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
+#place-list .folder, #place-recent .folder { display: block; width: 100%; text-align: left; border: 0; background: none; min-height: 30px; padding: 2px 8px; overflow-wrap: anywhere; }
+#place-list .folder:hover, #place-recent .folder:hover { background: var(--line); }
+#place-jump { margin-top: 10px; }
+#place-jump .folder { min-height: 28px; font-size: 13px; padding: 0 10px; }
+.moved { color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }

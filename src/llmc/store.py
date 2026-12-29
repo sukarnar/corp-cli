@@ -69,6 +69,7 @@ class Chat:
     info: Info = field(default_factory=Info)
     messages: list[dict] = field(default_factory=list)  # for the model, without the system prompt
     log: list[dict] = field(default_factory=list)  # for the reader, the events the GUI shows
+    folder: str = ""  # where it was held
     stamp: tuple[int, int] | None = None  # of the file, to notice that another window changed it
 
     def add(self, event: dict) -> None:
@@ -86,7 +87,8 @@ class Chat:
         while not info.id or (self.stamp is None and _path(info.id).exists()):
             info.id, self.stamp = secrets.token_hex(4), None
         info.updated, info.server, info.model, info.agent = time.time(), server, model or "", agent
-        body = {"messages": self.messages, "log": self.log}
+        self.folder = str(Path.cwd())
+        body = {"messages": self.messages, "log": self.log, "folder": self.folder}
         path = _path(info.id)
         _write(path, f"{json.dumps(asdict(info))}\n{json.dumps(body)}\n")
         self.stamp = _stamp(path)
@@ -187,7 +189,7 @@ def load(chat_id: str = "") -> Chat:
         stamp = _stamp(path)
         first, second = path.read_text(encoding="utf-8").splitlines()
         info, body = _info(json.loads(first), path), json.loads(second)
-        chat = Chat(info, body["messages"], body["log"], stamp)
+        chat = Chat(info, body["messages"], body["log"], str(body.get("folder") or ""), stamp)
         if not all(isinstance(m, dict) and "role" in m for m in chat.messages):
             raise ValueError("wrong messages")
         if not all(isinstance(e, dict) and "type" in e for e in chat.log):
@@ -270,19 +272,40 @@ def delete_prompt(name: str) -> None:
 # --- the page ----------------------------------------------------------------
 
 REGIONS = ("chats", "prompts", "skills")  # parts of the side panel that can be folded
+FOLDERS = 8  # that were used last
 
 
-def closed_regions() -> list[str]:
+def _remembered(key: str) -> list[str]:
     try:
-        found = json.loads(folder("gui.json").read_text("utf-8"))["closed"]
-        return [name for name in REGIONS if name in found]
+        found = json.loads(folder("gui.json").read_text("utf-8"))[key]
+        return [item for item in found if isinstance(item, str)] if isinstance(found, list) else []
     except (OSError, ValueError, TypeError, KeyError):
         return []
 
 
-def save_closed_regions(names) -> None:
-    closed = [name for name in REGIONS if isinstance(names, list) and name in names]
+def _remember(**new: list[str]) -> None:
+    kept = {"closed": closed_regions(), "folders": recent_folders()} | new
     try:
-        _write(folder("gui.json"), json.dumps({"closed": closed}))
+        _write(folder("gui.json"), json.dumps(kept))
     except OSError:
         pass  # it only matters at the next start
+
+
+def closed_regions() -> list[str]:
+    found = _remembered("closed")
+    return [name for name in REGIONS if name in found]
+
+
+def save_closed_regions(names) -> None:
+    _remember(closed=[name for name in REGIONS if isinstance(names, list) and name in names])
+
+
+def recent_folders() -> list[str]:
+    """The working folders of the GUI, the latest first."""
+    return _remembered("folders")[:FOLDERS]
+
+
+def remember_folder(path: str) -> None:
+    before = recent_folders()
+    if before[:1] != [path]:
+        _remember(folders=[path, *(p for p in before if p != path)][:FOLDERS])

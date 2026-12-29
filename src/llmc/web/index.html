@@ -40,6 +40,7 @@
     <label class="switch"><input id="tools" type="checkbox" role="switch"> <span>Let the model use tools</span></label>
     <p class="help" id="tools-about">It can read files in the folder below, and asks before it changes or runs anything.</p>
     <p class="path" id="folder"></p>
+    <button id="move" type="button">Change folder</button>
     <details id="tool-box"><summary>Available tools</summary><dl id="tool-list"></dl></details>
   </section>
 
@@ -167,6 +168,22 @@
     <input id="test-name" type="text" maxlength="60" autocomplete="off" placeholder="Optional; otherwise the question">
     <div class="buttons"><button id="test-cancel" type="button">Cancel</button> <button id="test-save" class="primary">Save</button></div>
   </form>
+</dialog>
+
+<dialog id="place" class="wide" aria-labelledby="place-title">
+  <h2 id="place-title">Choose the working folder</h2>
+  <p class="help warning problem" id="place-error" role="alert"></p>
+  <p class="help">The model and agents without a folder of their own work there. They can read all files in it and below, and ask before they change anything.</p>
+  <form id="place-form" class="fields">
+    <label for="place-path">Folder</label>
+    <div class="line"><input id="place-path" type="text" autocomplete="off" spellcheck="false" placeholder="C:\work\contracts"> <button>Open</button></div>
+  </form>
+  <p class="help warning" id="place-broad" hidden>This folder holds a lot, perhaps private files too. A smaller one is safer and faster.</p>
+  <div class="choices" id="place-jump"></div>
+  <h3 id="place-inside">Folders in it</h3>
+  <div id="place-list"></div>
+  <div id="place-recent"></div>
+  <div class="buttons"><button id="place-cancel" type="button">Cancel</button> <button id="place-use" type="button" class="primary">Work in this folder</button></div>
 </dialog>
 
 <dialog id="setting" class="wide" aria-labelledby="setting-title">

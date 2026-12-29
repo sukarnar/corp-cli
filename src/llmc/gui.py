@@ -12,6 +12,7 @@ import binascii
 import contextlib
 import hmac
 import json
+import os
 import secrets
 import sys
 import threading
@@ -26,6 +27,7 @@ from .client import Client
 from .config import Config
 from .editor import Editor
 from .errors import LlmcError
+from .folders import Folders, keep_paths
 from .mcp import Hub
 from .planner import Planner
 from .settings import Settings
@@ -92,6 +94,7 @@ class Session:
         self.editor = Editor(self)
         self.tester = Tester(self)
         self.settings = Settings(self)
+        self.folders = Folders(self)
         self.trial: Toolbox | None = None  # of the agent being tested
         self.cfg = cfg
         self.skills = skills
@@ -134,6 +137,7 @@ class Session:
             "version": __version__,
             "server": self.cfg.base_url,
             "folder": str(self.box.root),
+            "own_folder": bool(self.agent and self.agent.folder),
             "model": self.model,
             "use_tools": self.use_tools,
             "tools": [{"name": t.name, "about": t.description} for t in self.box.tools.values()],
@@ -212,6 +216,22 @@ class Session:
             self.model = (self.agent and self.agent.model) or cfg.model
         self.client, self.speech = client, client.for_audio()
         self.gauge = context.Gauge()
+
+    def move(self, folder: Path) -> None:
+        """Work in another folder. The caller sees to it that no reply is being written.
+
+        It is the current folder of the whole program, as if llmc had been started there."""
+        keep_paths(self)
+        old = Path.cwd()
+        try:
+            os.chdir(folder)
+            self._reread(always=True)
+        except OSError as e:
+            raise LlmcError(f"cannot work in {folder}: {e.strerror or e}") from None
+        except LlmcError:
+            os.chdir(old)
+            raise
+        self.editor.start = self.tester.start = self.planner.folder = Path.cwd()
 
     def connect(self, again: bool) -> None:
         """Use the servers in cfg now. The caller sees to it that no reply is being written."""
@@ -330,7 +350,7 @@ class Session:
             raise BadRequest("stop the current reply first")
         try:
             chat = store.load(str(body.get("id") or "-"))
-            notes = []
+            notes, place = [], ""
             if chat.messages and chat.info.server != self.cfg.base_url:
                 notes.append(
                     f"This chat was held with {chat.info.server}. "
@@ -342,9 +362,11 @@ class Session:
             else:
                 self._choose(chat.info.agent)
             self.saved, self.saving = chat, self.cfg.history
+            if chat.folder and not (self.agent and self.agent.folder) and Path(chat.folder) != Path.cwd():
+                place = chat.folder
         finally:
             self.busy.release()
-        return {"notes": notes}
+        return {"notes": notes, "folder": place}
 
     def forget(self, body: dict) -> dict:
         chat_id = str(body.get("id") or "-")
@@ -794,6 +816,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/agent": session.editor.act,
             "/api/tests": session.tester.act,
             "/api/connections": session.settings.act,
+            "/api/folder": session.folders.act,
             "/api/schedule": session.planner.act,
             "/api/schedule-tools": session.planner.tools,
             "/api/save-prompt": session.save_prompt,
@@ -863,6 +886,7 @@ def serve(
             server = Server(session, port)
     except OSError as e:
         raise LlmcError(f"cannot use port {port}: {e.strerror or e}") from None
+    store.remember_folder(str(Path.cwd()))
     print(f"llmc is running at {server.address}", flush=True)
     print("Keep this address private. Press Ctrl+C here to quit.", flush=True)
     try:

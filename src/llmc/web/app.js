@@ -646,9 +646,16 @@ for (const r of regions) {
 }
 
 async function openChat(id) {
-  const { notes } = await (await api("open", { id })).json();
+  const { notes, folder } = await (await api("open", { id })).json();
   await start();
   for (const text of notes) show({ type: "error", text });
+  if (folder) {
+    const go = el("button", { type: "button", textContent: "Work there", onclick: attempt(async () => {
+      go.parentElement.remove();
+      await moveTo(folder);
+    }) });
+    $("log").append(el("div", { className: "moved" }, el("span", { textContent: `This chat was held in the folder ${folder}. ` }), go));
+  }
   $("scroll").scrollTop = $("scroll").scrollHeight;
   $("text").focus();
 }
@@ -931,7 +938,7 @@ function memberCard(a) {
   } else if (a.problem) {
     node.append(el("p", { className: "help warning", textContent: `Does not work: ${a.problem}` }));
   }
-  if (a.used) node.append(el("p", { className: "help", textContent: `Works in ${a.works_in}${a.folder ? "" : ", where you started llmc"}` }));
+  if (a.used) node.append(el("p", { className: "help", textContent: `Works in ${a.works_in}${a.folder ? "" : ", the working folder"}` }));
   if (a.schedules.length) node.append(el("p", { className: "help", textContent: `Used by the schedule${a.schedules.length > 1 ? "s" : ""} ${a.schedules.join(", ")}` }));
   if (a.tests) node.append(el("p", { className: /failed|mistake/.test(a.tests) ? "help warning" : "help", textContent: a.tests }));
   const origin = { project: " (in the project folder)", managed: " (from IT, cannot be changed)" }[a.source] || "";
@@ -1011,8 +1018,8 @@ function openMember(a, copy = false) {
   memberTools(a ? a.tools : ["read_file", "list_files", "search_files"]);
   $("member-folder").value = a?.folder || "";
   $("member-folder-about").textContent = a?.source === "project" && member
-    ? `A folder inside the project ${crew.folder}. Leave it empty for the folder where you start llmc.`
-    : "Leave it empty for the folder where you start llmc. It cannot reach files outside its folder.";
+    ? `A folder inside the project ${crew.folder}. Leave it empty for the working folder.`
+    : "Leave it empty for the working folder. It cannot reach files outside its folder.";
   const models = [...$("model").options].map((o) => o.value).filter(Boolean);
   if (a?.model && !models.includes(a.model)) models.unshift(a.model);
   $("member-model").replaceChildren(new Option("The one chosen in llmc", ""), ...models.map((n) => new Option(n, n)));
@@ -1120,6 +1127,46 @@ function showSetup(name, found, ready = true) {
   if (!sections.length && !steps.length && !problem) body.append(el("p", { textContent: "Nothing is left to do. You can use it now." }));
   showView("setup-view", name ? `Set up ${name}` : "Updated");
 }
+
+// --- The working folder ---
+
+const placed = reporting("place-error");
+let place = null;
+
+async function moveTo(path) {
+  const { note } = await (await api("folder", { action: "use", path })).json();
+  await start();
+  if (note) show({ type: "error", text: note });
+}
+
+function folderRow(label, path) {
+  return el("button", { type: "button", className: "folder", textContent: label, title: path, onclick: placed(() => lookIn(path)) });
+}
+
+async function lookIn(path) {
+  place = await (await api("folder", { action: "show", path })).json();
+  $("place-path").value = place.path;
+  $("place-broad").hidden = !place.broad;
+  $("place-jump").replaceChildren(...(place.parent ? [folderRow("↑ One up", place.parent)] : []), ...place.places.filter((p) => p !== place.path).map((p) => folderRow(p, p)));
+  $("place-list").replaceChildren(...place.folders.map((f) => folderRow(f.name, f.path)));
+  if (place.more) $("place-list").append(helpText(`And ${place.more} more. Type the path of the one you want.`));
+  if (!place.folders.length) $("place-list").append(helpText("None"));
+  $("place-list").scrollTop = 0;
+  $("place-recent").replaceChildren(...(place.recent.length ? [el("h3", { textContent: "Used lately" }), ...place.recent.map((p) => folderRow(p, p))] : []));
+}
+
+const openPlace = attempt(async () => {
+  $("place-error").textContent = "";
+  await lookIn("");
+  $("place").showModal();
+  $("place-path").focus();
+});
+
+const usePlace = placed(async () => {
+  await moveTo($("place-path").value);
+  $("place").close();
+  $("text").focus();
+});
 
 // --- Settings ---
 
@@ -1490,6 +1537,7 @@ const check = attempt(async () => {
 const start = attempt(async () => {
   const state = await get("state");
   $("folder").textContent = state.folder;
+  $("move").hidden = state.own_folder;
   $("server").textContent = state.server;
   const agent = state.agents.find((a) => a.name === state.agent);
   $("agent-warnings").replaceChildren(...state.warnings.map((w) => el("p", { className: "help warning", textContent: w })));
@@ -1587,6 +1635,13 @@ $("activity").onclick = activity;
 $("schedules").onclick = openPlanner;
 $("agents").onclick = openCrew;
 $("settings").onclick = () => openSettings();
+$("move").onclick = openPlace;
+$("place-cancel").onclick = () => $("place").close();
+$("place-use").onclick = usePlace;
+$("place-form").onsubmit = (e) => {
+  e.preventDefault();
+  placed(() => lookIn($("place-path").value))();
+};
 $("setting-close").onclick = closeSettings;
 $("setting").oncancel = (e) => {
   e.preventDefault();

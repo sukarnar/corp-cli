@@ -221,7 +221,7 @@ def test_gui_saves_opens_and_deletes(start):  # noqa: F811
     assert [c["title"] for c in library["chats"]] == ["second", "first"]
     second, first = (c["id"] for c in library["chats"])
     assert library["current"] == second
-    assert page.post("/api/open", {"id": first}) == (200, {"notes": []})
+    assert page.post("/api/open", {"id": first}) == (200, {"notes": [], "folder": ""})
     assert [e["text"] for e in page.get("/api/state")["log"]] == ["first", "one"]
     page.chat(text="more")
     assert [m["content"] for m in page.llm.seen[-1]["messages"]] == ["first", "one", "more"]
