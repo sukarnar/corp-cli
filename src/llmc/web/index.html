@@ -47,6 +47,7 @@
   <details class="region" data-region="skills" open>
     <summary><h2>Skills</h2> <span class="count"></span></summary>
     <div id="skills"></div>
+    <button id="skills-open" type="button">Manage skills</button>
   </details>
 
   <section class="connection">
@@ -167,6 +168,29 @@
     <label for="test-name">Name</label>
     <input id="test-name" type="text" maxlength="60" autocomplete="off" placeholder="Optional; otherwise the question">
     <div class="buttons"><button id="test-cancel" type="button">Cancel</button> <button id="test-save" class="primary">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="craft" class="wide" aria-labelledby="craft-title">
+  <h2 id="craft-title">Skills</h2>
+  <p class="help warning problem" id="craft-error" role="alert"></p>
+  <div id="craft-list">
+    <p class="help" id="craft-about"></p>
+    <div id="crafts"></div>
+    <div class="buttons"><button id="craft-new" type="button">New skill</button> <button id="craft-close" type="button" class="primary">Close</button></div>
+  </div>
+  <form id="craft-form" class="fields" hidden>
+    <label for="craft-name">Name</label>
+    <input id="craft-name" type="text" required maxlength="64" autocomplete="off" pattern="[a-z0-9][a-z0-9\-]*" title="a-z, 0-9 and hyphens">
+    <label for="craft-for">What does it do, and when should it be used?</label>
+    <textarea id="craft-for" rows="3" required maxlength="1024" placeholder="For example: Write release notes in our house style. Use for changelogs and release notes."></textarea>
+    <p class="help">The model sees only this until it loads the skill, so name the words that people use when they need it.</p>
+    <label for="craft-body">Instructions</label>
+    <textarea id="craft-body" rows="16" required placeholder="The steps, the rules that are special to your company, and an example of a good result."></textarea>
+    <p class="help" id="craft-size"></p>
+    <p class="help" id="craft-files"></p>
+    <p class="path" id="craft-path"></p>
+    <div class="buttons"><button id="craft-cancel" type="button">Cancel</button> <button id="craft-save" class="primary">Save</button></div>
   </form>
 </dialog>
 

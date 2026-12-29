@@ -113,13 +113,19 @@ def scan(
     return found, warnings
 
 
+def _build(name: str, fields: dict, body: str, path: Path, source: str) -> Skill:
+    return Skill(name, fields["description"], body, path.parent.resolve(), source)
+
+
+def everything() -> list[tuple[str, Path, str, Skill | str]]:
+    """(source, path, name, skill) of every file, also of those that another one replaces.
+    A broken file has the reason instead of the skill."""
+    return list(entries("skill", "*/SKILL.md", lambda path: path.parent.name, _build))
+
+
 def discover() -> tuple[dict[str, Skill], list[str]]:
     """Return the skills found, and warnings about broken ones."""
-
-    def build(name: str, fields: dict, body: str, path: Path, source: str) -> Skill:
-        return Skill(name, fields["description"], body, path.parent.resolve(), source)
-
-    return scan("skill", "*/SKILL.md", lambda path: path.parent.name, build)
+    return scan("skill", "*/SKILL.md", lambda path: path.parent.name, _build)
 
 
 def get(skills: dict[str, Skill], name: str) -> Skill:

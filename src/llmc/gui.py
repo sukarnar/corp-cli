@@ -31,6 +31,7 @@ from .folders import Folders, keep_paths
 from .mcp import Hub
 from .planner import Planner
 from .settings import Settings
+from .skill_editor import SkillEditor
 from .skills import Skill, get
 from .tester import Tester
 from .tools import Toolbox
@@ -92,6 +93,7 @@ class Session:
         self.lost = ""  # about an agent that can no longer be used
         self.planner = planner or Planner(cfg, skills, hub)
         self.editor = Editor(self)
+        self.skill_editor = SkillEditor(self)
         self.tester = Tester(self)
         self.settings = Settings(self)
         self.folders = Folders(self)
@@ -814,6 +816,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/regions": session.regions,
             "/api/forget": session.forget,
             "/api/agent": session.editor.act,
+            "/api/skill": session.skill_editor.act,
             "/api/tests": session.tester.act,
             "/api/connections": session.settings.act,
             "/api/folder": session.folders.act,

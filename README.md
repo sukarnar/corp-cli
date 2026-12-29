@@ -544,6 +544,19 @@ Put it in one of these places. If names clash, the later one wins:
 
 Use one with `llmc ask --skill release-notes` or `/release-notes` in chat. With tools on, the model also sees the names and descriptions and loads a skill by itself when it fits. `llmc skills` lists them. Skills steer the model, so review those that come with a project you downloaded.
 
+### Write and change skills in the GUI
+
+In `llmc gui`, choose **Manage skills** on the left, under your skills.
+
+- **New skill** asks for a name, what the skill is for and its instructions, and saves it in `~/.llmc/skills/`. You can use it at once. **Copy** starts from an existing skill and copies the other files in its folder too.
+- **The description decides whether the model finds the skill.** It sees nothing else until it loads it. Write what the skill does and when to use it, with the words people use.
+- The page says why a skill does not work, which file is used if two have the same name, and which agents name it in their instructions. It warns if the instructions are so long that the model would get only the first part.
+- **Edit** changes only what you changed, so `llmc add --update` can still bring new versions of ready-made skills. Other files in the folder of a skill, such as scripts, are listed but not edited here.
+- **Remove** renames the file to `SKILL.md.old`. To get the skill back, rename it again.
+- Skills from IT are shown and cannot be changed.
+
+To check that an agent uses a skill, [add a test](#test-an-agent) with `load_skill: NAME` under the tools it must use.
+
 ## Agents
 
 An agent is a Markdown file with instructions, the tools it may use and, if you like, a model:

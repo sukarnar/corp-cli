@@ -57,6 +57,7 @@ summary { cursor: pointer; }
 #tool-list dt { font: 600 12px ui-monospace, Consolas, monospace; margin-top: 8px; }
 #tool-list dd { color: var(--soft); }
 #skills { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--soft); }
+#skills-open { margin-top: 8px; width: 100%; }
 #skills button { text-align: left; padding: 6px 10px; }
 #skills button strong { display: block; color: var(--text); font-size: 14px; }
 #skills button[aria-pressed=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }

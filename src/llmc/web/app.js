@@ -1128,6 +1128,120 @@ function showSetup(name, found, ready = true) {
   showView("setup-view", name ? `Set up ${name}` : "Updated");
 }
 
+// --- Skills ---
+
+let crafts = { skills: [], limit: 0 };
+let craft = null; // the skill in the form, or the one it is a copy of
+let craftCopy = false;
+let craftChanged = false;
+const crafted = reporting("craft-error");
+const craftButton = (label, action) => el("button", { type: "button", textContent: label, onclick: crafted(action) });
+
+function craftCard(s) {
+  const node = el("div", { className: "plan" }, el("h3", { textContent: s.name }));
+  if (s.about) node.append(el("p", { className: "task", textContent: s.about }));
+  if (s.replaced_by) {
+    node.append(helpText(`Not used, because the ${{ user: "one in your own folder", managed: "one from IT" }[s.replaced_by] || s.replaced_by} has the same name. Remove one of them.`, "state"));
+  } else if (s.problem) node.append(helpText(`Does not work: ${s.problem}. Correct the file by hand.`, "warning"));
+  if (s.agents.length) node.append(helpText(`Named in the instructions of the agent${s.agents.length > 1 ? "s" : ""} ${s.agents.join(", ")}`));
+  if (s.used && s.size > crafts.limit) node.append(helpText("Too long: the model gets only the first part. Shorten it, or move details to other files in its folder.", "warning"));
+  if (s.files.length) node.append(helpText(`Other files: ${s.files.slice(0, 5).join(", ")}${s.files.length > 5 ? " and more" : ""}`));
+  if (s.ready_made) node.append(helpText(`Comes with the ready-made agent ${s.ready_made}. An update keeps your changes.`));
+  const origin = { project: " (in the project folder)", managed: " (from IT, cannot be changed)" }[s.source] || "";
+  node.append(el("p", { className: "path", textContent: s.path + origin }));
+  const buttons = [];
+  if (s.used) {
+    buttons.push(craftButton("Use", async () => {
+      await closeCraft();
+      choose(s.name);
+      $("text").focus();
+    }));
+  }
+  if (s.editable) buttons.push(craftButton("Edit", () => openCraft(s)));
+  if (s.body) buttons.push(craftButton("Copy", () => openCraft(s, true)));
+  if (s.editable) {
+    buttons.push(craftButton("Remove", async () => {
+      const needed = s.agents.length ? ` These agents need it: ${s.agents.join(", ")}.` : "";
+      if (!confirm(`Remove the skill "${s.name}"?${needed} Its file is kept as SKILL.md.old, which llmc does not read.`)) return;
+      await api("skill", { action: "remove", path: s.path, stamp: s.stamp });
+      craftChanged = true;
+      await loadCrafts();
+    }));
+  }
+  if (buttons.length) node.append(el("div", { className: "choices" }, ...buttons));
+  return node;
+}
+
+async function loadCrafts() {
+  crafts = await ask("skill", { action: "show" });
+  craftChanged ||= crafts.changed;
+  $("craft-about").textContent = `Instructions for a kind of task, which the model loads when it needs them. Your own are in ${crafts.place}.`;
+  $("crafts").replaceChildren(...crafts.skills.map(craftCard));
+  if (!crafts.skills.length) $("crafts").append(el("p", { className: "plan", textContent: "You have no skills yet. Choose New skill to write one." }));
+}
+
+function showCraft(on) {
+  $("craft-form").hidden = !on;
+  $("craft-list").hidden = on;
+  $("craft").scrollTop = 0;
+  $("craft-title").textContent = !on ? "Skills" : craft && !craftCopy ? `Edit ${craft.name}` : "New skill";
+}
+
+const craftValues = () => ({ name: $("craft-name").value, description: $("craft-for").value, body: $("craft-body").value });
+
+function craftSize() {
+  const size = $("craft-body").value.length;
+  const long = size > crafts.limit - 500; // llmc adds a few words
+  $("craft-size").textContent = `${size.toLocaleString()} of about ${(crafts.limit - 500).toLocaleString()} characters.${long ? " Too long: the model would get only the first part." : ""}`;
+  $("craft-size").classList.toggle("warning", long);
+}
+
+function openCraft(s, copy = false) {
+  craft = s;
+  craftCopy = copy;
+  $("craft-name").value = !s ? "" : copy ? `${s.name}-copy` : s.name;
+  $("craft-name").readOnly = Boolean(s) && !copy;
+  $("craft-for").value = s?.about || "";
+  $("craft-body").value = s?.body || "";
+  $("craft-files").textContent = s?.files.length ? `${copy ? "These files are copied too" : "Other files in its folder"}: ${s.files.join(", ")}` : "";
+  $("craft-path").textContent = s && !copy ? s.path : "";
+  craftSize();
+  untouched = JSON.stringify(craftValues());
+  showCraft(true);
+  $(s && !copy ? "craft-body" : "craft-name").focus();
+}
+
+const saveCraft = crafted(async () => {
+  $("craft-save").disabled = true;
+  try {
+    await api("skill", { action: "save", path: craft?.path, stamp: craft?.stamp, copy: craftCopy, ...craftValues() });
+    craftChanged = true;
+    showCraft(false);
+    await loadCrafts();
+  } finally {
+    $("craft-save").disabled = false;
+  }
+});
+
+function leaveCraft() {
+  if (JSON.stringify(craftValues()) !== untouched && !confirm("Close without saving your changes?")) return;
+  $("craft-error").textContent = "";
+  showCraft(false);
+}
+
+async function closeCraft() {
+  $("craft").close();
+  if (craftChanged && !busy) await start();
+  craftChanged = false;
+}
+
+const openCrafts = attempt(async () => {
+  $("craft-error").textContent = "";
+  showCraft(false);
+  await loadCrafts();
+  $("craft").showModal();
+});
+
 // --- The working folder ---
 
 const placed = reporting("place-error");
@@ -1558,7 +1672,8 @@ const start = attempt(async () => {
     return b;
   }));
   count("skills", state.skills.length);
-  if (!state.skills.length) $("skills").textContent = "None found. The README explains how to add one.";
+  if (!state.skills.length) $("skills").textContent = "None yet.";
+  if (skill) choose(state.skills.some((s) => s.name === skill) ? skill : null);
   $("log").replaceChildren();
   last = null;
   state.log.forEach(show);
@@ -1636,6 +1751,20 @@ $("schedules").onclick = openPlanner;
 $("agents").onclick = openCrew;
 $("settings").onclick = () => openSettings();
 $("move").onclick = openPlace;
+$("skills-open").onclick = openCrafts;
+$("craft-close").onclick = closeCraft;
+$("craft-new").onclick = crafted(() => openCraft(null));
+$("craft-cancel").onclick = leaveCraft;
+$("craft-body").oninput = craftSize;
+$("craft-form").onsubmit = (e) => {
+  e.preventDefault();
+  saveCraft();
+};
+$("craft").oncancel = (e) => {
+  e.preventDefault();
+  if ($("craft-form").hidden) closeCraft();
+  else leaveCraft();
+};
 $("place-cancel").onclick = () => $("place").close();
 $("place-use").onclick = usePlace;
 $("place-form").onsubmit = (e) => {
