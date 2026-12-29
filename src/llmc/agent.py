@@ -121,7 +121,7 @@ def _help(
     try:
         persona, task, tools = box.helper(arguments)
         messages = system_messages(box.cfg, tools, persona)
-        messages[0]["content"] += f"\n\n{HELPER}"
+        messages[0]["content"] += f"\n\n{HELPER}" + (f" {coding.HELPER}" if box.changes else "")
         messages.append({"role": "user", "content": task})
         for kind, value in turn(client, persona.model or model, messages, tools, **options):
             if kind in ("tool", "tool_done"):

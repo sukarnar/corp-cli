@@ -407,8 +407,24 @@ What to know:
 - **The plan is not checked against the changes.** After you agree, the model could change other files in the folder too, so look at the review.
 - **Undo covers the model's own edits, not what a command did.** If you or a command also changed a file, it says so and asks before it undoes that too. Files over 2 MB cannot be changed.
 - **The list of changes is lost when `llmc` closes.** The files stay as they are. `llmc ask --mode code` only prints which files it changed, so use `llmc chat` or the GUI if you may want to undo. For anything important, also use Git.
-- Your own tools, MCP servers and other agents are not used in Code mode. Skills are.
+- Code mode uses skills, but not your own tools or MCP servers. It can ask [the agents you list](#agents-in-code-mode), which can.
 - For scripts, `--allow propose_plan` agrees to every plan. IT can turn off tools for Code mode too, with `disabled_tools`. Without `propose_plan`, every change asks.
+
+### Agents in Code mode
+
+List the [agents](#agents) that Code mode may ask, near the top of `config.toml`, above the first `[section]`. Then restart `llmc`:
+
+```toml
+code_agents = ["database"]
+```
+
+Now it can ask `database` for the columns of a table while it changes a package. That agent uses its own tools, such as SQLcl through MCP.
+
+- **An agent asks you as it does elsewhere.** Its tools need the same approvals, and `read_only` and the other limits of its server hold. Your agreement to a plan does not cover what an agent does. `--allow` does, if you name one of its tools.
+- **It cannot use the built-in tools that change files or run commands**, even if its file lists them, so those changes stay in the review.
+- **Undo does not cover what an agent does with an MCP server or with your own tools**, such as a push or a sent email. An agent may also do this before you agreed to a plan. Read those questions carefully, and list only agents you need.
+- A name that does not exist in the current folder gives a warning, because projects can have their own agents.
+- IT can turn this off with `disabled_tools = ["run_agent"]`, which also stops agents from handing work to each other.
 
 ## Tools
 

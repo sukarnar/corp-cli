@@ -304,7 +304,14 @@ def get_hub(cfg: config.Config, persona: agents.Agent | None = None) -> Hub | No
 def make_toolbox(cfg: config.Config, found: dict, args, crew: dict, persona=None, changes=None) -> Toolbox | None:
     """changes: for Code mode, where to keep what the model changes."""
     if changes:
-        return Toolbox(cfg, found, tuple(args.allow), changes=changes)
+        crew, absent = coding.helpers(cfg.code_agents, crew)
+        if absent:
+            note(clean(f"warning: {coding.missing(absent)}"))
+        hub = None
+        if "run_agent" not in cfg.disabled_tools:
+            for helper in crew.values():  # starts the servers only if one of them needs them
+                hub = hub or get_hub(cfg, helper)
+        return Toolbox(cfg, found, tuple(args.allow), changes=changes, crew=crew, hub=hub)
     if persona:  # an agent cannot hand work to itself
         crew = {name: a for name, a in crew.items() if name != persona.name}
     if persona and args.use_tools is not False:  # an agent brings its own tools
@@ -964,6 +971,8 @@ def cmd_chat(args) -> int:
         note(describe(persona, box))
     if box:
         note(f"{'Code mode' if box.changes else 'Tools are on'}, in {box.root}")
+        if box.changes and "run_agent" in box.tools:
+            note(clean(f"It can ask these agents: {', '.join(box.crew)}"))
     if args.resume is not None:
         show_resumed(keep.chat, cfg)
     while True:

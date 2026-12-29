@@ -35,6 +35,7 @@ SETTINGS = {
     "api_key_header": str,
     "allow_plain_http": bool,
     "use_tools": bool,
+    "code_agents": list,
     "history": bool,
     "activity": bool,
     "context": (int, dict),
@@ -93,6 +94,8 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # Let the model use tools (same as --tools). See "llmc tools" for the list.
 # use_tools = false
+# Agents that Code mode may ask, for example to look something up in a database through MCP.
+# code_agents = ["database"]
 
 # Save chats in the "history" folder next to this file, so you can continue them.
 # history = true
@@ -171,6 +174,7 @@ class Config:
     api_key_header: str = "Authorization"
     allow_plain_http: bool = False
     use_tools: bool = False
+    code_agents: list[str] = field(default_factory=list)  # that Code mode may give work
     history: bool = True
     activity: bool | None = None  # None: like history
     context: int | dict[str, int] | None = None  # tokens the models can take in
@@ -328,6 +332,8 @@ def _flatten(table: dict, where: str, base: Path) -> dict:
                 "Move it to the top of the file, above the first [section].",
             )
         out["models"], out["model_names"] = list(names), real
+    if not all(isinstance(name, str) and name for name in out.get("code_agents", ())):
+        raise ConfigError(f"{where}: code_agents must be a list of agent names")
     if "context" in out:
         size = out["context"]
         if not all(type(n) is int and n >= 1024 for n in (size.values() if isinstance(size, dict) else [size])):

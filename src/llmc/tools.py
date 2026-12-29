@@ -117,7 +117,8 @@ class Toolbox:
         label: name of the helper agent this toolbox is for, shown in approvals.
         folder: where the tools work; default: the current folder.
         owner: name of the agent that uses this toolbox, for the record of activity.
-        changes: turns on Code mode, and keeps what the model changes; folder must be its folder."""
+        changes: turns on Code mode, and keeps what the model changes; folder must be its folder.
+        crew then comes from coding.helpers."""
         self.changes = changes
         self.agreed = False  # to the plan of the current request, in Code mode
         if changes:
@@ -228,6 +229,8 @@ class Toolbox:
                 "conversation, so put everything they need in the task. Check their answer "
                 f"before you rely on it. Agents:\n{listing}"
             )
+            if self.changes:
+                text += f"\n\n{coding.AGENTS}"
         return text
 
     def helper(self, arguments: str) -> tuple[Agent, str, Toolbox]:

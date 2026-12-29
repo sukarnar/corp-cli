@@ -1945,7 +1945,7 @@ const start = attempt(async () => {
   $("mode-about").textContent = {
     chat: "Answers only. It cannot read files or use tools.",
     agent: `${agent ? `${agent.name} uses its own tools` : "Uses tools"}, and asks before it changes or runs anything.`,
-    code: "Shows you a plan, then changes files in the working folder.",
+    code: `Shows you a plan, then changes files in the working folder.${state.code_agents.length ? ` It can ask: ${state.code_agents.join(", ")}.` : ""}`,
   }[state.mode];
   $("tool-box").hidden = state.mode === "chat";
   $("tool-list").replaceChildren(...state.tools.flatMap((t) => [el("dt", { textContent: t.name }), el("dd", { textContent: t.about })]));

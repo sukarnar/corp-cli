@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import difflib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from .agents import Agent
 from .errors import LlmcError
 from .text import read_text
 
 MODES = ("chat", "agent", "code")
 TOOLS = (
     "read_file", "list_files", "search_files", "search_documents", "write_file", "edit_file",
-    "run_command", "load_skill", "propose_plan",
+    "run_command", "load_skill", "propose_plan", "run_agent",
 )  # fmt: skip
 EDITS = ("write_file", "edit_file")
+NOT_FOR_HELPERS = (*EDITS, "save_document", "run_command")  # no plan covers what they do, and no undo
 STEPS = 60  # model replies per request; then the user can let it continue
 MAX_BYTES = 2_000_000  # of a file that can be changed, because the original is kept in memory
 MAX_LINES = 20_000  # to compare
@@ -31,8 +33,33 @@ You are in Code mode: you change the files of a project in the working folder.
 
 If the user only asks a question, answer it without a plan and without changes."""
 
+AGENTS = (
+    "Ask an agent when you need something that you cannot reach yourself, such as the definition of a table. "
+    "Do that before you propose the plan if the plan depends on it. Agents cannot change the files of the project: "
+    "ask them for facts, and make the changes yourself."
+)
+HELPER = (
+    "You cannot change files or run commands here, even if your instructions say so. "
+    "If a file should change, say in your answer what to change."
+)
+
 PAUSED = "I stopped here because I reached the limit of steps for one request. The work is not finished."
 CONTINUE = "Continue with the work where you stopped."
+
+
+def helpers(names: list[str], crew: dict[str, Agent]) -> tuple[dict[str, Agent], list[str]]:
+    """The agents that Code mode may give work, without tools that change files, and the names that do not exist."""
+    found = {
+        name: replace(crew[name], tools=tuple(t for t in crew[name].tools if t not in NOT_FOR_HELPERS))
+        for name in names
+        if name in crew
+    }
+    return found, [name for name in names if name not in crew]
+
+
+def missing(names: list[str]) -> str:
+    """A warning about names in code_agents, or nothing."""
+    return f"code_agents names agents that are not here: {', '.join(names)}" if names else ""
 
 
 @dataclass

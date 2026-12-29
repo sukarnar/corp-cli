@@ -5,9 +5,11 @@ import os
 import sys
 
 import pytest
+from test_agents import add_agent, hand, offered
 from test_gui import Page, kinds, start, wait_idle  # noqa: F401 (fixtures)
 from test_llmc import isolated, run  # noqa: F401 (fixtures)
-from test_tools import approve, llm, work  # noqa: F401 (fixtures)
+from test_mcp import calls, oracle  # noqa: F401 (fixtures)
+from test_tools import approve, llm, work, write_user  # noqa: F401 (fixtures)
 
 from llmc import coding, config, store, tools
 from llmc.errors import LlmcError
@@ -218,6 +220,109 @@ def test_switching_modes_in_chat(llm, work, monkeypatch):  # noqa: F811
     assert names[0] == names[3] == set()
     assert "propose_plan" in names[1] and names[2] and "propose_plan" not in names[2]
     assert "Code mode" not in str(llm.srv.seen[3]["messages"][0])
+
+
+# --- agents ------------------------------------------------------------------
+
+DB = "tools: read_file, write_file, edit_file, save_document, run_command, run_agent, oracle_run-sql"
+QUERY = ("oracle_run-sql", {"sql": "select 1 from dual"})
+
+
+def lists(tmp_path, names):
+    """Put code_agents above the servers in the configuration."""
+    path = tmp_path / ".llmc" / "config.toml"
+    old = path.read_text("utf-8") if path.exists() else ""
+    write_user(tmp_path, f"code_agents = {names}\n{old}")
+
+
+def test_an_agent_can_use_mcp_for_code_mode(llm, approve, oracle, tmp_path, work):  # noqa: F811
+    log = oracle()
+    lists(tmp_path, ["database"])
+    add_agent(tmp_path / ".llmc", "database", DB)
+    add_agent(tmp_path / ".llmc", "other")
+    asked = approve("yes", "yes")
+    script = [hand("database", "columns?")], [QUERY], "one column", [PLAN], [EDIT], "Done."
+    (code, out, err), results = llm(*script, args=ASK)
+    assert code == 0 and results[0] == "one column", err
+    assert (work / "a.txt").read_bytes().startswith(b"1")
+    assert [a[0] for a in asked] == ["oracle_run-sql (agent database)", "propose_plan"]
+    assert "run-sql" in str(calls(log))
+    first, helper = llm.srv.seen[:2]
+    assert "run_agent" in offered(first) and not any(n.startswith("oracle") for n in offered(first))
+    prompt = first["messages"][0]["content"]
+    assert "Does database" in prompt and "Does other" not in prompt and coding.AGENTS in prompt
+    assert offered(helper) == ["read_file", "oracle_run-sql"]
+    assert coding.HELPER in helper["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("name,args", [NEW, EDIT, ("run_command", {"command": "echo x > made.txt"})])
+def test_an_agent_cannot_change_files_in_code_mode(llm, approve, tmp_path, work, name, args):  # noqa: F811
+    lists(tmp_path, ["database"])
+    add_agent(tmp_path / ".llmc", "database", "tools: read_file, write_file, edit_file, run_command")
+    asked = approve("yes")
+    before = sorted(work.rglob("*")), (work / "a.txt").read_bytes()
+    extra = ("--allow", name)  # does not bring it back
+    llm([PLAN], [hand("database")], [(name, args)], "no", "Done.", args=(*ASK, *extra))
+    assert [a[0] for a in asked] == ["propose_plan"]
+    assert (sorted(work.rglob("*")), (work / "a.txt").read_bytes()) == before
+    assert "no tool named" in llm.srv.seen[3]["messages"][-1]["content"]
+
+
+def test_only_listed_agents(llm, tmp_path, work):  # noqa: F811
+    add_agent(tmp_path / ".llmc", "database")
+    llm("ok", args=ASK)
+    assert "run_agent" not in offered(llm.srv.seen[-1])
+    lists(tmp_path, ["database", "gone"])
+    add_agent(tmp_path / ".llmc", "other")
+    (_, _, err), results = llm([hand("other")], "ok", args=ASK)
+    assert "not here: gone" in err and "there is no agent 'other'" in results[0]
+    (tmp_path / "managed.toml").write_text('[policy]\ndisabled_tools = ["run_agent"]\n')
+    llm("ok", args=ASK)
+    assert "run_agent" not in offered(llm.srv.seen[-1])
+
+
+def test_servers_start_only_if_needed(llm, oracle, tmp_path, work):  # noqa: F811
+    log = oracle()
+    lists(tmp_path, ["reader"])
+    add_agent(tmp_path / ".llmc", "reader", "tools: read_file")
+    (code, _, err), results = llm([hand("reader")], "hi", "ok", args=ASK)
+    assert (code, results) == (0, ["hi"]), err
+    with pytest.raises(FileNotFoundError):
+        log()
+
+
+def test_allow_covers_the_tools_of_an_agent(llm, oracle, tmp_path, work):  # noqa: F811
+    log = oracle()
+    lists(tmp_path, ["database"])
+    add_agent(tmp_path / ".llmc", "database", DB)
+    llm([hand("database")], [QUERY], "x", "ok", args=(*ASK, "--allow", "oracle_run-sql"))
+    assert "run-sql" in str(calls(log))
+
+
+@pytest.mark.parametrize("value", ['"database"', "[1]", '[""]'])
+def test_wrong_code_agents(tmp_path, isolated, value):  # noqa: F811
+    write_user(tmp_path, f"code_agents = {value}")
+    with pytest.raises(LlmcError, match="code_agents"):
+        config.load()
+
+
+def test_gui_agents_in_code_mode(start, work):  # noqa: F811
+    add_agent(work / ".llmc", "database", "tools: read_file, write_file")
+    page = start(
+        [hand("database")], [("read_file", {"path": "a.txt"})], "it says one", "ok",
+        allow=("write_file", "run_agent"),
+    )
+    session = page.server.session
+    session.cfg.code_agents = ["database", "gone"]
+    session._reread(always=True)
+    assert not any("gone" in w for w in page.get("/api/state")["warnings"])
+    page.post("/api/settings", {"mode": "code"})
+    state = page.get("/api/state")
+    assert state["code_agents"] == ["database"] and any("gone" in w for w in state["warnings"])
+    events = page.chat(text="go")
+    assert "error" not in kinds(events)
+    assert offered(page.llm.seen[1]) == ["read_file"]
+    assert page.llm.seen[-1]["messages"][-1]["content"] == "it says one"
 
 
 # --- the GUI ----------------------------------------------------------------

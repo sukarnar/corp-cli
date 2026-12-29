@@ -152,7 +152,8 @@ class Session:
             "mode": self.mode,
             "tools": [{"name": t.name, "about": t.description} for t in self.box.tools.values()],
             "agent": self.agent.name if self.agent else None,
-            "warnings": self.warnings,
+            "warnings": self.warnings + ([self.code_warning] if self.coding and self.code_warning else []),
+            "code_agents": list(self.boxes[CODE].crew) if "run_agent" in self.boxes[CODE].tools else [],
             "agents": [
                 {"name": a.name, "about": a.description, "source": a.source}
                 for a in self.crew.values()
@@ -193,10 +194,15 @@ class Session:
 
     def _boxes(self) -> dict[str | None, Toolbox]:
         plain = tuple(t for t in self.allow if t != "propose_plan")
-        code = tuple(t for t in self.allow if t in coding.TOOLS and t not in self.cfg.disabled_tools)
+        helpers, absent = coding.helpers(self.cfg.code_agents, self.crew)
+        self.code_warning = coding.missing(absent)
+        usable = {t for t in coding.TOOLS if t != "run_agent"}
+        if "run_agent" not in self.cfg.disabled_tools:
+            usable |= {t for a in helpers.values() for t in a.tools if t != "run_agent"}
+        code = tuple(t for t in self.allow if t in usable and t not in self.cfg.disabled_tools)
         return {
             None: Toolbox(self.cfg, self.skills, plain, ask=self._ask, crew=self.crew, hub=self.hub),
-            CODE: Toolbox(self.cfg, self.skills, code, ask=self._ask, changes=self.changes),
+            CODE: Toolbox(self.cfg, self.skills, code, ask=self._ask, changes=self.changes, crew=helpers, hub=self.hub),
         }
 
     @property
