@@ -81,6 +81,7 @@ class Run:
     loaded: bool  # the model loaded the skill by itself
     answer: str = ""
     note: str = ""
+    made: list[str] = field(default_factory=list)  # new or changed files
 
     @property
     def rate(self) -> float:
@@ -196,6 +197,18 @@ def _digests(folder: Path) -> dict[str, str]:
     return found
 
 
+def toolbox(
+    cfg: Config, persona: Agent | None, hub, work: Path, skill: Skill | None = None, allow: tuple[str, ...] = ()
+) -> Toolbox:
+    """The tools for one run in this folder."""
+    only = persona.tools if persona else None
+    writers = [t for t in WRITERS if t not in cfg.disabled_tools and (only is None or t in only)]
+    return Toolbox(
+        cfg, {skill.name: skill} if skill else {}, tuple(dict.fromkeys([*allow, *writers])), checks.nobody,
+        only, hub=hub, folder=work, owner=persona and persona.name,
+    )  # fmt: skip
+
+
 class Evaluation:
     """Runs the cases and keeps the results. Nothing is printed here."""
 
@@ -214,16 +227,12 @@ class Evaluation:
         self.other = "old_skill" if old else "without_skill"
         self.runs: list[Run] = []
         self.folder: Path | None = None
+        self.watch: Callable[[Toolbox], None] = lambda box: None  # gets the tools of each run, to stop them
         with tempfile.TemporaryDirectory(prefix="llmc-") as folder:
             self._box(Path(folder), skill)  # to notice a mistake in --allow or the agent at once
 
     def _box(self, work: Path, skill: Skill | None) -> Toolbox:
-        only = self.persona.tools if self.persona else None
-        writers = [t for t in WRITERS if t not in self.cfg.disabled_tools and (only is None or t in only)]
-        return Toolbox(
-            self.cfg, {skill.name: skill} if skill else {}, tuple(dict.fromkeys([*self.allow, *writers])), checks.nobody,
-            only, hub=self.hub, folder=work, owner=self.persona and self.persona.name,
-        )  # fmt: skip
+        return toolbox(self.cfg, self.persona, self.hub, work, skill, self.allow)
 
     def run(self, case: Case, side: str, number: int = 1, tick: Callable | None = None) -> Run:
         """Do a task once in a new folder, and grade the result."""
@@ -243,9 +252,12 @@ class Evaluation:
                 text = skill.prompt(text)
             before = _digests(work)
             box = self._box(work, skill)
+            self.watch(box)
             began = time.monotonic()
             one = checks.attempt(self.client, self.model, self.persona, box, checks.Test(case.id, text), tick, **self.options)
             seconds = time.monotonic() - began
+            if tick:
+                tick()  # after a stop, an answer that was cut short is not a result
             made = [name for name, digest in _digests(work).items() if before.get(name) != digest]
             if one.answer or made:
                 grades = self._grade(case, one, work, made, tick)
@@ -253,7 +265,7 @@ class Evaluation:
                 grades = [Grade(text, False, one.problems[0]) for text in case.assertions]
             loaded = any(name == "load_skill" and status == "ok" for name, _, status in one.calls)
             tokens = one.used.prompt + one.used.completion
-            found = Run(side, case.id, number, grades, seconds, tokens, loaded, one.answer, "; ".join(one.problems))
+            found = Run(side, case.id, number, grades, seconds, tokens, loaded, one.answer, "; ".join(one.problems), made)
             self.runs.append(found)
             self._keep(found, work, made)
         return found
@@ -481,6 +493,21 @@ def last(name: str) -> dict | None:
         except (OSError, ValueError, KeyError, TypeError, StopIteration):
             continue  # stopped before anything could be compared
     return None
+
+
+def known(skill: Skill) -> str:
+    """What is known about the evals of a skill, in a few words."""
+    if not file_of(skill).is_file():
+        return ""
+    try:
+        number = len(load(skill))
+    except LlmcError as e:
+        return f"cannot be used: {e}"
+    text = f"{number} eval{'s' if number > 1 else ''}, "
+    if not (found := last(skill.name)):
+        return text + "not run yet"
+    other = "without" if found["side"] == "without_skill" else "before"
+    return text + f"last {found['new']:.0%} with it, {found['old']:.0%} {other}, on {found['model']}"
 
 
 def previous(skill: Skill) -> tuple[Skill, int]:

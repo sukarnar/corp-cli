@@ -185,7 +185,13 @@ dialog.wide .buttons { display: flex; justify-content: flex-end; gap: 8px; margi
 #test-answer { width: 100%; max-height: 200px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #setup { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 #setup ul { margin: 0; padding-left: 20px; overflow-wrap: anywhere; }
-#tests-allow { font-size: 13px; }
+#tests-allow, #evals-allow { font-size: 13px; }
+#evals-options { border-top: 1px solid var(--line); padding: 8px 0 12px; }
+#evals-options label.switch { font-weight: 400; }
+#evals-result:not(:empty) { border-top: 1px solid var(--line); padding: 12px 0; }
+#evals-result ul { margin: 0; padding-left: 20px; }
+.plan details ul { margin: 6px 0; }
+.plan details li { margin-bottom: 6px; }
 #link-result { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 #link-result pre, #link-more pre { max-height: 260px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #link-fields label.switch { font-weight: 400; margin-top: 4px; }

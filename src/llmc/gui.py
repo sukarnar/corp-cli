@@ -27,6 +27,7 @@ from .client import Client
 from .config import Config
 from .editor import Editor
 from .errors import LlmcError
+from .evaluator import Evaluator
 from .folders import Folders, keep_paths
 from .mcp import Hub
 from .planner import Planner
@@ -95,6 +96,7 @@ class Session:
         self.editor = Editor(self)
         self.skill_editor = SkillEditor(self)
         self.tester = Tester(self)
+        self.evaluator = Evaluator(self)
         self.settings = Settings(self)
         self.folders = Folders(self)
         self.trial: Toolbox | None = None  # of the agent being tested
@@ -818,6 +820,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/agent": session.editor.act,
             "/api/skill": session.skill_editor.act,
             "/api/tests": session.tester.act,
+            "/api/evals": session.evaluator.act,
             "/api/connections": session.settings.act,
             "/api/folder": session.folders.act,
             "/api/schedule": session.planner.act,
@@ -829,6 +832,8 @@ class Handler(BaseHTTPRequestHandler):
             self._stream(lambda send: session.chat(body, send))
         elif self.path == "/api/run-tests":
             self._stream(lambda send: session.tester.run(body, send))
+        elif self.path == "/api/run-evals":
+            self._stream(lambda send: session.evaluator.run(body, send))
         elif action := actions.get(self.path):
             self._run(lambda: action(body))
         else:

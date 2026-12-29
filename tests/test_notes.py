@@ -191,6 +191,7 @@ def test_gui(start):  # noqa: F811
     assert [m["role"] for m in sent] == ["user", "assistant", "user"] and sent[1]["content"] == NOTES
     wait_idle(page)
     assert page.post("/api/chat", {"text": "x", "notes": True})[0] == 400
+    wait_idle(page)
     assert page.post("/api/chat", {"text": "x", "notes": True, "picture": True})[0] == 400
 
 

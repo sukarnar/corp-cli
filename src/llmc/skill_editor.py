@@ -12,7 +12,7 @@ import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import agents, installer, skills, store
+from . import agents, evals, installer, skills, store
 from .editor import _set, _split, change, free, stamp
 from .errors import LlmcError
 from .skills import Skill
@@ -69,7 +69,7 @@ class SkillEditor:
     def _entry(source: str, path: Path, name: str, item: Skill | str, used: dict, crew: list) -> dict:
         entry = {
             "name": name, "source": source, "path": str(path), "about": "", "body": "", "stamp": "", "files": [], "size": 0,
-            "used": False, "replaced_by": "", "problem": "", "agents": [], "ready_made": "", "editable": False,
+            "used": False, "replaced_by": "", "problem": "", "agents": [], "ready_made": "", "editable": False, "evals": "",
         }  # fmt: skip
         if isinstance(item, str):
             return entry | {"problem": item}
@@ -85,6 +85,7 @@ class SkillEditor:
         }  # fmt: skip
         if not entry["used"]:
             return entry | {"replaced_by": used[name].source}
+        entry["evals"] = evals.known(item)
         word = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
         entry["agents"] = [a.name for a in crew if word.search(a.body)]
         if path == installer.home() / "skills" / name / "SKILL.md":

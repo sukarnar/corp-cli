@@ -1145,8 +1145,10 @@ function craftCard(s) {
   } else if (s.problem) node.append(helpText(`Does not work: ${s.problem}. Correct the file by hand.`, "warning"));
   if (s.agents.length) node.append(helpText(`Named in the instructions of the agent${s.agents.length > 1 ? "s" : ""} ${s.agents.join(", ")}`));
   if (s.used && s.size > crafts.limit) node.append(helpText("Too long: the model gets only the first part. Shorten it, or move details to other files in its folder.", "warning"));
-  if (s.files.length) node.append(helpText(`Other files: ${s.files.slice(0, 5).join(", ")}${s.files.length > 5 ? " and more" : ""}`));
+  const others = s.files.filter((f) => !f.startsWith("evals/")); // those have their own line
+  if (others.length) node.append(helpText(`Other files: ${others.slice(0, 5).join(", ")}${others.length > 5 ? " and more" : ""}`));
   if (s.ready_made) node.append(helpText(`Comes with the ready-made agent ${s.ready_made}. An update keeps your changes.`));
+  if (s.evals) node.append(helpText(`Evaluation: ${s.evals}`));
   const origin = { project: " (in the project folder)", managed: " (from IT, cannot be changed)" }[s.source] || "";
   node.append(el("p", { className: "path", textContent: s.path + origin }));
   const buttons = [];
@@ -1157,6 +1159,7 @@ function craftCard(s) {
       $("text").focus();
     }));
   }
+  if (s.used) buttons.push(craftButton("Evaluate", () => openEvals(s.name)));
   if (s.editable) buttons.push(craftButton("Edit", () => openCraft(s)));
   if (s.body) buttons.push(craftButton("Copy", () => openCraft(s, true)));
   if (s.editable) {
@@ -1183,6 +1186,7 @@ async function loadCrafts() {
 function showCraft(on) {
   $("craft-form").hidden = !on;
   $("craft-list").hidden = on;
+  $("evals-view").hidden = $("eval-form").hidden = true;
   $("craft").scrollTop = 0;
   $("craft-title").textContent = !on ? "Skills" : craft && !craftCopy ? `Edit ${craft.name}` : "New skill";
 }
@@ -1240,6 +1244,225 @@ const openCrafts = attempt(async () => {
   showCraft(false);
   await loadCrafts();
   $("craft").showModal();
+});
+
+// --- What a skill adds ---
+
+const SIDES = { with_skill: "With the skill", without_skill: "Without it", old_skill: "As it was before" };
+let judged = { evals: [], agents: [] }; // the evals of one skill
+let judgements = {}; // of this session, by eval: a list of runs
+let evalOld = null; // the one in the form, if it is not new
+let uploads = [];
+let judgedWith = "without_skill"; // the other side of these runs
+let judging = false;
+let judgingStopped = false;
+
+function showEvals(form, title) {
+  for (const id of ["craft-list", "craft-form", "evals-view", "eval-form"]) $(id).hidden = id !== (form ? "eval-form" : "evals-view");
+  $("craft-title").textContent = title;
+  $("craft").scrollTop = 0;
+}
+
+// With an earlier version on the other side, "with the skill" would not tell them apart
+const sideName = (side, other) => (side === "with_skill" && other === "old_skill" ? "As it is now" : SIDES[side]);
+
+function runNode(run, several, other) {
+  const side = sideName(run.side, other) + (several ? `, ${run.number}` : "");
+  if (!run.grades) return helpText(`${side}: working…`, "state");
+  const passed = run.grades.filter((g) => g.passed).length;
+  const good = passed === run.grades.length;
+  const facts = [`${Math.round(run.seconds)} s`, run.tokens && `${run.tokens.toLocaleString()} tokens`,
+    $("evals-find").checked && run.side !== "without_skill" && (run.loaded ? "loaded the skill" : "did not load the skill"), run.note].filter(Boolean);
+  const summary = el("summary", {}, `${side}: `, el("span", { className: good ? "good" : "warning", textContent: `${passed} of ${run.grades.length} passed` }), `, ${facts.join(", ")}`);
+  const list = el("ul", {}, ...run.grades.map((g) => el("li", { className: "help" },
+    el("span", { className: g.passed ? "good" : "warning", textContent: g.passed ? "Passed: " : "Failed: " }), g.text,
+    el("br"), g.evidence, g.doubtful ? el("span", { className: "warning", textContent: " Check this yourself: the quote is not in the result." }) : "")));
+  return el("details", {}, summary, list, el("pre", { textContent: run.answer || "(no answer)" }),
+    run.made.length ? helpText(`New or changed files: ${run.made.join(", ")}`) : "");
+}
+
+function evalCard(item) {
+  const node = el("div", { className: "plan" }, el("h3", { textContent: item.id }), el("p", { className: "task", textContent: item.prompt }));
+  const number = item.assertions.length;
+  node.append(helpText([number ? `${number} statement${number > 1 ? "s" : ""} to check` : "Checked against the description of a good result", item.files.length && `files: ${item.files.map((f) => f.split("/").pop()).join(", ")}`].filter(Boolean).join(", ")));
+  const runs = judgements[item.id] || [];
+  node.append(...runs.map((run) => runNode(run, runs.some((r) => r.number > 1), judgedWith)));
+  const buttons = [craftButton("Run", () => runEvals(item.id))];
+  if (judged.editable) {
+    buttons.push(craftButton("Edit", () => openEval(item)));
+    buttons.push(craftButton("Remove", async () => {
+      if (!confirm(`Remove the task "${item.id}"? Its files stay in the folder of the skill.`)) return;
+      await api("evals", { action: "remove", skill: judged.skill, stamp: judged.stamp, old: item.id });
+      delete judgements[item.id];
+      await loadEvals(judged.skill);
+    }));
+  }
+  node.append(el("div", { className: "choices" }, ...buttons));
+  return node;
+}
+
+function drawEvals() {
+  const open = [...$("evals").querySelectorAll("details")].map((d) => d.open);
+  $("evals").replaceChildren(...judged.evals.map(evalCard));
+  [...$("evals").querySelectorAll("details")].forEach((d, i) => { d.open = Boolean(open[i]); });
+  if (!judged.evals.length) $("evals").append(el("p", { className: "plan", textContent: "No tasks yet. Choose New task, and start with two or three that you really have." }));
+  for (const b of $("evals-view").querySelectorAll("button, select, input")) b.disabled = judging;
+  $("eval-new").disabled ||= !judged.editable;
+  $("evals-run").disabled ||= !judged.evals.length;
+  $("evals-run").hidden = judging;
+  $("evals-stop").hidden = !judging;
+  $("evals-stop").disabled = judgingStopped;
+}
+
+async function loadEvals(name, agent = $("evals-agent").value) {
+  if (name !== judged.skill) {
+    judgements = {};
+    agent = "";
+    $("evals-result").replaceChildren();
+    $("evals-find").checked = false;
+    $("evals-allow").replaceChildren();
+  }
+  const same = name === judged.skill;
+  const against = same ? $("evals-against").value : "", grader = same ? $("evals-grader").value : "";
+  judged = await ask("evals", { action: "show", skill: name, agent });
+  $("evals-about").textContent = `Each task is done with the skill and without it, by ${judged.model || "the model you choose"}. Then a model checks both results. The tools really run. Files can be written without asking, but only in a temporary folder.`;
+  $("evals-against").replaceChildren(new Option("No skill", ""), ...(judged.previous ? [new Option(`The skill before your changes (from evaluation ${judged.previous})`, "previous")] : []));
+  $("evals-against").value = judged.previous ? against : "";
+  $("evals-agent").replaceChildren(new Option("The model, with the built-in tools", ""), ...judged.agents.map((a) => new Option(`Agent ${a}`, a)));
+  $("evals-agent").value = agent || "";
+  const models = [...$("model").options].map((o) => o.value).filter(Boolean);
+  $("evals-grader").replaceChildren(new Option("The same model", ""), ...models.map((m) => new Option(m, m)));
+  $("evals-grader").value = models.includes(grader) ? grader : "";
+  const allowed = ticked("evals-allow");
+  $("evals-allow").hidden = !judged.ask.length;
+  $("evals-allow").replaceChildren(el("summary", { textContent: "Tools that need approval" }),
+    helpText("Nobody is asked during an evaluation, so these are refused. Tick those that may be used without asking until you leave this page."),
+    el("div", { className: "list" }, ...judged.ask.map((t) => toolBox(t.name, t.about, allowed.includes(t.name)))));
+  if (judged.never.length) $("evals-allow").append(helpText(`Always refused here: ${judged.never.join(", ")}.`));
+  $("evals-status").textContent = judged.path;
+  drawEvals();
+}
+
+async function openEvals(name) {
+  judged = { evals: [], agents: [] };
+  await loadEvals(name);
+  showEvals(false, `Evaluate ${name}`);
+  if (judged.problem) throw new Error(judged.problem);
+}
+
+function showBenchmark(b) {
+  if (!b.summary.delta) return;
+  const now = b.summary.with_skill, old = b.summary[b.other], delta = b.summary.delta;
+  const plus = (n, digits) => `${n > 0 ? "+" : ""}${n.toLocaleString([], { maximumFractionDigits: digits })}`;
+  const percent = (n) => `${Math.round(n * 100)}%`;
+  const row = (kind, ...cells) => el("tr", {}, ...cells.map((c) => el(kind, { textContent: c })));
+  const rows = [row("td", "Passed", percent(now.pass_rate.mean), percent(old.pass_rate.mean), `${plus(delta.pass_rate * 100, 0)} points`),
+    row("td", "Seconds", now.time_seconds.mean.toLocaleString(), old.time_seconds.mean.toLocaleString(), plus(delta.time_seconds, 1))];
+  if (now.tokens.mean || old.tokens.mean) rows.push(row("td", "Tokens", now.tokens.mean.toLocaleString(), old.tokens.mean.toLocaleString(), plus(delta.tokens, 0)));
+  const items = (title, list) => (list.length ? [helpText(title), el("ul", {}, ...list.map(([name, text]) => el("li", { className: "help", textContent: `${name}: ${text}` })))] : []);
+  $("evals-result").replaceChildren(
+    el("div", { className: "table" }, el("table", {}, el("thead", {}, row("th", "", sideName("with_skill", b.other), SIDES[b.other], "Difference")), el("tbody", {}, ...rows))),
+    ...items("Always passed on both sides, so these do not show what the skill adds:", b.always),
+    ...items("Never passed on either side. Are they clear, and possible?", b.never),
+    helpText(`Checked by ${b.grader}. Small differences can be chance; do each task 3 times to be more certain.`),
+    el("p", { className: "path", textContent: b.folder }));
+}
+
+async function runEvals(only) {
+  judging = true;
+  judgingStopped = false;
+  judgements = {};
+  judgedWith = $("evals-against").value === "previous" ? "old_skill" : "without_skill";
+  $("evals-result").replaceChildren();
+  const before = document.activeElement;
+  drawEvals();
+  $("evals-stop").focus();
+  const times = Number($("evals-times").value);
+  const total = (only ? 1 : judged.evals.length) * times * 2;
+  let done = 0, problem = null;
+  const progress = () => { if (!judgingStopped) $("evals-status").textContent = `${done} of ${total} done…`; };
+  try {
+    progress();
+    await stream("run-evals", {
+      skill: judged.skill, only, times, agent: judged.agent, previous: $("evals-against").value === "previous",
+      grader: $("evals-grader").value, find: $("evals-find").checked, allow: ticked("evals-allow"),
+    }, (item) => {
+      if (item.type === "evaluating") (judgements[item.case] ||= []).push(item);
+      else if (item.type === "evaluated") {
+        judgements[item.case].splice(-1, 1, item);
+        done++;
+        progress();
+      } else if (item.type === "benchmark") showBenchmark(item);
+      else if (item.type === "error") problem = Object.assign(new Error(item.text), { hint: item.hint });
+      if (item.type !== "ping") drawEvals();
+    });
+  } finally {
+    judging = false;
+    for (const id of Object.keys(judgements)) judgements[id] = judgements[id].filter((run) => run.grades);
+    drawEvals();
+    await loadEvals(judged.skill).catch(() => {}); // now there may be an earlier version to compare with
+    $("evals-status").textContent = judgingStopped ? `Stopped after ${done} of ${total}.` : problem ? "" : "Done.";
+    if (before?.isConnected) before.focus();
+  }
+  if (problem) throw problem;
+}
+
+const stopEvals = crafted(async () => {
+  $("evals-stop").disabled = judgingStopped = true;
+  $("evals-status").textContent = "Stopping…";
+  await api("stop", {});
+});
+
+const evalValues = () => ({
+  id: $("eval-id").value, prompt: $("eval-prompt").value, assertions: $("eval-assertions").value, expected: $("eval-expected").value,
+  files: ticked("eval-files"), uploads: uploads.map((u) => u.name),
+});
+
+function drawFiles(chosen) {
+  const names = [...new Set([...judged.files, ...chosen])];
+  $("eval-files").replaceChildren(...names.map((name) => toolBox(name, "", chosen.includes(name))),
+    ...uploads.map((u) => el("div", { className: "choices" }, `${u.name} (new)`, craftButton("Leave out", () => {
+      uploads = uploads.filter((other) => other !== u);
+      drawFiles(ticked("eval-files"));
+    }))));
+  if (!names.length && !uploads.length) $("eval-files").append(helpText("None"));
+}
+
+function openEval(item) {
+  evalOld = item;
+  uploads = [];
+  $("eval-id").value = item?.id || "";
+  $("eval-prompt").value = item?.prompt || "";
+  $("eval-assertions").value = (item?.assertions || []).join("\n");
+  $("eval-expected").value = item?.expected || "";
+  drawFiles(item?.files || []);
+  untouched = JSON.stringify(evalValues());
+  showEvals(true, item ? `Edit task of ${judged.skill}` : `New task of ${judged.skill}`);
+  $(item ? "eval-prompt" : "eval-id").focus();
+}
+
+const saveEval = crafted(async () => {
+  $("eval-save").disabled = true;
+  try {
+    await api("evals", { action: "save", skill: judged.skill, stamp: judged.stamp, old: evalOld?.id, ...evalValues(), uploads });
+    if (evalOld) delete judgements[evalOld.id];
+    await loadEvals(judged.skill);
+    showEvals(false, `Evaluate ${judged.skill}`);
+    $("evals-status").textContent = "Saved.";
+  } finally {
+    $("eval-save").disabled = false;
+  }
+});
+
+function leaveEval() {
+  if (JSON.stringify(evalValues()) !== untouched && !confirm("Close without saving your changes?")) return;
+  $("craft-error").textContent = "";
+  showEvals(false, `Evaluate ${judged.skill}`);
+}
+
+const leaveEvals = crafted(async () => {
+  await loadCrafts();
+  showCraft(false);
 });
 
 // --- The working folder ---
@@ -1762,8 +1985,30 @@ $("craft-form").onsubmit = (e) => {
 };
 $("craft").oncancel = (e) => {
   e.preventDefault();
-  if ($("craft-form").hidden) closeCraft();
-  else leaveCraft();
+  const back = { "craft-form": leaveCraft, "eval-form": leaveEval, "evals-view": judging ? stopEvals : leaveEvals };
+  const view = Object.keys(back).find((id) => !$(id).hidden);
+  (view ? back[view] : closeCraft)();
+};
+$("evals-back").onclick = leaveEvals;
+$("evals-run").onclick = crafted(() => runEvals());
+$("evals-stop").onclick = stopEvals;
+$("evals-agent").onchange = crafted(() => loadEvals(judged.skill));
+$("eval-new").onclick = crafted(() => openEval(null));
+$("eval-cancel").onclick = leaveEval;
+$("eval-add").onclick = () => $("eval-upload").click();
+$("eval-upload").onchange = crafted(async () => {
+  const chosen = [...$("eval-upload").files];
+  $("eval-upload").value = "";
+  for (const file of chosen) {
+    if (file.size > 20_000_000) throw new Error(`${file.name} is larger than 20 MB.`);
+    const data = await readData(file);
+    uploads = [...uploads.filter((u) => u.name !== file.name), { name: file.name, data }];
+  }
+  drawFiles(ticked("eval-files"));
+});
+$("eval-form").onsubmit = (e) => {
+  e.preventDefault();
+  saveEval();
 };
 $("place-cancel").onclick = () => $("place").close();
 $("place-use").onclick = usePlace;

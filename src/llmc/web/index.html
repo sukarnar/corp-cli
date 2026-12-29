@@ -192,6 +192,47 @@
     <p class="path" id="craft-path"></p>
     <div class="buttons"><button id="craft-cancel" type="button">Cancel</button> <button id="craft-save" class="primary">Save</button></div>
   </form>
+  <div id="evals-view" hidden>
+    <p class="help" id="evals-about"></p>
+    <div id="evals"></div>
+    <div id="evals-result" role="status"></div>
+    <div class="fields" id="evals-options">
+      <label for="evals-against">Compare with</label>
+      <select id="evals-against"></select>
+      <label for="evals-agent">Who does the tasks</label>
+      <select id="evals-agent"></select>
+      <label for="evals-grader">Model that checks the results</label>
+      <select id="evals-grader"></select>
+      <label class="switch"><input id="evals-find" type="checkbox"> Do not name the skill, to see whether the model loads it by itself</label>
+    </div>
+    <details id="evals-allow" class="ticks"></details>
+    <p id="evals-status" class="help" role="status"></p>
+    <div class="buttons">
+      <button id="evals-back" type="button">Back</button> <button id="eval-new" type="button">New task</button>
+      <select id="evals-times" aria-label="How often to do each task"><option value="1">Do once</option><option value="3">Do 3 times</option><option value="5">Do 5 times</option></select>
+      <button id="evals-run" type="button" class="primary">Run all</button> <button id="evals-stop" type="button" hidden>Stop</button>
+    </div>
+  </div>
+  <form id="eval-form" class="fields" hidden>
+    <label for="eval-id">Short name</label>
+    <input id="eval-id" type="text" required maxlength="60" autocomplete="off" placeholder="april">
+    <label for="eval-prompt">Task</label>
+    <textarea id="eval-prompt" rows="4" required placeholder="As you would really ask it. For example: Write the release notes for version 2.4 from commits.txt"></textarea>
+    <label for="eval-assertions">What must be true of the result, one statement per line</label>
+    <textarea id="eval-assertions" rows="5" placeholder="Every change is under Added, Changed or Fixed&#10;The commit 'update build server' is not mentioned"></textarea>
+    <p class="help">Write statements that can be decided by looking at the result, not "the answer is good".</p>
+    <label for="eval-expected">A good result, in a sentence</label>
+    <textarea id="eval-expected" rows="2" placeholder="Short release notes for customers, grouped by kind of change"></textarea>
+    <p class="help">Helps the model that checks. Without statements, the result is checked against this.</p>
+    <fieldset class="ticks">
+      <legend>Files for the task</legend>
+      <div class="list" id="eval-files"></div>
+      <div class="choices"><button id="eval-add" type="button">Add files</button></div>
+      <input id="eval-upload" type="file" multiple hidden>
+      <p class="help">Each run works on its own copies. New files are saved in the folder of the skill.</p>
+    </fieldset>
+    <div class="buttons"><button id="eval-cancel" type="button">Cancel</button> <button id="eval-save" class="primary">Save</button></div>
+  </form>
 </dialog>
 
 <dialog id="place" class="wide" aria-labelledby="place-title">

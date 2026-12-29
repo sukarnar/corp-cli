@@ -554,6 +554,7 @@ In `llmc gui`, choose **Manage skills** on the left, under your skills.
 - **Edit** changes only what you changed, so `llmc add --update` can still bring new versions of ready-made skills. Other files in the folder of a skill, such as scripts, are listed but not edited here.
 - **Remove** renames the file to `SKILL.md.old`. To get the skill back, rename it again.
 - Skills from IT are shown and cannot be changed.
+- **Evaluate** measures what a skill adds, or whether your last change made it better. See [Find out what a skill adds](#find-out-what-a-skill-adds).
 
 To check that an agent uses a skill, [add a test](#test-an-agent) with `load_skill: NAME` under the tools it must use.
 
@@ -1197,6 +1198,7 @@ tokens        3,800      2,100       +1,700
 - **Tools really run.** Files can be written without asking, but only in the temporary folder. Anything else that needs approval is refused, unless you name it with `--allow`. A skill that needs a database or a web site works on the real one. Agents cannot hand work to others here.
 - **Results** are in `~/.llmc/skill-evals/SKILL/iteration-N/`: the answers and files, `grading.json`, `timing.json` and `benchmark.json`. Delete old ones when you like. If saving chats is off, only the numbers and the copy of the skill are kept.
 - The exit code is 1 if the skill did worse than what it was compared with, and 0 otherwise.
+- **In the GUI,** choose **Manage skills**, then **Evaluate** at a skill. There you can write, change and remove tasks, add files for them, and run them; it is the same file. You see each result with the reasons, and the comparison below the tasks. The model, and its temperature, are those of the GUI. A change made there rewrites the file, but keeps settings that `llmc` does not know.
 
 The skill `plsql-tests` comes with two evals to try, which need no database: `llmc add plsql-tester`, then `llmc eval plsql-tests`.
 
