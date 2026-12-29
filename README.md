@@ -1147,6 +1147,59 @@ llmc test documents -m NEW-MODEL --show
 - The answers are not saved, only which tests passed. Tool calls and tokens are recorded as usual.
 - The exit code is 0 if everything passed and 1 if not. A project can have tests in `.llmc/tests/`; your own file for the same agent wins.
 
+### Find out what a skill adds
+
+`llmc eval` does the same tasks with a skill and without it, has a model check both results, and shows the difference. So you know whether a skill is worth it, and whether your last change made it better. The files have the format described on [agentskills.io](https://agentskills.io/skill-creation/evaluating-skills).
+
+```
+llmc eval release-notes --init       # makes evals/evals.json in the folder of the skill
+llmc eval release-notes              # with the skill, compared with no skill
+llmc eval release-notes --previous   # compared with the skill before you changed it
+llmc eval                            # list the skills with evals and their last result
+```
+
+Fill in the file, starting with two or three tasks as you would really ask them:
+
+```json
+{
+  "skill_name": "release-notes",
+  "evals": [
+    {
+      "id": "april",
+      "prompt": "Write the release notes for version 2.4 from commits.txt",
+      "expected_output": "Short release notes for customers, grouped by kind of change",
+      "files": ["evals/files/commits.txt"],
+      "assertions": [
+        "Every change is under Added, Changed or Fixed",
+        "The commit 'update build server' is not mentioned",
+        "No line is longer than one sentence"
+      ]
+    }
+  ]
+}
+```
+
+`files` are in the folder of the skill. Each run gets its own copies, in a new temporary folder. Without `assertions`, the result is checked against `expected_output`.
+
+```
+               with    without   difference
+passed          83%        33%   +50 points
+seconds        45.0       32.0        +13.0
+tokens        3,800      2,100       +1,700
+```
+
+- **A model does the checking**, and it can be wrong. It must quote what it decided on; if the quote is not in the result, `llmc` says so. Read its reasons when you write new assertions. `--grader MODEL` lets another, ideally stronger, model do it. It is not told which result was made with the skill.
+- **Write assertions that can be decided**, such as "the file has a total row", not "the answer is good". `llmc` lists those that always pass on both sides, because they do not show what the skill adds, and those that never pass.
+- **One run can be luck.** `--times 3` does each task three times on each side. Each run is one task plus the grading, so 3 tasks take 18 of them.
+- **`--find`** does not tell the model to use the skill, and shows whether it loads it by itself. If not, improve the `description`.
+- **`--previous`** needs an earlier result: `llmc` keeps a copy of the skill each time. So run it once before you change something.
+- **`--agent NAME`** has an agent do the tasks, with its own tools and servers. Without it, the model has the built-in tools and your own, but no MCP servers.
+- **Tools really run.** Files can be written without asking, but only in the temporary folder. Anything else that needs approval is refused, unless you name it with `--allow`. A skill that needs a database or a web site works on the real one. Agents cannot hand work to others here.
+- **Results** are in `~/.llmc/skill-evals/SKILL/iteration-N/`: the answers and files, `grading.json`, `timing.json` and `benchmark.json`. Delete old ones when you like. If saving chats is off, only the numbers and the copy of the skill are kept.
+- The exit code is 1 if the skill did worse than what it was compared with, and 0 otherwise.
+
+The skill `plsql-tests` comes with two evals to try, which need no database: `llmc add plsql-tester`, then `llmc eval plsql-tests`.
+
 ### Handing work to other agents
 
 With tools on, the model can give a task to one of your agents with the `run_agent` tool and gets back only the answer. The `description` tells it which agent to choose, so make it specific. This keeps long file contents out of the main conversation, and lets you mix models.

@@ -27,12 +27,20 @@ class Skill:
     folder: Path
     source: str
 
+    def _has_files(self) -> bool:
+        try:
+            return any(p.name != "evals" and not p.name.startswith("SKILL.md") for p in self.folder.iterdir())
+        except OSError:
+            return False
+
     def prompt(self, request: str = "") -> str:
         text = f"Follow the instructions of the skill {self.name!r}.\n"
-        text += (
-            "Files it mentions are in the working folder, unless it says they come with the "
-            f"skill; those are in {self.folder}\n\n{self.body}"
-        )
+        if self._has_files():  # otherwise small models go looking for some
+            text += (
+                "Files it mentions are in the working folder, unless it says they come with the "
+                f"skill; those are in {self.folder}\n"
+            )
+        text += f"\n{self.body}"
         return f"{text}\n\nRequest: {request}" if request else text
 
 

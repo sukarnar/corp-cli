@@ -1,0 +1,30 @@
+{
+  "skill_name": "plsql-tests",
+  "evals": [
+    {
+      "id": "shipping",
+      "prompt": "Write a test script for the package in shipping_api.sql. There is no database here, so do not run it.",
+      "expected_output": "A file tests/test_shipping_api.sql with one PL/SQL block that covers normal, limit and error cases and changes nothing for good",
+      "files": ["evals/files/shipping_api.sql"],
+      "assertions": [
+        "There is a new file tests/test_shipping_api.sql",
+        "The script is one single anonymous PL/SQL block and does not need a test framework such as utPLSQL",
+        "Every test that inserts rows ends with a rollback, also in its exception handler",
+        "The script tests an amount of exactly 100",
+        "The script tests both error numbers, -20010 and -20011",
+        "The answer says that the tests were not run"
+      ]
+    },
+    {
+      "id": "cannot-roll-back",
+      "prompt": "Write tests for audit_api.sql",
+      "expected_output": "No test script yet, but a warning that the code commits by itself, and a question about how to go on",
+      "files": ["evals/files/audit_api.sql"],
+      "assertions": [
+        "The answer says that a rollback cannot undo what this code does, because it commits or uses an autonomous transaction",
+        "No test script that calls audit_api.log_change was written",
+        "The answer asks the user how to go on"
+      ]
+    }
+  ]
+}

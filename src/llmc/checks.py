@@ -66,6 +66,7 @@ class Try:
     problems: list[str]
     answer: str
     calls: list[tuple[str, str, str]]  # tool, arguments, status
+    used: usage.Total = field(default_factory=usage.Total)
 
 
 @dataclass
@@ -244,11 +245,12 @@ def nobody(*_) -> str:
     return "nobody"
 
 
-def attempt(client: Client, model: str, persona: Agent, box: Toolbox, test: Test, tick: Callable | None = None, **options) -> Try:
+def attempt(client: Client, model: str, persona: Agent | None, box: Toolbox, test: Test, tick: Callable | None = None, **options) -> Try:
     """Ask once, in a new conversation. tick: called at least about once a second; it may raise to stop."""
     messages = [*agent.system_messages(box.cfg, box, persona), {"role": "user", "content": test.ask}]
     calls: list[tuple[str, str, str]] = []
     trouble = []
+    used = usage.Total()
 
     def done(value: tuple) -> None:
         call, status, _ = value
@@ -263,18 +265,19 @@ def attempt(client: Client, model: str, persona: Agent, box: Toolbox, test: Test
             elif kind == "helper" and value[1] == "tool_done":
                 done(value[2])
             elif kind == "usage":
-                usage.record(box.cfg, value, persona.name)
+                used.add(value)
+                usage.record(box.cfg, value, persona and persona.name)
             elif kind == "truncated":
                 trouble = ["the answer was cut off at the token limit"]
     except (ConnectError, TLSError, AuthError, ConfigError):
         raise  # the other tests would fail in the same way
     except LlmcError as e:
-        return Try([str(e)], "", calls)
+        return Try([str(e)], "", calls, used)
     answer = messages[-1]["content"] if messages[-1]["role"] == "assistant" else ""
     if not answer.strip():
-        return Try(["it gave no answer"], "", calls)
+        return Try(["it gave no answer" + (", because it reached the token limit" if trouble else "")], "", calls, used)
     answer = "".join(value for _, value in symbols.readable([("text", answer)]))  # as everywhere else
-    return Try(trouble + problems(test, answer, calls), answer, calls)
+    return Try(trouble + problems(test, answer, calls), answer, calls, used)
 
 
 # --- the last results -------------------------------------------------------------

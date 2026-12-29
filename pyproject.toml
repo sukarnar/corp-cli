@@ -27,7 +27,7 @@ llmc = "src/llmc"
 
 [tool.setuptools.package-data]
 llmc = ["web/*"]
-"llmc.examples" = ["**/*.md", "**/*.py"]
+"llmc.examples" = ["**/*.md", "**/*.py", "**/*.json", "**/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -7,7 +7,7 @@ import textwrap
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, checks, config, context, doctor, documents, installer, library, notes, office, schedule, skills, store, symbols, usage
+from . import __version__, activity, agent, agents, checks, config, context, doctor, documents, evals, installer, library, notes, office, schedule, skills, store, symbols, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -185,6 +185,23 @@ def build_parser() -> argparse.ArgumentParser:
     test.add_argument("-t", "--temperature", type=float)
     test.add_argument("--max-tokens", type=int)
     test.set_defaults(run=cmd_test)
+    evaluate = sub.add_parser("eval", parents=[conn], help="measure what a skill adds, by doing tasks with and without it")
+    evaluate.add_argument("name", nargs="?", metavar="SKILL", help="default: list the skills that have evals")
+    evaluate.add_argument("--init", action="store_true", help="make a file with an example to fill in")
+    evaluate.add_argument("--previous", action="store_true", help="compare with the skill as it was before your last changes")
+    evaluate.add_argument("--find", action="store_true", help="do not name the skill, to see whether the model loads it by itself")
+    evaluate.add_argument("--only", metavar="TEXT", help="only evals with this text in their id")
+    evaluate.add_argument("--times", type=int, default=1, metavar="N", help="do each task N times on each side")
+    evaluate.add_argument("--agent", metavar="NAME", help="the agent that does the tasks, with its tools; default: none")
+    evaluate.add_argument("--grader", metavar="MODEL", help="the model that checks the results; default: the same model")
+    evaluate.add_argument(
+        "--allow", action="append", default=[], metavar="TOOL",
+        help="let the model really use this tool (repeatable). Writing files in the temporary folder is always allowed",
+    )  # fmt: skip
+    evaluate.add_argument("-m", "--model")
+    evaluate.add_argument("-t", "--temperature", type=float)
+    evaluate.add_argument("--max-tokens", type=int)
+    evaluate.set_defaults(run=cmd_eval)
     past = sub.add_parser("history", help="list, show or delete saved chats")
     past.add_argument("action", nargs="?", default="list", choices=["list", "show", "delete"])
     past.add_argument("words", nargs="*", metavar="ID", help="chats; for list: a text to search for")
@@ -1333,6 +1350,122 @@ def show_tries(tries: list[checks.Try], everything: bool) -> None:
         if one.answer:
             text = " ".join(one.answer.split())
             print(clean(f"      answer: {text[:600]}" + (" [...]" if len(text) > 600 else "")))
+
+
+SIDE = {"with_skill": "with", "without_skill": "without", "old_skill": "before"}
+
+
+def list_evals(found: dict) -> None:
+    names = [name for name, skill in found.items() if evals.file_of(skill).is_file()]
+    for name in names:
+        try:
+            number = len(evals.load(found[name]))
+        except LlmcError as e:
+            print(clean(f"{name:<24} cannot be used: {e}"))
+            continue
+        last = evals.last(name)
+        text = "not run yet"
+        if last:
+            text = f"{last['new']:.0%} with it, {last['old']:.0%} {SIDE[last['side']]}, on {last['model']}"
+        print(clean(f"{name:<24} {number} eval{'s' if number > 1 else ''}  {text}"))
+    if not names:
+        note("No skill has evals. Make a file for one with: llmc eval SKILL --init")
+
+
+def cmd_eval(args) -> int:
+    if args.times < 1:
+        raise ConfigError("--times must be at least 1")
+    found = find_skills()
+    if not args.name:
+        if args.init or args.only or args.previous:
+            raise ConfigError("which skill?", "See them with: llmc skills")
+        list_evals(found)
+        return 0
+    skill = skills.get(found, args.name)
+    if args.init:
+        print(f"Created {evals.create(skill)}")
+        print(f"Fill in your tasks, then run: llmc eval {skill.name}")
+        return 0
+    cases = [c for c in evals.load(skill) if not args.only or args.only.casefold() in c.id.casefold()]
+    if not cases:
+        raise ConfigError(f"no eval has {args.only!r} in its id")
+    old, number = evals.previous(skill) if args.previous else (None, 0)
+    cfg, persona = load_config(args), agents.get(find_agents(), args.agent) if args.agent else None
+    client = Client(cfg)
+    model = args.model or (persona and persona.model) or client.pick_model()
+    work = evals.Evaluation(
+        cfg, client, model, skill, old, persona, get_hub(cfg, persona) if persona else None, tuple(args.allow), args.find,
+        args.grader, {"temperature": args.temperature, "max_tokens": args.max_tokens},
+    )  # fmt: skip
+    print(clean(f"{skill.name}, with {model}" + (f" and agent {persona.name}" if persona else "") + f"  ({evals.file_of(skill)})"))
+    against = f"the version of iteration {number}" if old else "no skill"
+    print(clean(f"  compared with {against}, graded by {work.grader}"), flush=True)
+    try:
+        for case in cases:
+            print(clean(f"  {case.id}"), flush=True)
+            for turn in range(1, args.times + 1):
+                for side in work.sides:
+                    label = SIDE[side] + (f" {turn}" if args.times > 1 else "")
+                    if sys.stdout.isatty():
+                        print(f"\r    {label:<10} ...", end="", flush=True)
+                    try:
+                        run = work.run(case, side, turn)
+                    except BaseException:
+                        if sys.stdout.isatty():
+                            print()  # the message gets its own line
+                        raise
+                    show_run(run, label, args.find)
+    finally:
+        if work.folder:
+            show_benchmark(work, args)
+    summary = work.benchmark()["run_summary"]
+    return 1 if summary["delta"]["pass_rate"] < 0 else 0
+
+
+def show_run(run: evals.Run, label: str, find: bool) -> None:
+    passed = sum(g.passed for g in run.grades)
+    text = f"    {label:<10} {passed} of {len(run.grades)} passed  {run.seconds:.0f} s"
+    text += f"  {run.tokens:,} tokens" if run.tokens else ""
+    if find and run.side != "without_skill":
+        text += "  loaded the skill" if run.loaded else "  DID NOT LOAD THE SKILL"
+    print(("\r" if sys.stdout.isatty() else "") + clean(text), flush=True)
+    if run.note:
+        print(clean(f"      {run.note}"))
+    for grade in run.grades:
+        if not grade.passed or grade.doubtful:
+            print(clean(f"      {'ok    ' if grade.passed else 'FAILED'} {grade.text}"))
+            print(clean(f"             {grade.evidence[:400]}"))
+            if grade.doubtful:
+                print("             (check this yourself: the grader's quote is not in the result)")
+
+
+def show_benchmark(work: evals.Evaluation, args) -> None:
+    summary = work.benchmark()["run_summary"]
+    if summary:
+        new, old, delta = summary["with_skill"], summary[work.other], summary["delta"]
+        print(f"\n  {'':<12} {'with':>10} {SIDE[work.other]:>10} {'difference':>12}")
+        rates = [f"{side['pass_rate']['mean']:.0%}" for side in (new, old)]
+        change = f"{delta['pass_rate'] * 100:+.0f} points"
+        print(f"  {'passed':<12} {rates[0]:>10} {rates[1]:>10} {change:>12}")
+        print(f"  {'seconds':<12} {new['time_seconds']['mean']:>10,.1f} {old['time_seconds']['mean']:>10,.1f} {delta['time_seconds']:>+12,.1f}")
+        if new["tokens"]["mean"] or old["tokens"]["mean"]:
+            print(f"  {'tokens':<12} {new['tokens']['mean']:>10,.0f} {old['tokens']['mean']:>10,.0f} {delta['tokens']:>+12,.0f}")
+        always, never = work.telling()
+        for title, items in (
+            ("Always passed on both sides, so these do not show what the skill adds:", always),
+            ("Never passed on either side. Are they clear, and possible?", never),
+        ):
+            if items:
+                print(f"\n  {title}")
+                for case, text in items:
+                    print(clean(f"  - {case}: {text}"))
+    if args.find:
+        runs = [r for r in work.runs if r.side == "with_skill"]
+        if missed := sum(not r.loaded for r in runs):
+            print(f"\n  The model did not load the skill in {missed} of {len(runs)} runs. Make its description clearer.")
+    if args.times == 1 and summary:
+        print("\n  Each task was done once, so small differences can be chance. Use --times 3 to be more certain.")
+    print(clean(f"\n  Saved in {work.folder}"))
 
 
 def cmd_tools(args) -> int:

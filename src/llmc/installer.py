@@ -23,6 +23,9 @@ from .errors import LlmcError
 from .store import _write
 
 WEB, GIT, OUTLOOK = "mcp/browser_server.py", "mcp/git_server.py", "mcp/outlook_server.py"
+PLSQL_EVALS = tuple(
+    f"skills/plsql-tests/evals/{name}" for name in ("evals.json", "files/shipping_api.sql", "files/audit_api.sql")
+)
 
 # What each agent needs besides its own file.
 AGENTS: dict[str, tuple[str, ...]] = {
@@ -50,7 +53,7 @@ AGENTS: dict[str, tuple[str, ...]] = {
     "outlook-calendar": (OUTLOOK,),
     "outlook-sender": (OUTLOOK,),
     "outlook-writer": (OUTLOOK,),
-    "plsql-tester": ("skills/plsql-tests/SKILL.md", "tools/plsql_test_tool.py"),
+    "plsql-tester": ("skills/plsql-tests/SKILL.md", *PLSQL_EVALS, "tools/plsql_test_tool.py"),
     "release": ("skills/release/SKILL.md", "skills/flexdeploy/SKILL.md", GIT, WEB),
     "reviewer": (),
     "servicenow": ("skills/servicenow/SKILL.md", WEB),
