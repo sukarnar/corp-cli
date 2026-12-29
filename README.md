@@ -581,6 +581,8 @@ In `llmc gui`, choose **Agents** on the left. The page lists all your agents wit
 - **It says why an agent does not work**, for example because a tool is not set up or its folder does not exist, and which file is used if two agents have the same name.
 - **Edit** also works for agents in a project's `.llmc/agents/`, but not for those from IT. It changes only the lines you changed, so `llmc add --update` still works.
 - **Remove** keeps the file as `NAME.md.old`. It warns you if a schedule uses the agent.
+- **Ready-made agents** lists the examples. **Install** and **Update** do the same as [`llmc add`](#install-and-update-ready-made-agents), and then show what is left to do, with the section for `config.toml` to copy. **Set up** shows that again.
+- **Tests** holds the [saved questions](#test-an-agent) for an agent and runs them.
 - Opening the page also reads agent and skill files that you copied or changed by hand, without a restart. If anything changed, tools you allowed for the session ask again. Changes to `config.toml` still need a restart.
 
 ### Install and update ready-made agents
@@ -1101,6 +1103,7 @@ llmc test documents -m NEW-MODEL --show
 - A model does not always answer the same. `--times 3` asks each question three times, and every answer must pass.
 - **The tools really run**, so ask questions that only look something up. Nobody is asked for approval: tools that need it are refused, unless you name them with `--allow`. Tools that need your yes every time are always refused.
 - It checks words, not meaning. "Not 90 days" also contains "90 days", so read the answers once with `--show` when you write a test.
+- **In the GUI,** choose **Agents**, then **Tests** at an agent. There you can write, change, run and remove tests; it is the same file. **Save as test** under a question in a chat makes a test from it: select the words of the answer that matter. The agent uses the model chosen in the GUI, unless it has its own, and shares servers such as the database and the browser with your open chat, so a test can change what is connected or open there. A change made there rewrites only that one question, without the comments inside it.
 - The answers are not saved, only which tests passed. Tool calls and tokens are recorded as usual.
 - The exit code is 0 if everything passed and 1 if not. A project can have tests in `.llmc/tests/`; your own file for the same agent wins.
 

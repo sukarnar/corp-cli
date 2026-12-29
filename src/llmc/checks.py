@@ -14,10 +14,11 @@ import json
 import re
 import time
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import agent, skills, store, usage
+from . import agent, skills, store, symbols, usage
 from .agents import Agent
 from .client import Client
 from .errors import AuthError, ConfigError, ConnectError, LlmcError, TLSError
@@ -113,18 +114,22 @@ def load(name: str) -> tuple[Path, list[Test]]:
     if not path:
         raise ConfigError(f"there are no tests for {name!r}", f"Make a file for them with: llmc test {name} --init")
     try:
-        data = tomllib.loads(read_text(path.read_bytes(), str(path)))
-        return path, _tests(data)
+        return path, parse(read_text(path.read_bytes(), str(path)))
     except OSError as e:
         raise LlmcError(f"cannot read {path}: {e.strerror or e}") from None
     except ValueError as e:  # also what tomllib raises
         raise ConfigError(f"{path}: {e}") from None
 
 
-def _tests(data: dict) -> list[Test]:
+def parse(text: str) -> list[Test]:
+    """The questions in the text of a file. Raises ValueError if it is not valid."""
+    data = tomllib.loads(text)
     if unknown := data.keys() - {"test"}:
         raise ValueError(f"unknown setting {', '.join(sorted(unknown))}; each question starts with [[test]]")
-    items = data.get("test")
+    return build(data.get("test"))
+
+
+def build(items: object) -> list[Test]:
     if not isinstance(items, list) or not items or not all(isinstance(item, dict) for item in items):
         raise ValueError("each question starts with [[test]]")
     found: dict[str, Test] = {}
@@ -239,8 +244,8 @@ def nobody(*_) -> str:
     return "nobody"
 
 
-def attempt(client: Client, model: str, persona: Agent, box: Toolbox, test: Test, **options) -> Try:
-    """Ask once, in a new conversation."""
+def attempt(client: Client, model: str, persona: Agent, box: Toolbox, test: Test, tick: Callable | None = None, **options) -> Try:
+    """Ask once, in a new conversation. tick: called at least about once a second; it may raise to stop."""
     messages = [*agent.system_messages(box.cfg, box, persona), {"role": "user", "content": test.ask}]
     calls: list[tuple[str, str, str]] = []
     trouble = []
@@ -251,6 +256,8 @@ def attempt(client: Client, model: str, persona: Agent, box: Toolbox, test: Test
 
     try:
         for kind, value in agent.turn(client, model, messages, box, **options):
+            if tick:
+                tick()
             if kind == "tool_done":
                 done(value)
             elif kind == "helper" and value[1] == "tool_done":
@@ -266,6 +273,7 @@ def attempt(client: Client, model: str, persona: Agent, box: Toolbox, test: Test
     answer = messages[-1]["content"] if messages[-1]["role"] == "assistant" else ""
     if not answer.strip():
         return Try(["it gave no answer"], "", calls)
+    answer = "".join(value for _, value in symbols.readable([("text", answer)]))  # as everywhere else
     return Try(trouble + problems(test, answer, calls), answer, calls)
 
 

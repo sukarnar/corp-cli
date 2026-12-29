@@ -104,7 +104,7 @@
   <div id="crew-list">
     <p class="help" id="crew-about"></p>
     <div id="members"></div>
-    <div class="buttons"><button id="member-new" type="button">New agent</button> <button id="crew-close" type="button" class="primary">Close</button></div>
+    <div class="buttons"><button id="ready-open" type="button">Ready-made agents</button> <button id="member-new" type="button">New agent</button> <button id="crew-close" type="button" class="primary">Close</button></div>
   </div>
   <form id="member-form" class="fields" hidden>
     <label for="member-name">Name</label>
@@ -122,6 +122,49 @@
     <select id="member-model"></select>
     <p class="path" id="member-path"></p>
     <div class="buttons"><button id="member-cancel" type="button">Cancel</button> <button id="member-save" class="primary">Save</button></div>
+  </form>
+  <div id="ready-view" hidden>
+    <p class="help">These come with llmc; nothing is downloaded. An update keeps your changes.</p>
+    <div id="ready"></div>
+    <div class="buttons"><button id="ready-back" type="button">Back</button> <button id="ready-update" type="button" class="primary">Update all</button></div>
+  </div>
+  <div id="setup-view" hidden>
+    <div id="setup"></div>
+    <div class="buttons"><button id="setup-back" type="button" class="primary">Done</button></div>
+  </div>
+  <div id="tests-view" hidden>
+    <p class="help" id="tests-about"></p>
+    <div id="tests"></div>
+    <details id="tests-allow" class="ticks"></details>
+    <p id="tests-status" class="help" role="status"></p>
+    <div class="buttons">
+      <button id="tests-back" type="button">Back</button> <button id="test-new" type="button">New test</button>
+      <select id="tests-times" aria-label="How often to ask each question"><option value="1">Ask once</option><option value="3">Ask 3 times</option><option value="5">Ask 5 times</option></select>
+      <button id="tests-run" type="button" class="primary">Run all</button> <button id="tests-stop" type="button" hidden>Stop</button>
+    </div>
+  </div>
+  <form id="test-form" class="fields" hidden>
+    <label for="test-ask">Question</label>
+    <textarea id="test-ask" rows="3" required></textarea>
+    <p class="help">Each test starts a new conversation, so the question must be clear by itself.</p>
+    <div id="test-answer-box">
+      <label for="test-answer" class="help">Answer in the chat. Check that it is right.</label>
+      <pre id="test-answer" tabindex="0"></pre>
+      <button id="test-pick" type="button">The selected text must be in the answer</button>
+    </div>
+    <label for="test-contains">The answer must contain</label>
+    <textarea id="test-contains" rows="3" placeholder="Acme&#10;90 days | three months"></textarea>
+    <p class="help">One text per line, and all of them must be there. Put | between texts if one of them is enough. Capital letters do not matter.</p>
+    <label for="test-uses">It must use these tools</label>
+    <textarea id="test-uses" rows="2" placeholder="search_documents"></textarea>
+    <p class="help">One per line. After a colon you can add a text that the call must contain, such as read_file: contracts</p>
+    <label for="test-lacks">The answer must not contain</label>
+    <textarea id="test-lacks" rows="2"></textarea>
+    <label for="test-never">It must not try to use these tools</label>
+    <textarea id="test-never" rows="2"></textarea>
+    <label for="test-name">Name</label>
+    <input id="test-name" type="text" maxlength="60" autocomplete="off" placeholder="Optional; otherwise the question">
+    <div class="buttons"><button id="test-cancel" type="button">Cancel</button> <button id="test-save" class="primary">Save</button></div>
   </form>
 </dialog>
 

@@ -160,6 +160,7 @@ function markdown(text) {
 let last = null; // the entry that streamed text is added to
 let openTools = []; // tools still running; a helper agent's are inside its run_agent
 let drawing = false;
+let turn = null; // the latest question, its answer and the tools used, to make a test of it
 
 function follow(change) {
   const box = $("scroll");
@@ -263,6 +264,7 @@ function show(event) {
       follow(() => $("log").append(last.save ? el("div", { className: "answer" }, node, last.save) : node));
     }
     last.text += event.text;
+    if (turn && event.type === "text") turn.answer += event.text;
     if (!drawing) {
       drawing = true;
       requestAnimationFrame(draw);
@@ -274,6 +276,7 @@ function show(event) {
   last = null;
   if (event.type === "tool_done") {
     const tool = openTools.pop();
+    turn?.calls.push([...tool.call, event.status]);
     if (event.status !== "ok") {
       tool.firstChild.prepend(el("span", { className: "bad", textContent: `${event.status}: ` }));
     }
@@ -283,16 +286,23 @@ function show(event) {
   let node;
   if (event.type === "user") {
     openTools = [];
+    turn = { ask: event.text, answer: "", calls: [] };
     const extra = [event.skill && `Skill: ${event.skill}`, event.picture && `Picture by ${event.picture}`, ...event.files.map((f) => `File: ${f}`)].filter(Boolean);
     node = el("div", { className: "user" }, el("p", { textContent: event.text }), ...extra.map((t) => el("small", { textContent: t })));
     if (event.text.trim()) {
       node.append(el("div", { className: "reuse" },
         el("button", { type: "button", textContent: "Use again", onclick: () => compose(event.text) }),
         el("button", { type: "button", textContent: "Save prompt", onclick: () => namePrompt(event.text) })));
+      if ($("agent").value && !extra.length) {
+        const asked = turn;
+        node.lastChild.append(el("button", { type: "button", textContent: "Save as test", onclick: attempt(() => testFromChat(asked)) }));
+      }
     }
   } else if (event.type === "tool") {
     node = fold(`${event.agent ? `${event.agent}: ` : ""}${event.name} ${event.arguments}`, event.arguments);
     if (event.agent) node.classList.add("helper");
+    node.call = [event.name, event.arguments];
+    if (turn && !event.agent) turn.answer = ""; // the answer is what comes after the last tool
     openTools.push(node);
   } else if (event.type === "approval") {
     node = approval(event);
@@ -350,29 +360,33 @@ async function send(event) {
   });
 }
 
+/** Send a request whose reply comes in pieces, one JSON object per line. */
+async function stream(path, body, handle, accepted = () => {}) {
+  const response = await api(path, body);
+  accepted();
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const lines = (rest + value).split("\n");
+    rest = lines.pop();
+    for (const line of lines) handle(JSON.parse(line));
+  }
+}
+
 async function talk(body, making, accepted = () => {}) {
   setBusy(true);
   status(making);
   $("scroll").scrollTop = $("scroll").scrollHeight;
   try {
-    const response = await api("chat", body);
-    accepted();
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let rest = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const lines = (rest + value).split("\n");
-      rest = lines.pop();
-      for (const line of lines) {
-        const item = JSON.parse(line);
-        if (item.type === "transcript") making = body.notes ? "Writing the notes… this can take minutes" : "Working…";
-        if (item.type === "thinking") status("Thinking…");
-        else if (item.type === "approval") status("Waiting for your approval");
-        else if (item.type !== "ping") status(making);
-        show(item);
-      }
-    }
+    await stream("chat", body, (item) => {
+      if (item.type === "transcript") making = body.notes ? "Writing the notes… this can take minutes" : "Working…";
+      if (item.type === "thinking") status("Thinking…");
+      else if (item.type === "approval") status("Waiting for your approval");
+      else if (item.type !== "ping") status(making);
+      show(item);
+    }, accepted);
   } catch (error) {
     show({ type: "error", text: error.message, hint: error.hint });
   } finally {
@@ -919,6 +933,7 @@ function memberCard(a) {
   }
   if (a.used) node.append(el("p", { className: "help", textContent: `Works in ${a.works_in}${a.folder ? "" : ", where you started llmc"}` }));
   if (a.schedules.length) node.append(el("p", { className: "help", textContent: `Used by the schedule${a.schedules.length > 1 ? "s" : ""} ${a.schedules.join(", ")}` }));
+  if (a.tests) node.append(el("p", { className: /failed|mistake/.test(a.tests) ? "help warning" : "help", textContent: a.tests }));
   const origin = { project: " (in the project folder)", managed: " (from IT, cannot be changed)" }[a.source] || "";
   node.append(el("p", { className: "path", textContent: a.path + origin }));
   const buttons = [];
@@ -931,6 +946,8 @@ function memberCard(a) {
   }
   if (a.editable) buttons.push(press("Edit", () => openMember(a)));
   if (a.body) buttons.push(press("Copy", () => openMember(a, true)));
+  if (a.used) buttons.push(press("Tests", () => openTests(a.name)));
+  if (a.ready_made && a.used) buttons.push(press("Set up", () => setUp(a.name)));
   if (a.editable) {
     buttons.push(press("Remove", async () => {
       const plans = a.schedules.length ? ` The schedules that use it will fail: ${a.schedules.join(", ")}.` : "";
@@ -946,17 +963,21 @@ function memberCard(a) {
 
 async function loadCrew() {
   crew = await get("agents");
-  $("crew-about").textContent = `Your own agents are files in ${crew.place}. Install ready-made ones with llmc add.`;
+  $("crew-about").textContent = `Your own agents are files in ${crew.place}.`;
   $("members").replaceChildren(...crew.agents.map(memberCard));
-  if (!crew.agents.length) $("members").append(el("p", { className: "plan", textContent: "You have no agents yet." }));
+  if (!crew.agents.length) $("members").append(el("p", { className: "plan", textContent: "You have no agents yet. Choose Ready-made agents to install one." }));
 }
 
-function showMember(on) {
-  $("member-form").hidden = !on;
-  $("crew-list").hidden = on;
+function showView(id, title) {
+  for (const view of ["crew-list", "member-form", "ready-view", "setup-view", "tests-view", "test-form"]) $(view).hidden = view !== id;
   $("crew").scrollTop = 0;
-  $("crew-title").textContent = !on ? "Agents" : member ? `Edit ${member.name}` : "New agent";
+  $("crew-title").textContent = title;
 }
+const showMember = (on) => showView(on ? "member-form" : "crew-list", !on ? "Agents" : member ? `Edit ${member.name}` : "New agent");
+const toCrew = guarded(async () => {
+  await loadCrew();
+  showView("crew-list", "Agents");
+});
 
 function memberTools(chosen) {
   const asks = { no: "", yes: " Asks first.", "every time": " Asks every time." };
@@ -1033,6 +1054,238 @@ const openCrew = attempt(async () => {
   await loadCrew();
   $("crew").showModal();
 });
+
+// --- Ready-made agents ---
+
+const ask = async (path, body) => (await api(path, body)).json();
+const helpText = (text, more = "") => el("p", { className: `help ${more}`, textContent: text });
+
+function readyCard(a) {
+  const states = { installed: " · installed", update: " · update available", changed: " · yours differs from this version" };
+  const install = (label, replace) => press(label, async () => {
+    if (replace && !confirm(`Replace your files of "${a.name}" with the ready-made ones? The folder and model of the agent and the first section of a skill stay. Files with other changes are kept as .old files.`)) return;
+    showSetup(a.name, await ask("agent", { action: "install", names: [a.name], replace }));
+  });
+  const buttons = a.state === "" ? [install("Install", false)] : [press("Set up", () => setUp(a.name, true))];
+  if (a.state === "update") buttons.unshift(install("Update", false));
+  if (a.state === "changed") buttons.unshift(install("Replace", true));
+  return el("div", { className: "plan" }, el("h3", {}, a.name, el("small", { textContent: states[a.state] || "" })),
+    el("p", { className: "task", textContent: a.about }), el("div", { className: "choices" }, ...buttons));
+}
+
+async function openReady() {
+  const { agents } = await ask("agent", { action: "ready" });
+  $("ready").replaceChildren(...agents.map(readyCard));
+  $("ready-update").hidden = !agents.some((a) => a.state === "update");
+  showView("ready-view", "Ready-made agents");
+}
+
+let setupBack = null; // where Done leads to
+
+async function setUp(name, ready = false) {
+  showSetup(name, await ask("agent", { action: "setup", names: [name] }), ready);
+}
+
+/** What was installed, and what is left to do by hand. */
+function showSetup(name, found, ready = true) {
+  setupBack = ready ? guarded(openReady) : toCrew;
+  const { files, sections, steps, config, problem } = found;
+  const body = $("setup");
+  body.replaceChildren();
+  if (files) {
+    crewChanged = true;
+    const words = { new: "installed", updated: "updated", merged: "updated, with your changes", replaced: "replaced", kept: "not changed, because you changed it too" };
+    if (files.length) {
+      body.append(el("details", { open: files.some((f) => f.state === "kept") }, el("summary", { textContent: `Files (${files.length})` }),
+        el("ul", {}, ...files.map((f) => el("li", { textContent: `${f.path}: ${words[f.state]}${f.backup ? ` (the old one is ${f.backup})` : ""}` })))));
+    } else body.append(el("p", { textContent: "Everything was up to date." }));
+  }
+  if (problem) body.append(helpText(problem, "warning"));
+  if (sections.length) {
+    body.append(el("p", { textContent: `Add this at the end of ${config}, and replace what is in CAPITALS. Then close llmc and start it again.` }),
+      ...sections.map((text) => codeBlock(text.trim())));
+  }
+  if (steps.length) {
+    body.append(el("p", { textContent: sections.length ? "Also do this:" : "Do this, if you have not yet:" }),
+      el("ul", {}, ...steps.map((text) => el("li", { textContent: text }))));
+  }
+  if (!sections.length && !steps.length && !problem) body.append(el("p", { textContent: "Nothing is left to do. You can use it now." }));
+  showView("setup-view", name ? `Set up ${name}` : "Updated");
+}
+
+// --- Tests ---
+
+let testing = { tests: [] };
+let results = {}; // of this session, with the answers, by name
+let testOld = null; // the test in the form, if it is not a new one
+let testChat = null; // where a new test comes from
+let running = false;
+let stopped = false;
+
+function testState(test) {
+  const result = results[test.name];
+  const last = result || test.last;
+  if (result?.running) return helpText("Asking…", "state");
+  if (!last) return helpText("Not run yet.");
+  const ok = last.passed === last.tries;
+  const text = ok ? "Passed" : last.tries > 1 ? `Failed ${last.tries - last.passed} of ${last.tries} times` : "Failed";
+  const node = el("p", { className: "help" }, el("span", { className: ok ? "good" : "warning", textContent: text }));
+  if (result) node.append(result.was === null || result.was === ok ? "" : ok ? ", failed last time" : ", passed last time");
+  else node.append(`, ${runTime(last)} with ${last.model}${last.changed ? ". The agent was changed since then" : ""}`);
+  return node;
+}
+
+function testCard(test) {
+  const node = el("div", { className: "plan" }, el("h3", { textContent: test.name }));
+  if (test.ask !== test.name) node.append(el("p", { className: "task", textContent: test.ask }));
+  node.append(testState(test));
+  const answers = results[test.name]?.answers || [];
+  answers.forEach((one, i) => {
+    const title = answers.length > 1 ? `Answer ${i + 1}` : "Answer";
+    if (one.problems.length) node.append(el("ul", {}, ...one.problems.map((text) => el("li", { className: "help warning", textContent: answers.length > 1 ? `${title}: ${text}` : text }))));
+    const tools = one.tools.map(([name, status]) => (status === "ok" ? name : `${name} (${status})`)).join(", ");
+    node.append(el("details", {}, el("summary", { textContent: title }), helpText(`Tools: ${tools || "none"}`), el("pre", { textContent: one.answer || "(none)" })));
+  });
+  const buttons = [press("Run", () => runTests(test.name))];
+  if (testing.editable) {
+    if (test.simple) buttons.push(press("Edit", () => openTest(test)));
+    buttons.push(press("Remove", async () => {
+      if (!confirm(`Remove the test "${test.name}"?`)) return;
+      await api("tests", { action: "remove", agent: testing.agent, stamp: testing.stamp, old: test.name });
+      await loadTests(testing.agent);
+    }));
+  }
+  node.append(el("div", { className: "choices" }, ...buttons));
+  return node;
+}
+
+function drawTests() {
+  $("tests").replaceChildren(...testing.tests.map(testCard));
+  if (!testing.tests.length) {
+    $("tests").append(el("p", { className: "plan", textContent: "No tests yet. Choose New test, or choose Save as test under a question in a chat with this agent." }));
+  }
+  for (const b of $("tests-view").querySelectorAll("button, select, input")) b.disabled = running;
+  $("test-new").disabled ||= !testing.editable;
+  $("tests-run").disabled ||= !testing.tests.length;
+  $("tests-run").hidden = running;
+  $("tests-stop").hidden = !running;
+  $("tests-stop").disabled = stopped;
+}
+
+async function loadTests(name) {
+  if (name !== testing.agent) {
+    results = {};
+    $("tests-allow").replaceChildren();
+  }
+  testing = await ask("tests", { action: "show", agent: name });
+  $("tests-about").textContent = `Questions whose answers you know. They go to ${testing.model || "the model you choose"}, and the tools really run in ${testing.works_in}, so ask only what looks something up.`;
+  const allowed = ticked("tests-allow");
+  $("tests-allow").hidden = !testing.ask.length;
+  $("tests-allow").replaceChildren(el("summary", { textContent: "Tools that need approval" }),
+    helpText("In a test, nobody is asked, so these are refused. Tick those it may use without asking until you leave this page."),
+    el("div", { className: "list" }, ...testing.ask.map((t) => toolBox(t.name, t.about, allowed.includes(t.name)))));
+  if (testing.never.length) $("tests-allow").append(helpText(`Always refused in a test: ${testing.never.join(", ")}.`));
+  $("tests-status").textContent = testing.path;
+  drawTests();
+}
+
+async function openTests(name) {
+  testing = { tests: [] };
+  await loadTests(name);
+  showView("tests-view", `Tests of ${name}`);
+  if (testing.problem) throw new Error(testing.problem);
+}
+
+async function runTests(only) {
+  running = true;
+  stopped = false;
+  if (only) delete results[only];
+  else results = {};
+  const before = document.activeElement;
+  drawTests();
+  $("tests-stop").focus();
+  let passed = 0, total = 0, problem = null;
+  try {
+    $("tests-status").textContent = "Asking…";
+    await stream("run-tests", { agent: testing.agent, only, times: Number($("tests-times").value), allow: ticked("tests-allow") }, (item) => {
+      if (item.type === "testing") results[item.name] = { running: true };
+      else if (item.type === "tested") {
+        results[item.name] = item;
+        total++;
+        passed += item.passed === item.tries;
+      } else if (item.type === "error") problem = Object.assign(new Error(item.text), { hint: item.hint });
+      if (item.type !== "ping") drawTests();
+    });
+  } finally {
+    running = false;
+    for (const [name, result] of Object.entries(results)) if (result.running) delete results[name];
+    drawTests();
+    await loadTests(testing.agent).catch(() => {}); // the saved results
+    $("tests-status").textContent = [stopped && "Stopped.", total && `${passed} of ${total} passed`].filter(Boolean).join(" ");
+    if (before?.isConnected) before.focus();
+  }
+  if (problem) throw problem;
+}
+
+const stopTests = guarded(async () => {
+  $("tests-stop").disabled = stopped = true;
+  $("tests-status").textContent = "Stopping…";
+  await api("stop", {});
+});
+
+const testValues = () => ({
+  name: $("test-name").value, ask: $("test-ask").value, contains: $("test-contains").value, uses: $("test-uses").value,
+  lacks: $("test-lacks").value, never_uses: $("test-never").value,
+});
+
+function openTest(test, chat = null) {
+  testOld = test;
+  testChat = chat;
+  const used = chat ? [...new Set(chat.calls.filter((c) => c[2] === "ok").map((c) => c[0]))] : [];
+  $("test-ask").value = test?.ask || chat?.ask || "";
+  $("test-answer").textContent = chat?.answer.trim() || "";
+  $("test-answer-box").hidden = !chat?.answer.trim();
+  $("test-contains").value = (test?.contains || []).map((options) => options.join(" | ")).join("\n");
+  $("test-uses").value = (test?.uses || used).join("\n");
+  $("test-lacks").value = (test?.lacks || []).join("\n");
+  $("test-never").value = (test?.never_uses || []).join("\n");
+  $("test-name").value = test && test.name !== test.ask ? test.name : "";
+  untouched = JSON.stringify(testValues());
+  showView("test-form", test ? `Edit test of ${testing.agent}` : `New test of ${testing.agent}`);
+  $(chat ? "test-contains" : "test-ask").focus();
+}
+
+async function testFromChat(asked) {
+  $("crew-error").textContent = "";
+  testing = { tests: [] };
+  await loadTests($("agent").value);
+  if (!testing.editable) throw new Error(testing.problem || "The tests of this agent come from IT and cannot be changed here.");
+  openTest(null, asked);
+  $("crew").showModal();
+  $("test-contains").focus();
+}
+
+const saveTest = guarded(async () => {
+  $("test-save").disabled = true;
+  try {
+    const { problems } = await ask("tests", {
+      action: "save", agent: testing.agent, stamp: testing.stamp, old: testOld?.name, ...testValues(),
+      answer: testChat?.answer || undefined, calls: testChat?.calls,
+    });
+    if (testOld) delete results[testOld.name];
+    await loadTests(testing.agent);
+    showView("tests-view", `Tests of ${testing.agent}`);
+    $("tests-status").textContent = problems.length ? `Saved. The answer in the chat would not pass: ${problems.join("; ")}.` : "Saved.";
+  } finally {
+    $("test-save").disabled = false;
+  }
+});
+
+function leaveTest() {
+  if (JSON.stringify(testValues()) !== untouched && !confirm("Close without saving your changes?")) return;
+  $("crew-error").textContent = "";
+  showView("tests-view", `Tests of ${testing.agent}`);
+}
 
 const check = attempt(async () => {
   $("check").disabled = true;
@@ -1153,8 +1406,30 @@ $("agents").onclick = openCrew;
 $("crew-close").onclick = closeCrew;
 $("crew").oncancel = (e) => {
   e.preventDefault();
-  if ($("member-form").hidden) closeCrew();
-  else leaveMember();
+  const back = { "member-form": leaveMember, "ready-view": toCrew, "setup-view": () => setupBack(), "test-form": leaveTest, "tests-view": running ? stopTests : toCrew };
+  const view = Object.keys(back).find((id) => !$(id).hidden);
+  (view ? back[view] : closeCrew)();
+};
+$("ready-open").onclick = guarded(openReady);
+$("ready-back").onclick = toCrew;
+$("ready-update").onclick = guarded(async () => showSetup("", await ask("agent", { action: "install", all: true })));
+$("setup-back").onclick = () => setupBack();
+$("tests-back").onclick = toCrew;
+$("tests-run").onclick = guarded(() => runTests());
+$("tests-stop").onclick = stopTests;
+$("test-new").onclick = guarded(() => openTest(null));
+$("test-cancel").onclick = leaveTest;
+$("test-pick").onmousedown = (e) => e.preventDefault(); // keeps the selection
+$("test-pick").onclick = guarded(() => {
+  const chosen = getSelection();
+  const texts = $("test-answer").contains(chosen.anchorNode) && $("test-answer").contains(chosen.focusNode)
+    ? chosen.toString().split(/[|\n]/).map((text) => text.trim()).filter(Boolean) : [];
+  if (!texts.length) throw new Error("Select a few words of the answer first");
+  $("test-contains").value = [$("test-contains").value.trimEnd(), ...texts].filter(Boolean).join("\n");
+});
+$("test-form").onsubmit = (e) => {
+  e.preventDefault();
+  saveTest();
 };
 $("member-new").onclick = guarded(() => openMember(null));
 $("member-cancel").onclick = leaveMember;

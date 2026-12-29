@@ -10,10 +10,11 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import agents, installer, schedule, skills, store
+from . import agents, checks, config, installer, schedule, skills, store
 from .errors import LlmcError
 from .text import read_text
 from .tools import Toolbox
@@ -74,8 +75,32 @@ def rewrite(old: str | None, name: str, wanted: dict) -> str:
     return "\n".join(["---", *header, "---", rest])
 
 
-def _stamp(data: bytes) -> str:
+def stamp(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _names(body: dict) -> list[str]:
+    names = body.get("names")
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+        raise LlmcError("wrong format")
+    return names
+
+
+def _tested(name: str) -> str:
+    """What is known about the tests of an agent, in a few words."""
+    if name not in checks.available():
+        return ""
+    try:
+        path, tests = checks.load(name)
+    except LlmcError:
+        return "The file with its tests has a mistake"
+    known = checks.past(name, path)
+    last = [known[test.name] for test in tests if test.name in known]
+    count = f"{len(tests)} test{'s' if len(tests) > 1 else ''}"
+    if not last:
+        return f"{count}, not run yet"
+    failed = sum(p.passed < p.tries for p in last)
+    return f"{count}, {f'{failed} failed' if failed else 'passed' if len(last) == len(tests) else f'{len(last)} passed'} last time"
 
 
 # --- the page -----------------------------------------------------------------------
@@ -111,6 +136,7 @@ class Editor:
         entry = {
             "name": name, "source": source, "path": str(path), "about": "", "tools": [], "model": "", "folder": "", "works_in": "",
             "body": "", "stamp": "", "used": False, "replaced_by": "", "problem": "", "schedules": [],
+            "tests": "", "ready_made": source == "user" and name in installer.AGENTS and path == installer.home() / "agents" / f"{name}.md",
             "editable": source != "managed" and isinstance(item, agents.Agent),
         }  # fmt: skip
         if not isinstance(item, agents.Agent):
@@ -122,11 +148,11 @@ class Editor:
             return entry | {"problem": str(e), "editable": False}
         entry |= {
             "about": item.description, "tools": list(item.tools), "model": item.model or "", "folder": fields.get("folder", ""),
-            "works_in": str(item.folder or self.start), "body": body, "stamp": _stamp(data), "used": crew[name] is item,
+            "works_in": str(item.folder or self.start), "body": body, "stamp": stamp(data), "used": crew[name] is item,
         }  # fmt: skip
         if not entry["used"]:
             return entry | {"replaced_by": crew[name].source}
-        entry["schedules"] = plans.get(name, [])
+        entry |= {"schedules": plans.get(name, []), "tests": _tested(name)}
         try:
             self._toolbox(item, crew)
         except LlmcError as e:
@@ -135,7 +161,7 @@ class Editor:
             missing = [t for t in item.tools if t not in known and not (servers and t.startswith(servers))]
             entry["problem"] = str(e) if not missing else (
                 f"it needs {', '.join(missing)}. Set this up in config.toml and restart llmc"
-                + (f". The section to add is printed by: llmc add {name}" if name in installer.AGENTS else ", or untick it under Edit")
+                + (". Choose Set up to see what to add" if entry["ready_made"] else ", or untick it under Edit")
             )
         return entry
 
@@ -159,22 +185,45 @@ class Editor:
         action = body.get("action")
         if action == "reload":  # files may have changed since llmc was started
             return {"changed": self.session.refresh()}
+        if action == "ready":
+            return {"agents": [{"name": n, "state": state, "about": about} for n, state, about in installer.status()]}
+        if action == "setup":
+            return self._missing(_names(body))
+        done = {}
         with self.session.idle():
-            if action == "save":
+            if action == "install":
+                done = self._install(body)
+            elif action == "save":
                 self._save(body)
             elif action == "remove":
                 path = self._find(body)[1]
-                self._change(lambda: os.replace(path, _free(path)), path)
+                change(lambda: os.replace(path, free(path)), path)
             else:
                 raise LlmcError("unknown action")
         self.session.refresh()
-        return {}
+        return done
+
+    def _install(self, body: dict) -> dict:
+        names = installer.installed() if body.get("all") else _names(body)
+        if body.get("replace") and len(names) != 1:
+            raise LlmcError("wrong format")
+        results = installer.install(names, bool(body.get("replace")))
+        files = [{"path": str(r.path), "state": r.state, "backup": r.backup.name if r.backup else ""} for r in results if r.state != "same"]
+        try:
+            return {"files": files} | self._missing(names)
+        except LlmcError as e:  # the files are there all the same
+            return {"files": files, "sections": [], "steps": [], "config": str(config.user_path()), "problem": str(e)}
+
+    @staticmethod
+    def _missing(names: list[str]) -> dict:
+        sections, steps = installer.missing(names)
+        return {"sections": sections, "steps": steps, "config": str(config.user_path()), "problem": ""}
 
     def _find(self, body: dict) -> tuple[str, Path, agents.Agent]:
         """The listed file that a request means, if nobody changed it meanwhile."""
         for source, path, _, item in agents.everything(self.start):
             if str(path) == body.get("path") and source != "managed" and isinstance(item, agents.Agent):
-                if _stamp(path.read_bytes()) != body.get("stamp"):
+                if stamp(path.read_bytes()) != body.get("stamp"):
                     raise LlmcError(f"{path.name} was changed meanwhile", "Close the form and open it again to see the new text.")
                 return source, path, item
         raise LlmcError("this agent file no longer exists or cannot be changed here")
@@ -218,17 +267,17 @@ class Editor:
             raise LlmcError("these settings cannot be stored in an agent file", "Leave out quotes at the start and end of a text.")
         if made.folder and not made.folder.is_dir():
             raise LlmcError(f"the folder {made.folder} does not exist")
-        self._change(lambda: store._write(path, text.replace("\n", "\r\n") if b"\r\n" in raw else text), path)
-
-    @staticmethod
-    def _change(action, path: Path) -> None:
-        try:
-            action()
-        except OSError as e:
-            raise LlmcError(f"cannot change {path}: {e.strerror or e}") from None
+        change(lambda: store._write(path, text.replace("\n", "\r\n") if b"\r\n" in raw else text), path)
 
 
-def _free(path: Path) -> Path:
+def change(action: Callable[[], object], path: Path) -> None:
+    try:
+        action()
+    except OSError as e:
+        raise LlmcError(f"cannot change {path}: {e.strerror or e}") from None
+
+
+def free(path: Path) -> Path:
     """A name for a removed file, which llmc does not read."""
     number = 1
     while (target := path.with_name(f"{path.name}.old{number if number > 1 else ''}")).exists():

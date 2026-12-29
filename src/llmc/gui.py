@@ -28,6 +28,7 @@ from .errors import LlmcError
 from .mcp import Hub
 from .planner import Planner
 from .skills import Skill, get
+from .tester import Tester
 from .tools import Toolbox
 
 WEB = Path(__file__).parent / "web"
@@ -85,6 +86,8 @@ class Session:
         self.hub = hub
         self.planner = planner or Planner(cfg, skills, hub)
         self.editor = Editor(self)
+        self.tester = Tester(self)
+        self.trial: Toolbox | None = None  # of the agent being tested
         self.cfg = cfg
         self.skills = skills
         self.options = options
@@ -348,7 +351,8 @@ class Session:
         if self.busy.locked():
             self.stopping.set()
             self.answered.set()
-            self.box.cancel()
+            for box in filter(None, (self.box, self.trial)):
+                box.cancel()
             if self.active:
                 self.active.abort()
         return {}
@@ -376,13 +380,26 @@ class Session:
         self.question = question
         self._show(question)
         while not self.stopping.is_set() and not self.answered.wait(1):
-            self._emit({"type": "ping"})  # notices when the page has been closed
+            self.emit({"type": "ping"})  # notices when the page has been closed
         self.question = None
         if self.stopping.is_set() or not question["answer"]:
             question["answer"] = "no"
         return question["answer"]
 
-    def _emit(self, event: dict) -> None:
+    def begin(self, send: Callable[[dict], None], trial: Toolbox | None = None) -> None:
+        """Get ready for work that can be stopped, passing events to send."""
+        self.send, self.trial = send, trial
+        self.stopping.clear()
+        for box in filter(None, (self.box, trial)):
+            box.reset()
+
+    def tick(self) -> None:
+        """Ends work that was stopped, or whose page has been closed."""
+        self.emit({"type": "ping"})
+        if self.stopping.is_set():
+            raise LlmcError("stopped")
+
+    def emit(self, event: dict) -> None:
         try:
             self.send(event)
         except OSError:  # the page is gone: end the turn
@@ -390,13 +407,11 @@ class Session:
 
     def _show(self, event: dict) -> None:
         self.saved.add(event)
-        self._emit(event)
+        self.emit(event)
 
     def chat(self, body: dict, send: Callable[[dict], None]) -> None:
         """Run one turn, passing events to send. The caller holds the busy lock."""
-        self.send = send
-        self.stopping.clear()
-        self.box.reset()
+        self.begin(send)
         self.active = client = self.client.fresh()
         if body.get("compact"):
             self._compact(client)
@@ -450,9 +465,9 @@ class Session:
                     raise Stopped
                 if kind == "waiting":
                     answered = False
-                    self._emit({"type": "waiting"})
+                    self.emit({"type": "waiting"})
                 elif kind == "idle":
-                    self._emit({"type": "ping"})  # notices when the page has been closed
+                    self.emit({"type": "ping"})  # notices when the page has been closed
                 elif kind in ("text", "thinking"):
                     answered = answered or kind == "text"
                     self._show({"type": kind, "text": value})
@@ -494,7 +509,7 @@ class Session:
         """Notes from recordings and transcripts, which can be discussed next."""
         text = notes.join([(f["name"], f["text"]) for f in sources if f["text"] != SILENCE])
         options = {"max_tokens": self.options.get("max_tokens"), "temperature": self.options.get("temperature")}
-        self._emit({"type": "waiting"})
+        self.emit({"type": "waiting"})
         for kind, value in notes.write(client, self.model, text, about, **options):
             if self.stopping.is_set():
                 raise Stopped
@@ -505,7 +520,7 @@ class Session:
                 request = f"Write notes of the meeting in {', '.join(names)}."
                 self.messages.extend(notes.memory(client, self.model, request, text, value))
             else:
-                self._emit({"type": "ping"})  # notices when the page has been closed
+                self.emit({"type": "ping"})  # notices when the page has been closed
 
     def _compact(self, client: Client) -> None:
         """Replace what the model remembers by a summary. The page still shows everything."""
@@ -513,7 +528,7 @@ class Session:
             raise BadRequest("there is nothing to summarize yet")
         if not self.model:
             raise LlmcError("no model selected", "Choose a model first.")
-        self._emit({"type": "waiting"})
+        self.emit({"type": "waiting"})
         options = {"temperature": self.options.get("temperature")}
         try:
             for kind, value in context.compact(client, self.model, self.messages, self.gauge, **options):
@@ -525,7 +540,7 @@ class Session:
                     text, self.saved.messages = value
                     self._show({"type": "summary", "text": text})
                 else:
-                    self._emit({"type": "ping"})  # notices when the page has been closed
+                    self.emit({"type": "ping"})  # notices when the page has been closed
         except (Stopped, LlmcError) as e:
             if self.stopping.is_set():
                 self._show({"type": "note", "text": "Stopped. The chat was not changed."})
@@ -578,7 +593,7 @@ class Session:
                     self._show({"type": "transcript", "name": name, "text": text})
                     heard.append({"name": f"{name} (transcript)", "text": text})
                 else:
-                    self._emit({"type": "ping"})  # notices when the page has been closed
+                    self.emit({"type": "ping"})  # notices when the page has been closed
         self._save()  # now, in case the chat model fails
         return heard
 
@@ -594,7 +609,7 @@ class Session:
                 encoded = base64.b64encode(data).decode()
                 self._show({"type": "image", "kind": form, "data": encoded, "about": prompt})
             else:
-                self._emit({"type": "ping"})  # notices when the page has been closed
+                self.emit({"type": "ping"})  # notices when the page has been closed
 
     def _show_tool(self, kind: str, value, helper: str | None = None) -> None:
         self._show(store.tool_event(kind, value, helper))
@@ -742,19 +757,22 @@ class Handler(BaseHTTPRequestHandler):
             "/api/regions": session.regions,
             "/api/forget": session.forget,
             "/api/agent": session.editor.act,
+            "/api/tests": session.tester.act,
             "/api/schedule": session.planner.act,
             "/api/schedule-tools": session.planner.tools,
             "/api/save-prompt": session.save_prompt,
             "/api/delete-prompt": session.delete_prompt,
         }
         if self.path == "/api/chat":
-            self._chat(body)
+            self._stream(lambda send: session.chat(body, send))
+        elif self.path == "/api/run-tests":
+            self._stream(lambda send: session.tester.run(body, send))
         elif action := actions.get(self.path):
             self._run(lambda: action(body))
         else:
             self._json({"error": "not found"}, 404)
 
-    def _chat(self, body: dict) -> None:
+    def _stream(self, action: Callable[[Callable[[dict], None]], None]) -> None:
         session = self.server.session
         if not session.busy.acquire(blocking=False):
             self._json({"error": "A reply is still being written."}, 409)
@@ -770,7 +788,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         try:
-            session.chat(body, send)
+            action(send)
         except (BadRequest, LlmcError) as e:  # raised before anything was sent
             self._json({"error": str(e), "hint": getattr(e, "hint", None)}, 400)
         finally:

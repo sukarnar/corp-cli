@@ -75,7 +75,7 @@ def test_shows_why_one_is_not_used(page, ready, work):  # noqa: F811
     assert mine["source"] == "user" and "no_such_tool" in mine["problem"]
     assert "needs no_such_tool. Set this up in config.toml" in mine["problem"]
     installer.install(["apex-theme"])
-    assert "llmc add apex-theme" in shown(page, "apex-theme")["problem"]
+    assert "Choose Set up" in shown(page, "apex-theme")["problem"]
     assert project["replaced_by"] == "user" and not project["used"] and project["editable"]
     broken = shown(page, "broken")
     assert "must start with" in broken["problem"] and not broken["editable"]
