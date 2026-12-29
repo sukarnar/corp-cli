@@ -6,6 +6,7 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
+from . import coding
 from .agents import Agent
 from .client import Client
 from .config import Config
@@ -38,12 +39,14 @@ def turn(
     and "tool_done" (call, status, result) after it. While another agent works
     on a run_agent call, its tool events come as "helper" (agent name, kind, value).
     "trimmed" (number) says that old tool results were shortened to save space.
+    "paused" (number) ends a request in Code mode after that many rounds; it can be continued.
     "usage" also has the model, and the agent if it was a helper's request.
     """
     gauge = gauge or Gauge()
     if box:
         box.model = client.real_name(model)
-    for _ in range(MAX_STEPS):
+    careful = box is not None and box.changes is not None
+    for _ in range(coding.STEPS if careful else MAX_STEPS):
         yield "waiting", None
         parts: list[str] = []
         calls: list[dict] = []
@@ -91,6 +94,10 @@ def turn(
                 status, result = box.call(c["name"], c["arguments"])
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
             yield "tool_done", (c, status, result)
+    if careful:
+        messages.append({"role": "assistant", "content": coding.PAUSED})
+        yield "paused", coding.STEPS
+        return
     raise LlmcError(f"stopped after {MAX_STEPS} rounds of tool calls without a final answer")
 
 

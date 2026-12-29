@@ -188,23 +188,30 @@ function fold(title, text) {
   return el("details", { className: "fold" }, el("summary", { textContent: title }), el("pre", { textContent: text }));
 }
 
-function approval(event) {
+function difference(text) {
   const code = el("pre");
-  for (const line of event.details.split("\n")) {
+  for (const line of text.split("\n")) {
     const kind = /^\+(?!\+\+)/.test(line) ? "add" : /^-(?!--)/.test(line) ? "del" : "";
     code.append(el("span", { className: kind, textContent: `${line}\n` }));
   }
-  const heading = el("h3", { textContent: `${event.tool} needs your approval`, tabIndex: -1 });
+  return code;
+}
+
+function approval(event) {
+  const plan = event.tool === "propose_plan";
+  const code = plan ? el("div", { className: "reply proposal" }, ...markdown(event.details)) : difference(event.details);
+  if (plan) code.append(el("p", { className: "help", textContent: "If you agree, it can create and change files in the working folder for this request without asking again. It still asks before it runs a command, or changes hidden files or likely secrets. You can review and undo the changes afterwards." }));
+  const heading = el("h3", { textContent: plan ? "The plan" : `${event.tool} needs your approval`, tabIndex: -1 });
   const buttons = el("div", { className: "buttons" });
   const node = el("div", { className: "approval", role: "group" }, heading, code, buttons);
   const settle = (answer) => {
-    const text = { yes: "You allowed this.", always: `You allowed ${event.tool} until llmc is closed.`, no: "Not allowed." }[answer];
+    const text = plan ? { yes: "You agreed to this plan.", no: "You did not agree. Write what should be different." }[answer] : { yes: "You allowed this.", always: `You allowed ${event.tool} until llmc is closed.`, no: "Not allowed." }[answer];
     buttons.replaceWith(el("p", { className: "answer", textContent: text }));
   };
   node.settle = () => buttons.isConnected && settle("no");
   if (event.answer) settle(event.answer);
   else {
-    const choices = [["yes", "Allow once"], ["no", "Do not allow"]];
+    const choices = plan ? [["yes", "Start"], ["no", "Do not start"]] : [["yes", "Allow once"], ["no", "Do not allow"]];
     if (event.repeatable) choices.push(["always", `Always allow ${event.tool}`]);
     for (const [answer, label] of choices) {
       buttons.append(el("button", { type: "button", textContent: label, onclick: attempt(async () => {
@@ -312,6 +319,9 @@ function show(event) {
     node = fold("Summary: the model now remembers this instead of the chat above", event.text);
   } else if (event.type === "image") {
     node = drawn(event);
+  } else if (event.type === "paused") {
+    node = el("div", { className: "paused note" }, event.text,
+      el("button", { type: "button", textContent: "Continue", onclick: () => busy || recorder || talk({ text: "Continue with the work where you stopped.", continue: true }, "Working…") }));
   } else if (event.type === "error") {
     node = el("div", { className: "error", role: "alert" }, el("strong", { textContent: event.text }));
     if (event.hint) node.append(el("p", { textContent: event.hint }));
@@ -333,6 +343,7 @@ function setBusy(value) {
   $("stop").disabled = false;
   $("clear").disabled = value;
   $("agent").disabled = value;
+  $("modes").disabled = value;
   $("chats").disabled = value;
   $("speak").disabled = value;
   $("compact").disabled = value;
@@ -661,7 +672,7 @@ async function openChat(id) {
 }
 
 const loadLibrary = attempt(async () => {
-  const { history: on, current, context, chats, prompts, closed } = await get("library");
+  const { history: on, current, context, changed, chats, prompts, closed } = await get("library");
   if (!foldsKnown) {
     foldsKnown = true;
     for (const r of regions) r.open = !closed.includes(r.dataset.region);
@@ -669,6 +680,8 @@ const loadLibrary = attempt(async () => {
   count("chats", chats.length);
   count("prompts", prompts.length);
   showContext(context);
+  $("changed").hidden = !changed;
+  $("changed-text").textContent = `${changed} file${changed === 1 ? "" : "s"} changed in Code mode`;
   $("history-off").hidden = on;
   $("chats").replaceChildren(...chats.map((c) => {
     const when = new Date(c.updated * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -687,6 +700,53 @@ const loadLibrary = attempt(async () => {
     await loadLibrary();
   }))));
   if (!prompts.length) $("prompts").textContent = "None yet. Choose Save prompt under one of your messages.";
+});
+
+// --- Changes in Code mode ---
+
+function drawChanges({ files, folder }) {
+  $("review-about").textContent = files.length
+    ? `In ${folder}. Undo puts a file back as it was before the first change. Keep accepts the change, and then it cannot be undone here. This list is lost when llmc is closed; the files stay as they are.`
+    : "There are no changes to review.";
+  $("review-undo").hidden = $("review-keep").hidden = !files.length;
+  const open = new Set([...$("review-list").querySelectorAll("details[open]")].map((d) => d.dataset.name));
+  $("review-list").replaceChildren(...files.map((f) => {
+    const kind = { new: "new", deleted: "deleted" }[f.kind];
+    const node = el("details", { open: files.length === 1 || open.has(f.name) },
+      el("summary", {}, el("strong", { textContent: f.name }), kind ? ` ${kind} ` : " ",
+        el("span", { className: "add", textContent: `+${f.added}` }), " ", el("span", { className: "del", textContent: `−${f.removed}` })),
+      ...(f.others ? [el("p", { className: "help warning", textContent: "You or a command also changed this file." })] : []),
+      difference(f.diff),
+      el("div", { className: "choices" },
+        el("button", { type: "button", textContent: "Undo", ariaLabel: `Undo ${f.name}`, onclick: () => review("undo", [f.name]) }),
+        el("button", { type: "button", textContent: "Keep", ariaLabel: `Keep ${f.name}`, onclick: () => review("keep", [f.name]) })));
+    node.dataset.name = f.name;
+    return node;
+  }));
+}
+
+async function review(action, names, force = false) {
+  $("review-error").textContent = "";
+  try {
+    if (action === "undo" && !names && !confirm("Undo all changes in this list?")) return;
+    const found = await (await api("review", { action, files: names, force })).json();
+    if (found.others) {
+      if (confirm(`You or a command also changed: ${found.others.join(", ")}. Undo removes those changes too. Undo anyway?`)) {
+        drawChanges(await (await api("review", { action, files: names, force: true })).json());
+      }
+    } else drawChanges(found);
+  } catch (error) {
+    $("review-error").textContent = [error.message, error.hint].filter(Boolean).join(". ");
+    drawChanges(await get("changes"));
+  }
+  await loadLibrary();
+}
+
+const openReview = attempt(async () => {
+  $("review-error").textContent = "";
+  $("review-list").replaceChildren();
+  drawChanges(await get("changes"));
+  $("review").showModal();
 });
 
 // --- Side panel ---
@@ -1881,12 +1941,13 @@ const start = attempt(async () => {
   $("agent").replaceChildren(new Option("None", ""), ...state.agents.map((a) => new Option(a.name, a.name)));
   $("agent").value = state.agent || "";
   $("agent-about").textContent = agent ? agent.about : "";
-  // An agent brings its own tools, so the switch does not apply.
-  $("tools").disabled = Boolean(agent);
-  $("tools").checked = agent ? state.tools.length > 0 : state.use_tools;
-  $("tools-about").textContent = agent
-    ? `${agent.name} can use: ${state.tools.map((t) => t.name).join(", ") || "no tools"}. It asks before it changes or runs anything.`
-    : "It can read files in the folder below, and asks before it changes or runs anything.";
+  for (const m of document.getElementsByName("mode")) m.checked = m.value === state.mode;
+  $("mode-about").textContent = {
+    chat: "Answers only. It cannot read files or use tools.",
+    agent: `${agent ? `${agent.name} uses its own tools` : "Uses tools"}, and asks before it changes or runs anything.`,
+    code: "Shows you a plan, then changes files in the working folder.",
+  }[state.mode];
+  $("tool-box").hidden = state.mode === "chat";
   $("tool-list").replaceChildren(...state.tools.flatMap((t) => [el("dt", { textContent: t.name }), el("dd", { textContent: t.about })]));
   $("skills").replaceChildren(...state.skills.map((s) => {
     const b = el("button", { type: "button", ariaPressed: "false", onclick: () => { choose(skill === s.name ? null : s.name); $("text").focus(); } },
@@ -1958,7 +2019,18 @@ $("picture").onclick = () => {
   setPicture(!picture);
   $("text").focus();
 };
-$("tools").onchange = attempt((e) => api("settings", { use_tools: e.target.checked }));
+$("modes").onchange = attempt(async (e) => {
+  try {
+    await api("settings", { mode: e.target.value });
+  } finally {
+    await start();
+  }
+  document.querySelector("[name=mode]:checked").focus(); // so that the arrow keys go on
+});
+$("changed-open").onclick = openReview;
+$("review-close").onclick = () => $("review").close();
+$("review-undo").onclick = () => review("undo");
+$("review-keep").onclick = () => review("keep");
 $("agent").onchange = attempt(async (e) => {
   try {
     await api("settings", { agent: e.target.value || null });

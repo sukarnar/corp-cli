@@ -22,7 +22,7 @@ from dataclasses import fields, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, context, doctor, documents, notes, office, skills as skill_files, store, symbols, usage, window
+from . import __version__, activity, agent, agents, coding, context, doctor, documents, notes, office, skills as skill_files, store, symbols, usage, window
 from .client import Client
 from .config import Config
 from .editor import Editor
@@ -60,6 +60,7 @@ ATTACHED = (
 
 
 SILENCE = "(no speech found)"
+CODE = "/code"  # among the toolboxes of the agents, whose names have no slash
 
 
 class Stopped(Exception):
@@ -85,6 +86,7 @@ class Session:
         hub: Hub | None = None,
         warnings: list[str] | None = None,
         planner: Planner | None = None,
+        code: bool = False,
     ):
         # About agent files that were skipped, and MCP servers that did not start.
         self.agent_warnings = warnings or []
@@ -109,8 +111,11 @@ class Session:
         self.crew = crew or {}
         self.allow = allow
         self.agent: agents.Agent | None = None
+        self.coding = code  # Code mode, which is used without an agent
+        self.changes = coding.Changes(Path.cwd())  # by the model in Code mode
+        self.changes_elsewhere = {self.changes.root: self.changes}  # by folder, for when the user comes back
         self.boxes = self._boxes()
-        self.box = self.boxes[None]
+        self.box = self.boxes[CODE if code else None]
         self.model = cfg.model
         self.image_model = cfg.image_model
         self.audio_model = cfg.audio_model
@@ -144,6 +149,7 @@ class Session:
             "own_folder": bool(self.agent and self.agent.folder),
             "model": self.model,
             "use_tools": self.use_tools,
+            "mode": self.mode,
             "tools": [{"name": t.name, "about": t.description} for t in self.box.tools.values()],
             "agent": self.agent.name if self.agent else None,
             "warnings": self.warnings,
@@ -186,7 +192,21 @@ class Session:
         return {"on": self.cfg.records_activity, "entries": [activity.readable(e) for e in reversed(found)]}
 
     def _boxes(self) -> dict[str | None, Toolbox]:
-        return {None: Toolbox(self.cfg, self.skills, self.allow, ask=self._ask, crew=self.crew, hub=self.hub)}
+        plain = tuple(t for t in self.allow if t != "propose_plan")
+        code = tuple(t for t in self.allow if t in coding.TOOLS and t not in self.cfg.disabled_tools)
+        return {
+            None: Toolbox(self.cfg, self.skills, plain, ask=self._ask, crew=self.crew, hub=self.hub),
+            CODE: Toolbox(self.cfg, self.skills, code, ask=self._ask, changes=self.changes),
+        }
+
+    @property
+    def mode(self) -> str:
+        return "code" if self.coding else "agent" if self.agent or self.use_tools else "chat"
+
+    @property
+    def toolbox(self) -> Toolbox | None:
+        """The tools of the current mode."""
+        return None if self.mode == "chat" else self.box
 
     @contextlib.contextmanager
     def idle(self) -> Iterator[None]:
@@ -229,13 +249,19 @@ class Session:
         old = Path.cwd()
         try:
             os.chdir(folder)
+            self._changes_here()
             self._reread(always=True)
         except OSError as e:
             raise LlmcError(f"cannot work in {folder}: {e.strerror or e}") from None
         except LlmcError:
             os.chdir(old)
+            self._changes_here()
             raise
         self.editor.start = self.tester.start = self.planner.folder = Path.cwd()
+
+    def _changes_here(self) -> None:
+        root = Path.cwd().resolve()
+        self.changes = self.changes_elsewhere.setdefault(root, coding.Changes(root))
 
     def connect(self, again: bool) -> None:
         """Use the servers in cfg now. The caller sees to it that no reply is being written."""
@@ -296,7 +322,8 @@ class Session:
                 folder=chosen.folder,
                 owner=key,
             )
-        self.agent, self.box = chosen, self.boxes[key]
+        self.coding = self.coding and not chosen
+        self.agent, self.box = chosen, self.boxes[CODE if self.coding else key]
         if chosen and chosen.model:
             self.model = chosen.model
 
@@ -308,6 +335,15 @@ class Session:
                 self._choose(body["agent"])
             finally:
                 self.busy.release()
+        if "mode" in body:
+            if body["mode"] not in coding.MODES:
+                raise BadRequest(f"the mode must be one of: {', '.join(coding.MODES)}")
+            if not self.busy.acquire(blocking=False):
+                raise BadRequest("stop the current reply first")
+            try:
+                self._switch(body["mode"])
+            finally:
+                self.busy.release()
         if "use_tools" in body:
             self.use_tools = bool(body["use_tools"])
         if model := body.get("model"):
@@ -317,6 +353,32 @@ class Session:
         if model := body.get("audio_model"):
             self.audio_model = str(model)
         return {}
+
+    def _switch(self, mode: str) -> None:
+        self.coding = mode == "code"
+        self.use_tools = mode == "agent"
+        self._choose(self.agent.name if self.agent and mode == "agent" else None)
+
+    def changed(self) -> dict:
+        """What the model changed in Code mode, for the user to review."""
+        return {"files": self.changes.show(), "folder": str(self.changes.root)}
+
+    def review(self, body: dict) -> dict:
+        """Keep or undo changes. files: names, or none for all of them."""
+        names = body.get("files")
+        if names is not None and not (isinstance(names, list) and all(isinstance(n, str) for n in names)):
+            raise BadRequest("wrong list of files")
+        with self.idle():
+            if body.get("action") == "keep":
+                self.changes.keep(names)
+            elif body.get("action") == "undo":
+                others = self.changes.conflicts(names)
+                if others and not body.get("force"):
+                    return self.changed() | {"others": others}  # the page asks first
+                self.changes.undo(names)
+            else:
+                raise BadRequest("the action must be keep or undo")
+        return self.changed()
 
     def clear(self, _: dict) -> dict:
         if not self.busy.acquire(blocking=False):
@@ -332,7 +394,7 @@ class Session:
         """How many tokens the chat takes, about, and how many the model can take in."""
         if not self.messages:
             return None
-        box = self.box if self.agent or self.use_tools else None
+        box = self.toolbox
         messages = agent.system_messages(self.cfg, box, self.agent) + self.messages
         used, limit = self.gauge.tokens(messages, box and box.schemas()), self.client.known_size(self.model or "")
         return {"used": used, "limit": limit, "full": bool(limit and used > context.WARN_AT * limit)}
@@ -343,6 +405,7 @@ class Session:
             "history": self.cfg.history,
             "current": self.saved.info.id,
             "context": self.fullness(),
+            "changed": len(self.changes.pending()),
             "chats": [vars(info) for info in store.recent()],
             "prompts": [{"name": n, "text": t} for n, t in store.prompts().items()],
             "closed": store.closed_regions(),
@@ -364,6 +427,7 @@ class Session:
                 notes.append(f"The agent {chat.info.agent} of this chat no longer exists.")
                 self._choose(None)
             else:
+                self.coding = chat.mode == "code"
                 self._choose(chat.info.agent)
             self.saved, self.saving = chat, self.cfg.history
             if chat.folder and not (self.agent and self.agent.folder) and Path(chat.folder) != Path.cwd():
@@ -402,6 +466,7 @@ class Session:
     def _save(self) -> None:
         if not self.saving:
             return
+        self.saved.mode = "code" if self.coding else ""
         try:
             self.saved.save(self.cfg.base_url, self.model, self.agent.name if self.agent else None)
         except OSError as e:
@@ -478,7 +543,9 @@ class Session:
             self._compact(client)
             return
         before = len(self.messages)
-        box = self.box if self.agent or self.use_tools else None
+        box = self.toolbox
+        if box and not body.get("continue"):
+            box.new_task()
         picture = bool(body.get("picture"))
         if picture and (body.get("files") or body.get("skill") or body.get("audio")):
             raise BadRequest("a picture is made from text only")
@@ -517,8 +584,11 @@ class Session:
                 self._meeting(client, [*(heard if recordings else []), *files], body.get("text") or "", shown["files"])
                 return
             system = agent.system_messages(self.cfg, box, self.agent)
-            messages = system + self.messages + [{"role": "user", "content": text}]
-            answered = False
+            told = len(self.changes.undone)
+            messages = system + self.messages + [
+                {"role": "user", "content": text + (self.changes.news() if self.coding else "")}
+            ]
+            answered, paused = False, 0
             total = usage.Total()
             events = agent.turn(client, self.model, messages, box, self.gauge, **self.options)
             for kind, value in symbols.readable(events):
@@ -540,6 +610,8 @@ class Session:
                 elif kind == "trimmed":
                     text = f"Shortened {value} old tool result{'s' if value > 1 else ''} to save space."
                     self._show({"type": "note", "text": text})
+                elif kind == "paused":
+                    paused = value
                 elif kind in ("tool", "tool_done"):
                     self._show_tool(kind, value)
                 elif kind == "helper":
@@ -547,12 +619,16 @@ class Session:
                     self._show_tool(inner, detail, name)
             if self.stopping.is_set():
                 raise Stopped
-            if answered:
+            if answered or paused:
                 self.saved.messages = messages[len(system) :]
+                if self.coding:
+                    del self.changes.undone[:told]
             else:
                 self._show({"type": "note", "text": "The model returned no text."})
             if total:
                 self._show({"type": "usage", "text": str(total)})
+            if paused:  # last, because the page puts a button to go on under it
+                self._show({"type": "paused", "text": f"Paused after {paused} steps. The work may not be finished."})
         except (Stopped, LlmcError) as e:
             del self.messages[before:]
             if self.stopping.is_set():
@@ -780,6 +856,8 @@ class Handler(BaseHTTPRequestHandler):
             self._run(session.models)
         elif self.path == "/api/library":
             self._run(session.library)
+        elif self.path == "/api/changes":
+            self._run(session.changed)
         elif self.path == "/api/activity":
             self._run(session.activity)
         elif self.path == "/api/schedules":
@@ -814,6 +892,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/dictate": session.dictate,
             "/api/document": session.document,
             "/api/open": session.open,
+            "/api/review": session.review,
             "/api/export": session.export,
             "/api/regions": session.regions,
             "/api/forget": session.forget,
@@ -877,8 +956,9 @@ def serve(
     app: bool = False,
     resume: str | None = None,
     planner: Planner | None = None,
+    code: bool = False,
 ) -> int:
-    session = Session(cfg, skills, allow, options, crew, start_agent, start_model, hub, warnings, planner)
+    session = Session(cfg, skills, allow, options, crew, start_agent, start_model, hub, warnings, planner, code)
     if resume:
         session.warnings = session.warnings + session.open({"id": resume})["notes"]
     own = None

@@ -70,6 +70,7 @@ class Chat:
     messages: list[dict] = field(default_factory=list)  # for the model, without the system prompt
     log: list[dict] = field(default_factory=list)  # for the reader, the events the GUI shows
     folder: str = ""  # where it was held
+    mode: str = ""  # "code" if it was held in Code mode
     stamp: tuple[int, int] | None = None  # of the file, to notice that another window changed it
 
     def add(self, event: dict) -> None:
@@ -88,7 +89,7 @@ class Chat:
             info.id, self.stamp = secrets.token_hex(4), None
         info.updated, info.server, info.model, info.agent = time.time(), server, model or "", agent
         self.folder = str(Path.cwd())
-        body = {"messages": self.messages, "log": self.log, "folder": self.folder}
+        body = {"messages": self.messages, "log": self.log, "folder": self.folder, "mode": self.mode}
         path = _path(info.id)
         _write(path, f"{json.dumps(asdict(info))}\n{json.dumps(body)}\n")
         self.stamp = _stamp(path)
@@ -189,7 +190,7 @@ def load(chat_id: str = "") -> Chat:
         stamp = _stamp(path)
         first, second = path.read_text(encoding="utf-8").splitlines()
         info, body = _info(json.loads(first), path), json.loads(second)
-        chat = Chat(info, body["messages"], body["log"], str(body.get("folder") or ""), stamp)
+        chat = Chat(info, body["messages"], body["log"], str(body.get("folder") or ""), str(body.get("mode") or ""), stamp)
         if not all(isinstance(m, dict) and "role" in m for m in chat.messages):
             raise ValueError("wrong messages")
         if not all(isinstance(e, dict) and "type" in e for e in chat.log):

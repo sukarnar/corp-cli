@@ -385,6 +385,6 @@ def test_page_says_why_it_cannot(page, monkeypatch):
 @windows
 def test_gui_command_knows_how_it_was_started(ready, run, monkeypatch):  # noqa: F811
     given = []
-    monkeypatch.setattr(gui, "serve", lambda *args: given.append(args[-1]) or 0)
+    monkeypatch.setattr(gui, "serve", lambda *args, **more: given.append(args[-1]) or 0)
     assert run("gui")[0] == 0 and run("gui", "--base-url", "http://127.0.0.1:1/v1")[0] == 0
     assert [p.connection_given for p in given] == [False, True]

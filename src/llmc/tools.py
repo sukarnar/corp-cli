@@ -15,11 +15,11 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import activity, documents, library, office
+from . import activity, coding, documents, library, office
 from .config import Config
 from .errors import ConfigError, LlmcError
 from .process import environment, kill_tree
@@ -85,7 +85,11 @@ class Tool:
 
 def ask_user(name: str, details: str, repeatable: bool) -> str:
     """Return "yes", "no" or "always"."""
-    print(f"\n--- {name} needs your approval ---\n{details}", file=sys.stderr)
+    if name.startswith("propose_plan"):
+        print(f"\n--- Plan ---\n{details}\n\nIf you agree, files can be changed without asking again until this "
+              "request is done. Agree?", file=sys.stderr)  # fmt: skip
+    else:
+        print(f"\n--- {name} needs your approval ---\n{details}", file=sys.stderr)
     choices = "[y]es / [n]o" + (f" / [a]lways allow {name} this session" if repeatable else "")
     print(f"{choices}: ", end="", file=sys.stderr, flush=True)
     answer = sys.stdin.readline().strip().lower()
@@ -107,11 +111,17 @@ class Toolbox:
         hub: Hub | None = None,
         folder: Path | None = None,
         owner: str | None = None,
+        changes: coding.Changes | None = None,
     ):
         """only: limit to these tools. crew: agents that may be given work.
         label: name of the helper agent this toolbox is for, shown in approvals.
         folder: where the tools work; default: the current folder.
-        owner: name of the agent that uses this toolbox, for the record of activity."""
+        owner: name of the agent that uses this toolbox, for the record of activity.
+        changes: turns on Code mode, and keeps what the model changes; folder must be its folder."""
+        self.changes = changes
+        self.agreed = False  # to the plan of the current request, in Code mode
+        if changes:
+            only, folder = coding.TOOLS, changes.root
         self.owner = owner or label
         self.allow = allow
         self.crew = crew or {}
@@ -154,6 +164,10 @@ class Toolbox:
             self.tools = {n: t for n, t in self.tools.items() if n in only}
         if not self.crew:
             self.tools.pop("run_agent", None)
+        if changes:  # "always" would also cover what a plan leaves out
+            self.tools |= {n: replace(t, repeatable=False) for n, t in self.tools.items() if n in coding.EDITS}
+        else:
+            self.tools.pop("propose_plan", None)
         usable = set(self.tools)
         if "run_agent" in self.tools:  # --allow also covers what helpers may use
             usable |= {t for a in self.crew.values() for t in a.tools} - set(cfg.disabled_tools)
@@ -196,6 +210,8 @@ class Toolbox:
             "If a tool fails, try to fix the call; if you cannot, say so and never make up a result. "
             "If the user declines an action, do not try it another way."
         )
+        if self.changes:
+            text += f"\n\n{coding.PROMPT}"
         if "load_skill" in self.tools:
             listing = "\n".join(f"- {s.name}: {s.description}" for s in self.skills.values())
             text += (
@@ -236,6 +252,10 @@ class Toolbox:
             )
         return agent, args["task"], self.helpers[agent.name]
 
+    def new_task(self) -> None:
+        """The user asks for something else, so an earlier plan no longer counts."""
+        self.agreed = False
+
     def call(self, name: str, arguments: str) -> tuple[str, str]:
         """Run one tool call and record it. Return (short status, text for the model)."""
         entry = {"approval": "", "running": 0.0}  # filled in on the way
@@ -268,7 +288,7 @@ class Toolbox:
             args = self._arguments(tool, arguments)
             details = tool.review(**args)
             if details is None:
-                entry["approval"] = "none"
+                entry["approval"] = "plan" if self.changes and name in coding.EDITS else "none"
             elif not tool.every_time and name in self.allowed:
                 entry["approval"] = "--allow" if name in self.allow else "before"
             if details is not None and (tool.every_time or name not in self.allowed):
@@ -501,6 +521,21 @@ class Toolbox:
                 self._run_agent,
                 lambda **_: None,
             ),
+            Tool(
+                "propose_plan",
+                "Show the user what you will change, and ask for their agreement. Needed before you change files.",
+                {
+                    "plan": (
+                        str,
+                        "Short Markdown list: each file you will change or create, and what you will do in it. "
+                        "Then how the result can be checked",
+                    )
+                },
+                ("plan",),
+                self._propose_plan,
+                self._review_plan,
+                repeatable=False,
+            ),
         ]
 
     def _review_read(self, path: str, **_) -> str | None:
@@ -643,10 +678,36 @@ class Toolbox:
             text += f"\n[{len(diff) - PREVIEW_LINES} MORE LINES NOT SHOWN]"
         return f"{'Change' if target.exists() else 'Create'} {target}\n{text}"
 
-    def _review_write(self, path: str, content: str) -> str:
+    def _review_plan(self, plan: str) -> str:
+        if not plan.strip():
+            raise ToolError("the plan is empty")
+        return plan.strip()
+
+    def _propose_plan(self, plan: str) -> str:
+        self.agreed = True
+        return "The user agreed. Carry out this plan now, and change nothing that is not part of it."
+
+    def _planned(self, target: Path) -> bool:
+        """Whether the plan the user agreed to covers a change of this file."""
+        if not self.changes:
+            return False
+        if not self.agreed and "propose_plan" in self.tools and not self.allowed.intersection(coding.EDITS):
+            raise ToolError("the user has not agreed to a plan yet; call propose_plan first")
+        return self.agreed and not self.changes.protected(target) and not self._secret(target)
+
+    def _save(self, target: Path, data: bytes) -> None:
+        if self.changes:
+            self.changes.write(target, data)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+
+    def _review_write(self, path: str, content: str) -> str | None:
         target = self._writable(path)
         if target.is_dir():
             raise ToolError(f"{path} is a folder")
+        if self._planned(target):
+            return None
         old = ""
         if target.exists():
             try:
@@ -657,8 +718,7 @@ class Toolbox:
 
     def _write_file(self, path: str, content: str) -> str:
         target = self._writable(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content.encode())
+        self._save(target, content.encode())
         return f"Wrote {target.relative_to(self.root).as_posix()}"
 
     def _new_document(self, path: str) -> Path:
@@ -691,12 +751,13 @@ class Toolbox:
             raise ToolError(f"old_text occurs {count} times in {path}; it must occur exactly once")
         return target, content, content.replace(old_text, new_text)
 
-    def _review_edit(self, path: str, old_text: str, new_text: str) -> str:
-        return self._change(*self._edited(path, old_text, new_text))
+    def _review_edit(self, path: str, old_text: str, new_text: str) -> str | None:
+        target, old, new = self._edited(path, old_text, new_text)
+        return None if self._planned(target) else self._change(target, old, new)
 
     def _edit_file(self, path: str, old_text: str, new_text: str) -> str:
         target, _, new = self._edited(path, old_text, new_text)
-        target.write_bytes(new.encode())
+        self._save(target, new.encode())
         return f"Edited {target.relative_to(self.root).as_posix()}"
 
     def _run_agent(self, **_) -> str:

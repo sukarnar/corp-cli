@@ -37,8 +37,7 @@
   </section>
 
   <section>
-    <label class="switch"><input id="tools" type="checkbox" role="switch"> <span>Let the model use tools</span></label>
-    <p class="help" id="tools-about">It can read files in the folder below, and asks before it changes or runs anything.</p>
+    <h2>Working folder</h2>
     <p class="path" id="folder"></p>
     <button id="move" type="button">Change folder</button>
     <details id="tool-box"><summary>Available tools</summary><dl id="tool-list"></dl></details>
@@ -71,6 +70,19 @@
       <progress id="context-bar" max="100" aria-label="Context used"></progress>
       <button id="compact" type="button" title="Replace what the model remembers by a summary. You can still read the whole chat here.">Summarize to free space</button>
     </div>
+    <div id="changed" hidden>
+      <span id="changed-text"></span>
+      <button id="changed-open" type="button">Review changes</button>
+    </div>
+    <div class="modes">
+      <fieldset id="modes">
+        <legend class="hidden">Mode</legend>
+        <label><input type="radio" name="mode" value="chat"><span>Chat</span></label>
+        <label><input type="radio" name="mode" value="agent"><span>Agent</span></label>
+        <label><input type="radio" name="mode" value="code"><span>Code</span></label>
+      </fieldset>
+      <p class="help" id="mode-about"></p>
+    </div>
     <div id="chips"></div>
     <div id="picture-box" class="maker" hidden>
       <label for="image-model">Picture model</label>
@@ -99,6 +111,17 @@
   <h2 id="report-title">Connection</h2>
   <div id="report-body"></div>
   <form method="dialog"><button class="primary">Close</button></form>
+</dialog>
+
+<dialog id="review" class="wide" aria-labelledby="review-title">
+  <h2 id="review-title">Changes in Code mode</h2>
+  <p class="help" id="review-about"></p>
+  <p class="help warning problem" id="review-error" role="alert"></p>
+  <div id="review-list"></div>
+  <div class="buttons">
+    <button id="review-undo" type="button">Undo all</button> <button id="review-keep" type="button">Keep all</button>
+    <button id="review-close" type="button" class="primary">Close</button>
+  </div>
 </dialog>
 
 <dialog id="crew" class="wide" aria-labelledby="crew-title">

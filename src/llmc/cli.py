@@ -7,7 +7,7 @@ import textwrap
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, checks, config, context, doctor, documents, evals, installer, library, notes, office, schedule, skills, store, symbols, usage
+from . import __version__, activity, agent, agents, checks, coding, config, context, doctor, documents, evals, installer, library, notes, office, schedule, skills, store, symbols, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -18,6 +18,7 @@ from .tools import Toolbox
 CHAT_COMMANDS = (
     "/exit", "/quit", "/clear", "/model", "/tools", "/skills", "/agents", "/agent", "/help", "/history",
     "/resume", "/prompts", "/prompt", "/save", "/export", "/compact", "/context",
+    "/mode", "/changes", "/undo", "/keep", "/continue",
 )  # fmt: skip
 CHAT_HELP = """\
 /clear         start a new chat
@@ -34,6 +35,11 @@ CHAT_HELP = """\
 /skills        list skills
 /agents        list agents
 /agent NAME    switch agent, keeping the conversation; "/agent none" for no agent
+/mode NAME     switch to chat (no tools), agent (tools) or code (change files after a plan)
+/changes       show what was changed in Code mode
+/undo [FILE]   undo the changes of one file, or all of them
+/keep [FILE]   accept changes, so that /undo leaves them alone
+/continue      go on after the limit of steps in Code mode
 /SKILL [TEXT]  use a skill, for example: /code-review src/app.py
 /exit          leave (or Ctrl+Z then Enter on Windows, Ctrl+D elsewhere)
 Ctrl+C         stop the current reply"""
@@ -63,7 +69,12 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--show-usage", action="store_true", help="print token counts to stderr")
 
     gen.add_argument("--agent", metavar="NAME", help="use a named agent, with its own tools")
-    gen.add_argument(
+    how = gen.add_mutually_exclusive_group()
+    how.add_argument(
+        "--mode", choices=coding.MODES,
+        help="chat: no tools; agent: tools, the same as --tools; code: change files after you agree to a plan",
+    )  # fmt: skip
+    how.add_argument(
         "--tools", dest="use_tools", action=argparse.BooleanOptionalAction, default=None,
         help="let the model use tools; it asks before changing or running anything",
     )  # fmt: skip
@@ -242,6 +253,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def load_config(args: argparse.Namespace) -> config.Config:
+    mode = getattr(args, "mode", None)
+    if mode:
+        args.use_tools = mode != "chat"
+        if mode == "code" and args.agent:
+            raise ConfigError("Code mode has its own instructions and tools, so it cannot be used with --agent")
     keys = (
         "base_url", "ca_bundle", "ca_only", "client_cert", "client_key", "model", "system",
         "use_tools", "api_key_header", "history", "image_model", "audio_model",
@@ -285,7 +301,10 @@ def get_hub(cfg: config.Config, persona: agents.Agent | None = None) -> Hub | No
     return _hub
 
 
-def make_toolbox(cfg: config.Config, found: dict, args, crew: dict, persona=None) -> Toolbox | None:
+def make_toolbox(cfg: config.Config, found: dict, args, crew: dict, persona=None, changes=None) -> Toolbox | None:
+    """changes: for Code mode, where to keep what the model changes."""
+    if changes:
+        return Toolbox(cfg, found, tuple(args.allow), changes=changes)
     if persona:  # an agent cannot hand work to itself
         crew = {name: a for name, a in crew.items() if name != persona.name}
     if persona and args.use_tools is not False:  # an agent brings its own tools
@@ -410,6 +429,14 @@ def respond(
                 tidy()
                 note(f"[{shortened(value)}]")
                 keep.chat.add({"type": "note", "text": shortened(value)})
+            elif kind == "paused":
+                tidy()
+                if quiet:
+                    raise AnswerError("the model did not finish within the limit of steps", "Ask for less.")
+                answered = True  # the work so far is worth remembering
+                text = f"Paused after {value} steps. The work may not be finished."
+                note(f"[{text}" + (" /continue goes on]" if gauge else "]"))
+                keep.chat.add({"type": "paused", "text": text})
             elif kind == "tool":
                 tidy()
                 keep.chat.add(store.tool_event(kind, value))
@@ -521,7 +548,8 @@ def cmd_ask(args) -> int:
         text += f"\n\n{form.instructions()}"
 
     client = Client(cfg)
-    box = make_toolbox(cfg, found, args, crew, persona)
+    changes = coding.Changes(Path.cwd()) if args.mode == "code" else None
+    box = make_toolbox(cfg, found, args, crew, persona, changes)
     messages = agent.system_messages(cfg, box, persona) + [{"role": "user", "content": text}]
     model = args.model or (persona and persona.model) or client.pick_model()
     # Scripts would fill the history, so only questions asked by a person are saved.
@@ -542,6 +570,8 @@ def cmd_ask(args) -> int:
     if done:
         keep.chat.messages = [m for m in messages if m["role"] != "system"]
     keep.save()
+    if changes and (changed := changes.show()):
+        note(clean(f"Changed files:\n{coding.summary(changed)}"))
     return 0 if done else 1
 
 
@@ -920,7 +950,10 @@ def cmd_chat(args) -> int:
         note(clean(f"warning: agent {wanted!r} of this chat no longer exists"))
         wanted = None
     persona = agents.get(crew, wanted) if wanted else None
-    box = make_toolbox(cfg, found, args, crew, persona)
+    changes = coding.Changes(Path.cwd())  # kept while other modes are used
+    if keep.chat.mode == "code" and not (args.mode or persona or args.allow):
+        args.mode = "code"
+    box = make_toolbox(cfg, found, args, crew, persona, changes if args.mode == "code" else None)
     model = args.model or (persona and persona.model) or client.pick_model()
     start = agent.system_messages(cfg, box, persona)
     messages = start + keep.chat.messages
@@ -930,7 +963,7 @@ def cmd_chat(args) -> int:
     if persona:
         note(describe(persona, box))
     if box:
-        note(f"Tools are on, in {box.root}")
+        note(f"{'Code mode' if box.changes else 'Tools are on'}, in {box.root}")
     if args.resume is not None:
         show_resumed(keep.chat, cfg)
     while True:
@@ -941,7 +974,7 @@ def cmd_chat(args) -> int:
             return 0
         if not line:
             continue
-        typed, skill = line, None
+        typed, skill, going_on = line, None, False
         if line.startswith("/"):
             command, _, arg = line.partition(" ")
             if command in ("/exit", "/quit"):
@@ -1009,6 +1042,27 @@ def cmd_chat(args) -> int:
                         print(clean(f"{'*' if name == model else ' '} {name}"))
                 except LlmcError as e:
                     show_error(e)
+            elif command == "/continue":
+                line, going_on = coding.CONTINUE, True
+            elif command in ("/changes", "/undo", "/keep"):
+                review_changes(changes, command, arg.strip())
+            elif command == "/mode" and arg.strip() in coding.MODES:
+                try:
+                    if arg.strip() == "chat":
+                        new_box = None
+                    elif arg.strip() == "code":
+                        new_box = make_toolbox(cfg, found, args, crew, None, changes)
+                    else:
+                        cfg.use_tools = True
+                        new_box = make_toolbox(cfg, found, args, crew)
+                except LlmcError as e:
+                    show_error(e)
+                    continue
+                persona, box = None, new_box
+                fresh = agent.system_messages(cfg, box, None)
+                messages[: len(start)] = fresh
+                start = fresh
+                note(f"Now in {arg.strip().capitalize()} mode" + (f", in {box.root}" if box else ", without tools"))
             elif command == "/tools":
                 list_tools(box) if box else note("Tools are off. Start with --tools.")
             elif command == "/agents":
@@ -1033,10 +1087,15 @@ def cmd_chat(args) -> int:
                 line = found[skill].prompt(typed)
             else:
                 note(CHAT_HELP)
-            if not skill and not (command == "/prompt" and arg.strip()):
+            if not skill and not going_on and not (command == "/prompt" and arg.strip()):
                 continue
         before = len(messages)
-        messages.append({"role": "user", "content": line})
+        coded = box is not None and box.changes is not None
+        if box and not going_on:
+            box.new_task()
+        told = len(changes.undone)
+        messages.append({"role": "user", "content": line + (changes.news() if coded else "")})
+        keep.chat.mode = "code" if coded else ""
         done = False
         keep.begin(model, persona and persona.name, typed, skill=skill)
         try:
@@ -1049,11 +1108,38 @@ def cmd_chat(args) -> int:
             keep.failed(e)
         if not done:
             del messages[before:]  # keep user and assistant turns alternating
+        elif coded:
+            del changes.undone[:told]
+        if coded and (changed := changes.show()):
+            note(clean(f"Changed files, see /changes and /undo:\n{coding.summary(changed)}"))
         keep.chat.messages = messages[len(start) :]
         keep.save()
         full, too_full = fullness(client, model, messages, box, gauge)
         if too_full:
             note(f"[{full}. The model may soon forget the beginning or refuse. /compact makes room]")
+
+
+def review_changes(changes: coding.Changes, command: str, name: str) -> None:
+    """The commands /changes, /undo and /keep."""
+    names = [name.replace("\\", "/")] if name else None
+    try:
+        found = changes.show()
+        if not found:
+            note("Nothing is changed.")
+        elif command == "/changes":
+            for f in found:
+                if not names or f["name"] in names:
+                    print(clean(f"\n--- {f['name']} ({f['kind']})\n{f['diff']}"))
+        elif command == "/keep":
+            note(clean(f"Kept: {', '.join(changes.keep(names))}"))
+        else:
+            if others := changes.conflicts(names):
+                note(clean(f"You or a command also changed: {', '.join(others)}. To undo removes that too."))
+                if input("Undo anyway? [y]es / [n]o: ").strip().lower() not in ("y", "yes"):
+                    return
+            note(clean(f"Undone: {', '.join(changes.undo(names))}"))
+    except LlmcError as e:
+        show_error(e)
 
 
 def list_tools(box: Toolbox) -> None:
@@ -1570,6 +1656,7 @@ def cmd_gui(args) -> int:
         args.app,
         args.resume,
         planner.Planner(cfg, found, hub, args.profile, connection_given(args)),
+        code=args.mode == "code",
     )
 
 

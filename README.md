@@ -272,6 +272,7 @@ llmc gui --shortcut
 
 Run it in the folder where the tools should work, with the options you want, such as `--tools`. Right-click the icon to pin it to Start or the taskbar. The icon belongs to this Python: make it again if you move or recreate the virtual environment. `LLMC_API_KEY` must be a permanent variable of your Windows account, not only set in one window.
 
+- **Chat**, **Agent** and **Code** above the message box choose [what the model may do](#modes).
 - Tools work in the folder you start it in, until you choose another one with **Change folder** on the left. See [The working folder](#the-working-folder).
 - Chats are saved and listed on the left; click one to continue it. Under each of your messages, **Use again** puts it back in the message box and **Save prompt** keeps it under a name. See [Saved chats and prompts](#saved-chats-and-prompts).
 - Formulas and symbols that the model writes as LaTeX, such as `$\rightarrow$`, are shown as plain characters (→). This also works in the terminal, but output sent to a file or program stays as the model wrote it. LaTeX that is too complicated for this, such as a matrix, stays as it is.
@@ -379,9 +380,39 @@ llmc activity --delete
 - It follows the setting for saving chats: with `--no-history` or `history = false`, nothing is recorded. `activity = true` records always, `activity = false` never.
 - **It is a help, not proof.** You can change or delete the file, and a program that is ended by force cannot record its last call. What an approved command or a server does by itself is not in it either.
 
+## Modes
+
+| Mode | What the model can do | When it asks you |
+|---|---|---|
+| **Chat** | Only answer | Never |
+| **Agent** | Use [tools](#tools), skills and MCP servers, or those of the [agent](#agents) you chose | Before it changes or runs something |
+| **Code** | Read, search and change files in the working folder, and run commands | Once per request to agree to its plan, and before every command |
+
+Choose the mode above the message box in the GUI, with `--mode code` on the command line, or with `/mode code` in `llmc chat`. `--mode agent` is the same as `--tools`. You can switch during a chat. The model must support tool calling for Agent and Code.
+
+### Code mode
+
+```powershell
+llmc chat --mode code
+```
+
+1. The model reads the files your request is about and shows a plan. Nothing is changed until you agree. If you decline, write what should be different.
+2. It then changes files without asking for each one. That holds for this request only: your next message needs a new plan.
+3. Afterwards, **Review changes** in the GUI shows every changed file. **Undo** puts a file back as it was before the first change, and **Keep** accepts it. In `llmc chat` these are `/changes`, `/undo [FILE]` and `/keep [FILE]`. The model is told what you undid.
+4. After 60 rounds of tool calls it pauses. **Continue**, or `/continue`, goes on with the same plan.
+
+What to know:
+
+- **It still asks** for each change of a file or folder whose name starts with a dot, such as `.git`, `.github` or `.llmc`, and of likely secrets such as key files. Files outside the working folder are closed.
+- **The plan is not checked against the changes.** After you agree, the model could change other files in the folder too, so look at the review.
+- **Undo covers the model's own edits, not what a command did.** If you or a command also changed a file, it says so and asks before it undoes that too. Files over 2 MB cannot be changed.
+- **The list of changes is lost when `llmc` closes.** The files stay as they are. `llmc ask --mode code` only prints which files it changed, so use `llmc chat` or the GUI if you may want to undo. For anything important, also use Git.
+- Your own tools, MCP servers and other agents are not used in Code mode. Skills are.
+- For scripts, `--allow propose_plan` agrees to every plan. IT can turn off tools for Code mode too, with `disabled_tools`. Without `propose_plan`, every change asks.
+
 ## Tools
 
-Tools are off unless you pass `--tools` or set `use_tools = true`. They work in the folder you start `llmc` in. The model must support tool calling.
+Tools are off unless you choose the Agent or Code [mode](#modes), pass `--tools` or set `use_tools = true`. They work in the folder you start `llmc` in. The model must support tool calling.
 
 | Tool | Asks first? |
 |---|---|

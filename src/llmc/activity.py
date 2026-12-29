@@ -27,6 +27,7 @@ APPROVAL = {
     "always": "you approved, also for later",
     "before": "approved earlier in the session",
     "--allow": "allowed by --allow",
+    "plan": "covered by the plan you approved",
     "no": "you declined",
     "nobody": "nobody there to approve",
     "": "",  # it failed before the question
