@@ -160,7 +160,7 @@ class Editor:
             servers = tuple(f"{server}_" for server in self.session.cfg.mcp_servers)
             missing = [t for t in item.tools if t not in known and not (servers and t.startswith(servers))]
             entry["problem"] = str(e) if not missing else (
-                f"it needs {', '.join(missing)}. Set this up in config.toml and restart llmc"
+                f"it needs {', '.join(missing)}. Set this up in config.toml, then choose Restart connections under Settings"
                 + (". Choose Set up to see what to add" if entry["ready_made"] else ", or untick it under Edit")
             )
         return entry

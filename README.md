@@ -583,7 +583,18 @@ In `llmc gui`, choose **Agents** on the left. The page lists all your agents wit
 - **Remove** keeps the file as `NAME.md.old`. It warns you if a schedule uses the agent.
 - **Ready-made agents** lists the examples. **Install** and **Update** do the same as [`llmc add`](#install-and-update-ready-made-agents), and then show what is left to do, with the section for `config.toml` to copy. **Set up** shows that again.
 - **Tests** holds the [saved questions](#test-an-agent) for an agent and runs them.
-- Opening the page also reads agent and skill files that you copied or changed by hand, without a restart. If anything changed, tools you allowed for the session ask again. Changes to `config.toml` still need a restart.
+- Opening the page also reads agent and skill files that you copied or changed by hand, without a restart. If anything changed, tools you allowed for the session ask again. For changes to `config.toml`, see [Settings](#set-up-connections-in-the-gui).
+
+### Set up connections in the GUI
+
+In `llmc gui`, choose **Settings** at the bottom left. There you can set up which websites, Git repositories, Outlook folders and Oracle connections agents may use. These are the `[mcp.NAME]` sections of your configuration file, so everything also works from there.
+
+- **Check** starts the program once with your settings, says whether it works, and shows which lines of `config.toml` change. **Save** writes exactly those, and restarts only that connection.
+- Before each change, a copy of the file goes to the folder `config-backups` next to it. Comments stay, except inside a line that changes.
+- **Show the names in my Outlook** lists your mail folders and calendars.
+- **Restart connections** reads the `[mcp.NAME]` and `[tools.NAME]` sections again after you changed them by hand, and starts all connections anew. Other settings still need a restart of `llmc`. A new session also ends database sessions and sign-ins in the browser.
+- A database that you set up here is always read-only. Turning that off, allowing `--send` for emails, and choosing the tools that run without asking need an editor. The page shows them.
+- Connections from IT are shown and cannot be changed.
 
 ### Install and update ready-made agents
 

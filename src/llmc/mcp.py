@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 
 from . import __version__
@@ -450,11 +451,20 @@ class Hub:
                 self.failed[server.name] = e
                 server.stop()
 
-        threads = [threading.Thread(target=begin, args=(s,)) for s in self.servers.values()]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        _together(begin, [s for s in self.servers.values() if not s.tools])
+
+    def update(self, cfg, again: bool = False) -> None:
+        """Use the servers that cfg has now. Those that did not change keep their session,
+        unless all are to start again. Nobody may be using the servers meanwhile."""
+        old, hidden = self.servers, cfg.key_names
+        kept = {
+            n: s for n, s in old.items()
+            if not again and n not in self.failed and s.tools and cfg.mcp_servers.get(n) == s.spec
+        }  # fmt: skip
+        _together(Server.stop, [s for n, s in old.items() if n not in kept])
+        self.servers = {n: kept.get(n) or Server(n, spec, hidden) for n, spec in cfg.mcp_servers.items()}
+        self.failed = {}
+        self.start()
 
     def warnings(self) -> list[str]:
         """Why some servers are not running."""
@@ -487,8 +497,12 @@ class Hub:
             server.cancelled = False
 
     def close(self) -> None:
-        threads = [threading.Thread(target=s.stop) for s in self.servers.values()]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        _together(Server.stop, list(self.servers.values()))
+
+
+def _together(action: Callable[[Server], None], servers: list[Server]) -> None:
+    threads = [threading.Thread(target=action, args=(s,)) for s in servers]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()

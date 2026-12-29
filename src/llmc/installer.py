@@ -260,6 +260,11 @@ def _apply(name: str, replace: bool) -> Result:
     return Result(target(name), path, state, backup)
 
 
+def part(name: str) -> None:
+    """Install or update a single file, such as the program of a server."""
+    _apply(name, False)
+
+
 def files(names: list[str]) -> list[str]:
     for name in names:
         if name not in AGENTS:

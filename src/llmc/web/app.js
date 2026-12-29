@@ -1101,9 +1101,17 @@ function showSetup(name, found, ready = true) {
     } else body.append(el("p", { textContent: "Everything was up to date." }));
   }
   if (problem) body.append(helpText(problem, "warning"));
+  const links = sections.map((text) => text.match(/^\[mcp\.(\w+)\]/)?.[1]).filter(Boolean);
+  for (const kind of links) {
+    body.append(el("p", {}, "It needs a connection. ", press(`Set up ${{ web: "websites", git: "repositories", outlook: "Outlook", oracle: "a database" }[kind] || kind}`, async () => {
+      closeCrew();
+      await openSettings(kind);
+    })));
+  }
   if (sections.length) {
-    body.append(el("p", { textContent: `Add this at the end of ${config}, and replace what is in CAPITALS. Then close llmc and start it again.` }),
-      ...sections.map((text) => codeBlock(text.trim())));
+    body.append(el("details", { open: links.length < sections.length }, el("summary", { textContent: "Add it to config.toml by hand" }),
+      el("p", { textContent: `Add this at the end of ${config}, and replace what is in CAPITALS. Then choose Settings, and Restart connections.` }),
+      ...sections.map((text) => codeBlock(text.trim()))));
   }
   if (steps.length) {
     body.append(el("p", { textContent: sections.length ? "Also do this:" : "Do this, if you have not yet:" }),
@@ -1112,6 +1120,158 @@ function showSetup(name, found, ready = true) {
   if (!sections.length && !steps.length && !problem) body.append(el("p", { textContent: "Nothing is left to do. You can use it now." }));
   showView("setup-view", name ? `Set up ${name}` : "Updated");
 }
+
+// --- Settings ---
+
+let links = { servers: [], kinds: [] };
+let link = null; // in the form: { kind, name, values }; without a name it is a new one
+let reviewed = null;
+let linking = false; // a connection is being started
+const setting = reporting("setting-error");
+const linkButton = (label, action) => el("button", { type: "button", textContent: label, onclick: setting(action) });
+
+function showSetting(id, title) {
+  for (const view of ["setting-list", "link-form", "link-review"]) $(view).hidden = view !== id;
+  $("setting").scrollTop = 0;
+  $("setting-title").textContent = title;
+}
+
+/** Starting a program can take a minute, so say so and lock the buttons. */
+async function waiting(button, text, action) {
+  const before = button.textContent;
+  const locked = [...$("setting").querySelectorAll("button")].filter((b) => !b.disabled);
+  linking = true;
+  button.textContent = text;
+  for (const b of locked) b.disabled = true;
+  try {
+    return await action();
+  } finally {
+    linking = false;
+    button.textContent = before;
+    for (const b of locked) b.disabled = false;
+  }
+}
+
+function linkCard(server) {
+  const kind = links.kinds.find((k) => k.kind === server.kind);
+  const node = el("div", { className: "plan" }, el("h3", {}, kind?.title || server.name, el("small", { textContent: ` · ${server.name}${server.read_only ? " · read-only" : ""}` })));
+  for (const f of kind && server.values ? kind.fields : []) {
+    const value = server.values[f.key];
+    if (f.form === "tick" ? value : value.length) node.append(el("p", { className: "help", textContent: f.form === "tick" ? f.label : `${f.label}: ${[value].flat().join(", ")}` }));
+  }
+  if (server.kind === "oracle" && !server.read_only) node.append(helpText("Not read-only: agents can ask to change data. To limit it, add read_only = true by hand.", "warning"));
+  if (server.all_connections) node.append(helpText("Agents can use every connection saved in SQLcl.", "warning"));
+  if (links.locked && !server.from_it) node.append(helpText("Not used.", "state"));
+  else if (server.stale) node.append(helpText("Changed in the file, but not used yet. Choose Restart connections.", "state"));
+  else if (server.failed) node.append(helpText(`Does not work: ${server.failed}`, "warning"));
+  else if (server.running) {
+    node.append(el("p", { className: "help" }, el("span", { className: "good", textContent: "Works" }), `, with ${server.tools.length} tools.${server.trust.length ? ` These run without asking: ${server.trust.join(", ")}` : ""}`));
+  }
+  if (server.from_it) node.append(helpText("From IT, cannot be changed."));
+  const buttons = [];
+  if (server.editable) {
+    if (server.values) buttons.push(linkButton("Edit", () => openLink(kind, server)));
+    else node.append(helpText("It has settings that this page does not know. Change it in the file."));
+    const remove = linkButton("Remove", async () => {
+      if (!confirm(`Remove the connection "${server.name}"? Agents that need it stop working. A copy of config.toml is kept.`)) return;
+      await waiting(remove, "Removing…", () => api("connections", { action: "remove", name: server.name, stamp: links.stamp }));
+      await loadLinks("Removed.");
+    });
+    buttons.push(remove);
+  }
+  if (buttons.length) node.append(el("div", { className: "choices" }, ...buttons));
+  return node;
+}
+
+async function loadLinks(said = "") {
+  links = await ask("connections", { action: "show" });
+  $("setting-about").textContent = links.locked || `What agents may reach outside their folder. It is stored in ${links.path}.`;
+  const missing = links.kinds.filter((k) => k.usable && !links.servers.some((s) => s.kind === k.kind || s.name === k.kind));
+  $("links").replaceChildren(...links.servers.map(linkCard), ...(links.locked || links.problem ? [] : missing.map((k) =>
+    el("div", { className: "plan" }, el("h3", {}, k.title, el("small", { textContent: " · not set up" })), helpText(k.about),
+      el("div", { className: "choices" }, linkButton("Set up", () => openLink(k)))))));
+  $("setting-status").textContent = said;
+  $("setting-error").textContent = links.problem;
+}
+
+function openLink(kind, server = null) {
+  link = { kind, name: server?.name };
+  const shown = server ? server.values : kind.start;
+  $("link-about").textContent = kind.about;
+  $("link-fields").replaceChildren(...kind.fields.flatMap((f) => {
+    const value = shown[f.key];
+    const id = `link-${f.key}`;
+    if (f.form === "tick") {
+      if (!f.add && !value) return [];
+      return [el("label", { className: "switch" }, el("input", { type: "checkbox", id, checked: Boolean(value) }), el("span", { textContent: f.label }))];
+    }
+    const box = f.form === "text" ? el("input", { type: "text", id, autocomplete: "off" }) : el("textarea", { id, rows: Math.max(3, (value?.length || 0) + 1) });
+    box.value = [value || []].flat().join("\n");
+    box.placeholder = f.example;
+    return [el("label", { htmlFor: id, textContent: f.label }), box, ...(f.about ? [helpText(f.about)] : [])];
+  }));
+  $("link-more").replaceChildren();
+  if (kind.kind === "outlook") {
+    const list = linkButton("Show the names in my Outlook", async () => {
+      const { text } = await waiting(list, "Asking Outlook…", () => ask("connections", { action: "outlook-folders", name: link.name }));
+      $("link-more").replaceChildren(el("pre", { tabIndex: 0, textContent: text }));
+    });
+    $("link-more").append(list);
+  }
+  untouched = JSON.stringify(linkValues());
+  showSetting("link-form", server ? `Edit ${server.name}` : `Set up ${kind.title}`);
+  $("link-fields").querySelector("input, textarea").focus();
+}
+
+const linkValues = () => Object.fromEntries(link.kind.fields.map((f) => {
+  const box = $(`link-${f.key}`);
+  return [f.key, !box ? false : f.form === "tick" ? box.checked : box.value];
+}));
+
+const checkLink = setting(async () => {
+  reviewed = await waiting($("link-check"), "Trying it… this can take a minute", () =>
+    ask("connections", { action: "check", kind: link.kind.kind, name: link.name, stamp: links.stamp, values: linkValues() }));
+  const { problem, notes, diff, path } = reviewed;
+  const code = el("pre", { tabIndex: 0 });
+  for (const line of diff) code.append(el("span", { className: line[0] === "+" ? "add" : "del", textContent: `${line}\n` }));
+  $("link-result").replaceChildren(
+    ...(problem ? [helpText(`It does not work: ${problem}`, "warning")] : notes.map((text, i) => helpText(text, i ? "warning" : "good"))),
+    el("p", { textContent: diff.length ? `This changes in ${path}:` : "Nothing changes in the file." }), ...(diff.length ? [code] : []));
+  $("link-save").textContent = problem ? "Save anyway" : "Save";
+  showSetting("link-review", "Check the change");
+  $("link-save").focus();
+});
+
+const saveLink = setting(async () => {
+  try {
+    await waiting($("link-save"), "Saving…", () => api("connections", { action: "save", id: reviewed.id }));
+  } catch (error) {
+    showSetting("link-form", $("setting-title").textContent); // it must be checked again
+    throw error;
+  }
+  showSetting("setting-list", "Settings");
+  await loadLinks("Saved. A copy of the earlier file is in the folder config-backups next to it.");
+});
+
+function leaveLink() {
+  if (JSON.stringify(linkValues()) !== untouched && !confirm("Close without saving your changes?")) return;
+  $("setting-error").textContent = "";
+  showSetting("setting-list", "Settings");
+}
+
+function closeSettings() {
+  $("setting").close();
+  if (!busy) start(); // agents and tools may have changed
+}
+
+const openSettings = attempt(async (kind) => {
+  $("setting-error").textContent = "";
+  showSetting("setting-list", "Settings");
+  await loadLinks();
+  $("setting").showModal();
+  const found = links.kinds.find((k) => k.kind === kind);
+  if (found?.usable && !links.locked && !links.problem && !links.servers.some((s) => s.kind === kind || s.name === kind)) openLink(found);
+});
 
 // --- Tests ---
 
@@ -1403,6 +1563,26 @@ $("check").onclick = check;
 $("activity").onclick = activity;
 $("schedules").onclick = openPlanner;
 $("agents").onclick = openCrew;
+$("settings").onclick = () => openSettings();
+$("setting-close").onclick = closeSettings;
+$("setting").oncancel = (e) => {
+  e.preventDefault();
+  if (linking) return;
+  if (!$("link-form").hidden) leaveLink();
+  else if (!$("link-review").hidden) $("link-back").click();
+  else closeSettings();
+};
+$("setting-restart").onclick = setting(async () => {
+  await waiting($("setting-restart"), "Restarting…", () => api("connections", { action: "restart" }));
+  await loadLinks("Restarted.");
+});
+$("link-cancel").onclick = leaveLink;
+$("link-back").onclick = () => showSetting("link-form", link.name ? `Edit ${link.name}` : `Set up ${link.kind.title}`);
+$("link-save").onclick = saveLink;
+$("link-form").onsubmit = (e) => {
+  e.preventDefault();
+  checkLink();
+};
 $("crew-close").onclick = closeCrew;
 $("crew").oncancel = (e) => {
   e.preventDefault();

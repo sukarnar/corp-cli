@@ -54,6 +54,7 @@
     <button id="check" type="button">Check connection</button>
     <button id="activity" type="button">Show activity</button>
     <button id="schedules" type="button">Schedules</button>
+    <button id="settings" type="button">Settings</button>
   </section>
 </aside>
 
@@ -166,6 +167,27 @@
     <input id="test-name" type="text" maxlength="60" autocomplete="off" placeholder="Optional; otherwise the question">
     <div class="buttons"><button id="test-cancel" type="button">Cancel</button> <button id="test-save" class="primary">Save</button></div>
   </form>
+</dialog>
+
+<dialog id="setting" class="wide" aria-labelledby="setting-title">
+  <h2 id="setting-title">Settings</h2>
+  <p class="help warning problem" id="setting-error" role="alert"></p>
+  <div id="setting-list">
+    <p class="help" id="setting-about"></p>
+    <div id="links"></div>
+    <p id="setting-status" class="help" role="status"></p>
+    <div class="buttons"><button id="setting-restart" type="button">Restart connections</button> <button id="setting-close" type="button" class="primary">Close</button></div>
+  </div>
+  <form id="link-form" class="fields" hidden>
+    <p class="help" id="link-about"></p>
+    <div id="link-fields" class="fields"></div>
+    <div id="link-more"></div>
+    <div class="buttons"><button id="link-cancel" type="button">Cancel</button> <button id="link-check" class="primary">Check</button></div>
+  </form>
+  <div id="link-review" hidden>
+    <div id="link-result"></div>
+    <div class="buttons"><button id="link-back" type="button">Back</button> <button id="link-save" type="button" class="primary">Save</button></div>
+  </div>
 </dialog>
 
 <dialog id="planner" class="wide" aria-labelledby="planner-title">

@@ -27,6 +27,7 @@ from .editor import Editor
 from .errors import LlmcError
 from .mcp import Hub
 from .planner import Planner
+from .settings import Settings
 from .skills import Skill, get
 from .tester import Tester
 from .tools import Toolbox
@@ -82,11 +83,14 @@ class Session:
     ):
         # About agent files that were skipped, and MCP servers that did not start.
         self.agent_warnings = warnings or []
-        self.warnings = self.agent_warnings + (hub.warnings() if hub else [])
+        self.hub_warnings = hub.warnings() if hub else []
+        self.warnings = self.agent_warnings + self.hub_warnings
         self.hub = hub
+        self.lost = ""  # about an agent that can no longer be used
         self.planner = planner or Planner(cfg, skills, hub)
         self.editor = Editor(self)
         self.tester = Tester(self)
+        self.settings = Settings(self)
         self.trial: Toolbox | None = None  # of the agent being tested
         self.cfg = cfg
         self.skills = skills
@@ -192,30 +196,48 @@ class Session:
         if not self.busy.acquire(blocking=False):
             return False  # the next time
         try:
-            crew, warnings = agents.discover()
-            found = skill_files.discover()[0]
-            if (crew, warnings, found) == (self.crew, self.agent_warnings, self.skills):
-                return False
-            old, model, before = self.agent, self.model, (self.crew, self.skills)
-            self.crew, self.skills = crew, found
-            try:
-                self.boxes = self._boxes()
-            except LlmcError:  # such as --allow for a tool that only a removed agent had
-                self.crew, self.skills = before
-                raise
-            self.warnings = warnings + [w for w in self.warnings if w not in self.agent_warnings]
-            self.agent_warnings = warnings
-            self.planner.skills = found
-            try:
-                self._choose(old.name if old and old.name in crew else None)
-            except LlmcError as e:  # it no longer works, for example without its folder
-                self._choose(None)
-                self.warnings = [*self.warnings, f"The agent {old.name} cannot be used: {e}"]
-            if old and self.agent and self.agent.model == old.model:
-                self.model = model  # keep what the user chose since
-            return True
+            return self._reread()
         finally:
             self.busy.release()
+
+    def connect(self, again: bool) -> None:
+        """Use the servers in cfg now. The caller sees to it that no reply is being written."""
+        before = set(self.hub.servers) if self.hub else set()
+        if not self.hub:
+            self.hub = self.planner.hub = Hub(self.cfg)
+        self.hub.update(self.cfg, again)
+        offered = {name for name, _, _ in self.hub.offered()}
+        prefixes = tuple(f"{name}_" for name in before | set(self.hub.servers))
+        self.allow = tuple(t for t in self.allow if t in offered or not (prefixes and t.startswith(prefixes)))
+        self.warnings = [w for w in self.warnings if w not in self.hub_warnings]
+        self.hub_warnings = self.hub.warnings()
+        self.warnings += self.hub_warnings
+        self._reread(always=True)
+
+    def _reread(self, always: bool = False) -> bool:
+        crew, warnings = agents.discover()
+        found = skill_files.discover()[0]
+        if not always and (crew, warnings, found) == (self.crew, self.agent_warnings, self.skills):
+            return False
+        old, model, before = self.agent, self.model, (self.crew, self.skills)
+        self.crew, self.skills = crew, found
+        try:
+            self.boxes = self._boxes()
+        except LlmcError:  # such as --allow for a tool that only a removed agent had
+            self.crew, self.skills = before
+            raise
+        self.warnings = warnings + [w for w in self.warnings if w not in self.agent_warnings and w != self.lost]
+        self.agent_warnings = warnings
+        self.planner.skills = found
+        try:
+            self._choose(old.name if old and old.name in crew else None)
+        except LlmcError as e:  # it no longer works, for example without its folder
+            self._choose(None)
+            self.lost = f"The agent {old.name} cannot be used: {e}"
+            self.warnings = [*self.warnings, self.lost]
+        if old and self.agent and self.agent.model == old.model:
+            self.model = model  # keep what the user chose since
+        return True
 
     def _choose(self, name: str | None) -> None:
         """Switch agent. Each has its own toolbox, so "always allow" is not shared."""
@@ -758,6 +780,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/forget": session.forget,
             "/api/agent": session.editor.act,
             "/api/tests": session.tester.act,
+            "/api/connections": session.settings.act,
             "/api/schedule": session.planner.act,
             "/api/schedule-tools": session.planner.tools,
             "/api/save-prompt": session.save_prompt,
@@ -841,6 +864,8 @@ def serve(
     finally:
         server.session.stop()
         server.session.planner.close()
+        if server.session.hub:  # it can be another one than at the start
+            server.session.hub.close()
         server.server_close()
         crashed = own and own.proc and own.proc.poll()  # None if it still runs, as after Ctrl+C
         if own:
