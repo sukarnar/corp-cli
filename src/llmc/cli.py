@@ -1390,7 +1390,8 @@ def cmd_config(args) -> int:
         for spec in cfg.mcp_servers.values():
             spec["env"] = dict.fromkeys(spec["env"], "(hidden)")
         for key, value in vars(cfg).items():
-            print(f"{key} = {value!r}")
+            if key != "given":
+                print(f"{key} = {value!r}")
         print(f"api_key = {'(set)' if cfg.api_key else '(not set)'}")
     return 0
 

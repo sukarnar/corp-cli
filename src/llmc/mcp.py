@@ -459,7 +459,7 @@ class Hub:
         old, hidden = self.servers, cfg.key_names
         kept = {
             n: s for n, s in old.items()
-            if not again and n not in self.failed and s.tools and cfg.mcp_servers.get(n) == s.spec
+            if not again and s.hidden == hidden and n not in self.failed and s.tools and cfg.mcp_servers.get(n) == s.spec
         }  # fmt: skip
         _together(Server.stop, [s for n, s in old.items() if n not in kept])
         self.servers = {n: kept.get(n) or Server(n, spec, hidden) for n, spec in cfg.mcp_servers.items()}

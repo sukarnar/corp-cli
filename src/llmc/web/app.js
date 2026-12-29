@@ -1183,11 +1183,26 @@ function linkCard(server) {
   return node;
 }
 
+function groupCard(group) {
+  const node = el("div", { className: "plan" }, el("h3", { textContent: group.title }));
+  for (const f of group.fields) {
+    const value = group.values[f.key];
+    if (f.form === "tick" ? value : value.length) node.append(helpText(f.form === "tick" ? f.label : `${f.label}: ${[value].flat().join(", ")}`));
+    if (group.over[f.key]) node.append(helpText(`${f.label}: ${group.over[f.key]}`, "warning"));
+  }
+  if (node.childElementCount === 1) node.append(helpText(group.about));
+  for (const text of group.notes) node.append(helpText(text));
+  if (group.stale) node.append(helpText("Changed in the file, but not used yet. Choose Restart connections.", "state"));
+  if (group.editable) node.append(el("div", { className: "choices" }, linkButton("Edit", () => openLink({ ...group, start: group.values }))));
+  return node;
+}
+
 async function loadLinks(said = "") {
   links = await ask("connections", { action: "show" });
-  $("setting-about").textContent = links.locked || `What agents may reach outside their folder. It is stored in ${links.path}.`;
+  $("setting-about").textContent = `The model server, and what agents may reach outside their folder. It is stored in ${links.path}.`;
+  $("setting-locked").textContent = links.locked;
   const missing = links.kinds.filter((k) => k.usable && !links.servers.some((s) => s.kind === k.kind || s.name === k.kind));
-  $("links").replaceChildren(...links.servers.map(linkCard), ...(links.locked || links.problem ? [] : missing.map((k) =>
+  $("links").replaceChildren(...links.groups.map(groupCard), ...links.servers.map(linkCard), ...(links.locked || links.problem ? [] : missing.map((k) =>
     el("div", { className: "plan" }, el("h3", {}, k.title, el("small", { textContent: " · not set up" })), helpText(k.about),
       el("div", { className: "choices" }, linkButton("Set up", () => openLink(k)))))));
   $("setting-status").textContent = said;
@@ -1208,7 +1223,7 @@ function openLink(kind, server = null) {
     const box = f.form === "text" ? el("input", { type: "text", id, autocomplete: "off" }) : el("textarea", { id, rows: Math.max(3, (value?.length || 0) + 1) });
     box.value = [value || []].flat().join("\n");
     box.placeholder = f.example;
-    return [el("label", { htmlFor: id, textContent: f.label }), box, ...(f.about ? [helpText(f.about)] : [])];
+    return [el("label", { htmlFor: id, textContent: f.label }), box, ...(f.about ? [helpText(f.about)] : []), ...(kind.over?.[f.key] ? [helpText(kind.over[f.key], "warning")] : [])];
   }));
   $("link-more").replaceChildren();
   if (kind.kind === "outlook") {
@@ -1218,8 +1233,15 @@ function openLink(kind, server = null) {
     });
     $("link-more").append(list);
   }
+  if (kind.kind === "models") {
+    const list = linkButton("Show the models on the server", async () => {
+      const { text } = await waiting(list, "Asking the server…", () => ask("connections", { action: "models" }));
+      $("link-more").replaceChildren(el("pre", { tabIndex: 0, textContent: text }));
+    });
+    $("link-more").append(list);
+  }
   untouched = JSON.stringify(linkValues());
-  showSetting("link-form", server ? `Edit ${server.name}` : `Set up ${kind.title}`);
+  showSetting("link-form", server || kind.values ? `Edit ${server?.name || kind.title}` : `Set up ${kind.title}`);
   $("link-fields").querySelector("input, textarea").focus();
 }
 
@@ -1231,11 +1253,12 @@ const linkValues = () => Object.fromEntries(link.kind.fields.map((f) => {
 const checkLink = setting(async () => {
   reviewed = await waiting($("link-check"), "Trying it… this can take a minute", () =>
     ask("connections", { action: "check", kind: link.kind.kind, name: link.name, stamp: links.stamp, values: linkValues() }));
-  const { problem, notes, diff, path } = reviewed;
+  const { problem, works, notes, lines, diff, path } = reviewed;
   const code = el("pre", { tabIndex: 0 });
   for (const line of diff) code.append(el("span", { className: line[0] === "+" ? "add" : "del", textContent: `${line}\n` }));
   $("link-result").replaceChildren(
-    ...(problem ? [helpText(`It does not work: ${problem}`, "warning")] : notes.map((text, i) => helpText(text, i ? "warning" : "good"))),
+    ...(problem ? [helpText(`It does not work: ${problem}`, "warning")] : works.map((text) => helpText(text, "good"))),
+    ...notes.map((text) => helpText(text, "warning")), ...lines.map(([name, text]) => helpText(`${name}: ${text}`)),
     el("p", { textContent: diff.length ? `This changes in ${path}:` : "Nothing changes in the file." }), ...(diff.length ? [code] : []));
   $("link-save").textContent = problem ? "Save anyway" : "Save";
   showSetting("link-review", "Check the change");

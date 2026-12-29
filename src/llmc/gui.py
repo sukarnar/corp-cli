@@ -17,6 +17,7 @@ import sys
 import threading
 import webbrowser
 from collections.abc import Callable, Iterator
+from dataclasses import fields, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -95,7 +96,7 @@ class Session:
         self.cfg = cfg
         self.skills = skills
         self.options = options
-        self.client = Client(cfg)  # loads certificates once; asks for a key password if needed
+        self.client = Client(replace(cfg))  # loads certificates once; asks for a key password if needed
         self.speech = self.client.for_audio()
         self.active: Client | None = None
         self.crew = crew or {}
@@ -199,6 +200,18 @@ class Session:
             return self._reread()
         finally:
             self.busy.release()
+
+    def use(self, cfg: Config, client: Client) -> None:
+        """Go on with other settings. The caller sees to it that no reply is being written."""
+        changed = {f.name for f in fields(cfg) if getattr(self.cfg, f.name) != getattr(cfg, f.name)}
+        for name in changed:  # in place, because the schedules use the same object
+            setattr(self.cfg, name, getattr(cfg, name))
+        for name in changed & {"image_model", "audio_model"}:
+            setattr(self, name, getattr(cfg, name))
+        if changed & {"base_url", "models", "model_names", "model"}:  # what was chosen may not exist there
+            self.model = (self.agent and self.agent.model) or cfg.model
+        self.client, self.speech = client, client.for_audio()
+        self.gauge = context.Gauge()
 
     def connect(self, again: bool) -> None:
         """Use the servers in cfg now. The caller sees to it that no reply is being written."""

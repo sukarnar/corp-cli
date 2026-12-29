@@ -28,11 +28,13 @@ from .errors import AuthError, ConfigError, ConnectError, LlmcError
 
 
 class Client:
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, ask: bool = True, context: ssl.SSLContext | None = None):
+        """ask: whether the password of a key may be asked for. context: certificates that are loaded already."""
         cfg.check_endpoint()
         self.cfg = cfg
         self.url = urlsplit(cfg.base_url)
-        self.context = tls.build_context(cfg) if cfg.is_tls else None
+        self.ask = ask
+        self.context = (context or tls.build_context(cfg, ask)) if cfg.is_tls else None
         self.tls_info: dict | None = None
         self._sock: socket.socket | None = None
         self._aborted = False
@@ -56,7 +58,7 @@ class Client:
         if cfg is not self.cfg:
             cfg.check_endpoint()
             other.cfg, other.url = cfg, urlsplit(cfg.base_url)
-            other.context = (self.context or tls.build_context(cfg)) if cfg.is_tls else None
+            other.context = (self.context or tls.build_context(cfg, self.ask)) if cfg.is_tls else None
         return other
 
     def abort(self) -> None:

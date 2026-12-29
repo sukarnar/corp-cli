@@ -1,4 +1,4 @@
-"""The page of the GUI where connections are set up: websites, repositories, Outlook, databases.
+"""The page of the GUI for connections (websites, repositories, Outlook, databases) and the server.
 
 They stay sections of the configuration file, which can also be changed by hand. A change
 is made in two steps: "check" tries it and shows the lines that would differ, and "save"
@@ -28,6 +28,7 @@ from .editor import change, free, stamp
 from .errors import LlmcError
 from .mcp import Server, plain
 from .process import environment
+from .server_settings import GROUPS, ServerSettings
 
 if TYPE_CHECKING:
     from .gui import Session
@@ -87,60 +88,135 @@ def toml(value: object) -> str:
         return "true" if value else "false"
     if isinstance(value, list):
         return f"[{', '.join(map(toml, value))}]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{_key(key)} = {toml(item)}" for key, item in value.items()) + " }"
     if isinstance(value, str):
         simple = "\\" in value and "'" not in value and value.isprintable()
         return f"'{value}'" if simple else json.dumps(value, ensure_ascii=False)
     raise ValueError
 
 
-def _sections(lines: list[str], name: str) -> list[tuple[int, int]]:
-    """Where [mcp.NAME] and the sections below it, such as [mcp.NAME.env], begin and end."""
-    own = re.compile(rf"""[ \t]*\[[ \t]*mcp[ \t]*\.[ \t]*(["']?){re.escape(name)}\1[ \t]*[\].]""")
-    heads = [i for i, line in enumerate(lines) if re.match(r"[ \t]*\[", line)]
-    found = []
-    for i, end in zip(heads, [*heads[1:], len(lines)], strict=True):
-        if own.match(lines[i]):
-            while end < len(lines) and end > i + 1 and lines[end - 1].startswith("#"):
-                end -= 1  # a note right above the next section belongs to that one
-            found.append((i, end))
-    return found
+def _key(name: str) -> str:
+    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name, ensure_ascii=False)
 
 
-def rewrite(text: str, name: str, old: dict | None, new: dict | None) -> str:
-    """The file with this section changed, added (old is None) or removed (new is None).
-    Raises ValueError if the result would not say exactly that."""
-    wanted = copy.deepcopy(tomllib.loads(text))
-    lines = text.splitlines(True)
-    if old is None:
-        block = "".join(f"{key} = {toml(value)}\n" for key, value in new.items())
-        out = (text.rstrip() + "\n\n" if text.strip() else "") + f"[mcp.{name}]\n{block}"
-    else:
-        places = _sections(lines, name)
-        if not places:
-            raise ValueError
-        if new is None:
-            for begin, end in reversed(places):
-                del lines[begin:end]
-        else:
-            for key in [k for k in {**old, **new} if old.get(k) != new.get(k)]:
-                _set(lines, name, key, new.get(key))
-        out = "".join(lines)
-    servers = wanted.setdefault("mcp", {})
-    servers.pop(name, None)
-    if new is not None:
-        servers[name] = new
-    got = tomllib.loads(out)
-    got.setdefault("mcp", {})
-    if got != wanted:
-        raise ValueError
+def _table(line: str) -> tuple[str, ...] | None:
+    """The table that a line such as [mcp.web] begins, or None for other lines."""
+    if not re.match(r"[ \t]*\[", line):
+        return None
+    try:
+        found, path = tomllib.loads(line), []
+    except tomllib.TOMLDecodeError:
+        return None  # the end or a part of a list
+    while found:
+        if isinstance(found, list):  # [[name]]
+            found = found[0]
+            continue
+        [(key, found)] = found.items()
+        path.append(key)
+    return tuple(path)
+
+
+def _sections(lines: list[str], table: tuple[str, ...]) -> list[tuple[int, int]]:
+    """Where this table and those below it begin and end, with their [line]. () is the start of the file."""
+    heads = [(i, path) for i, line in enumerate(lines) if (path := _table(line)) is not None]
+    ends = [i for i, _ in heads[1:]] + [len(lines)] * bool(heads)
+    found = [] if table else [(-1, heads[0][0] if heads else len(lines))]
+    if table:
+        found = [(i, end) for (i, path), end in zip(heads, ends, strict=True) if path[: len(table)] == table]
+    out = []
+    for begin, end in found:
+        while begin + 1 < end < len(lines) and lines[end - 1].startswith("#"):
+            end -= 1  # a note right above the next table belongs to that one
+        out.append((begin, end))
     return out
 
 
-def _set(lines: list[str], name: str, key: str, value: object) -> None:
-    begin, end = _sections(lines, name)[0]
-    new = [] if value is None else [f"{key} = {toml(value)}\n"]
+def rewrite(text: str, name: str, old: dict | None, new: dict | None) -> str:
+    """The file with this connection changed, added (old is None) or removed (new is None).
+    Raises ValueError if the result would not say exactly that."""
+    table = ("mcp", name)
+    if old is not None and new is not None:
+        return edit(text, [(table, key, new.get(key)) for key in {**old, **new} if old.get(key) != new.get(key)])
+    wanted = tomllib.loads(text)
+    if new is not None:
+        out = _append(text, table, new)
+        wanted.setdefault("mcp", {})[name] = new
+    else:
+        lines = text.splitlines(True)
+        for begin, end in reversed(_sections(lines, table)):
+            del lines[begin:end]
+        out = "".join(lines)
+        wanted["mcp"].pop(name)
+    return _same(out, wanted)
+
+
+def edit(text: str, changes: list[tuple[tuple[str, ...], str, object]]) -> str:
+    """The file with (table, setting, value) changed; None takes a setting out.
+    Raises ValueError if the result would not say exactly that."""
+    wanted = tomllib.loads(text)
+    for table, key, value in changes:
+        place = wanted
+        for part in table:
+            place = place.setdefault(part, {})
+        old = place.get(key)
+        place.pop(key, None)
+        if value is not None:
+            place[key] = value
+        lines = text.splitlines(True)
+        own = [s for s in _sections(lines, (*table, key)) if _table(lines[s[0]]) == (*table, key)]
+        if own and isinstance(old, dict) and isinstance(value, dict):  # such as [models]: keep the lines that stay
+            for item in {**old, **value}:
+                if old.get(item) != value.get(item):
+                    _set(lines, (*table, key), item, value.get(item))
+            if list(_at("".join(lines), (*table, key))) != list(value):
+                begin, end = _sections(lines, (*table, key))[0]  # another order matters: the first is the default
+                lines[begin + 1 : end] = [f"{_key(k)} = {toml(v)}\n" for k, v in value.items()] + (["\n"] if end < len(lines) else [])
+            text = "".join(lines)
+            continue
+        for begin, end in reversed(own):
+            del lines[begin:end]
+        if table and not any(_table(lines[s[0]]) == table for s in _sections(lines, table)):
+            text = "".join(lines)
+            if value is not None:
+                text = _append(text, table, {key: value})
+            continue
+        _set(lines, table, key, value)
+        text = "".join(lines)
+    return _same(text, wanted)
+
+
+def _at(text: str, table: tuple[str, ...]) -> dict:
+    found = tomllib.loads(text)
+    for part in table:
+        found = found[part]
+    return found
+
+
+def _append(text: str, table: tuple[str, ...], items: dict) -> str:
+    block = "".join(f"{_key(key)} = {toml(value)}\n" for key, value in items.items())
+    return (text.rstrip() + "\n\n" if text.strip() else "") + f"[{'.'.join(map(_key, table))}]\n{block}"
+
+
+def _same(text: str, wanted: dict) -> str:
+    """The text, if it says what is wanted. A table without settings makes no difference."""
+
+    def full(value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        return {k: v for k, item in value.items() if (v := full(item)) != {}}
+
+    if full(tomllib.loads(text)) != full(wanted):
+        raise ValueError
+    return text
+
+
+def _set(lines: list[str], table: tuple[str, ...], key: str, value: object) -> None:
+    begin, end = next(s for s in _sections(lines, table) if s[0] < 0 or _table(lines[s[0]]) == table)
+    new = [] if value is None else [f"{_key(key)} = {toml(value)}\n"]
+    name = f"(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')"
     for i in range(begin + 1, end):
-        if re.match(rf"[ \t]*{key}[ \t]*=", lines[i]):
+        if re.match(rf"[ \t]*{name}[ \t]*=", lines[i]):
             for j in range(i + 1, end + 1):  # a list can go over several lines
                 try:
                     tomllib.loads("".join(lines[i:j]))
@@ -149,9 +225,19 @@ def _set(lines: list[str], name: str, key: str, value: object) -> None:
                 lines[i:j] = new
                 return
             raise ValueError
-    if not lines[begin].endswith("\n"):
-        lines[begin] += "\n"
-    lines[begin + 1 : begin + 1] = new
+    if not new:
+        return
+    # Where the commented example is, else after the last setting, else at the top.
+    at = begin + 1
+    for i in range(begin + 1, end):
+        if re.match(rf"#[ \t]*{name}[ \t]*=", lines[i]):
+            at = i + 1
+            break
+        if lines[i].strip() and not lines[i].startswith("#"):
+            at = i + 1
+    if at and not lines[at - 1].endswith("\n"):
+        lines[at - 1] += "\n"
+    lines[at:at] = new
 
 
 # --- the command of a program ---------------------------------------------------------
@@ -248,6 +334,7 @@ def _changed(kind: str, spec: dict, given: dict, new: bool) -> dict:
 class Settings:
     def __init__(self, session: Session):
         self.session = session
+        self.server = ServerSettings(session)
         self.checked: dict | None = None  # what "save" would write
 
     def act(self, body: dict) -> dict:
@@ -255,7 +342,9 @@ class Settings:
         if action == "show":
             return self._show()
         if action == "check":
-            return self._check(body)
+            return self._check_server(body) if body.get("kind") in GROUPS else self._check(body)
+        if action == "models":
+            return {"text": self.server.models()}
         if action == "outlook-folders":
             return {"text": self._outlook_folders(body)}
         with self.session.idle():
@@ -263,11 +352,11 @@ class Settings:
                 checked, self.checked = self.checked, None
                 if not checked or body.get("id") != checked["id"]:
                     raise LlmcError("check the change first")
-                self._store(checked["old"], checked["new"])
+                self._store(checked["old"], checked["new"], checked["server"])
             elif action == "remove":
                 self._remove(body)
             elif action == "restart":
-                self._apply(again=True)
+                self._apply(again=True, server=True)
             else:
                 raise LlmcError("unknown action")
         return {}
@@ -335,6 +424,11 @@ class Settings:
                     pass
             entry["editable"] = mine and spec is not None and not shown["locked"] and not shown["problem"]
             shown["servers"].append(entry)
+        shown["groups"] = self.server.show(bool(shown["problem"]))
+        if problem := shown["groups"][0]["problem"]:
+            shown |= {"problem": problem, "groups": []}
+            for entry in shown["servers"]:
+                entry["editable"] = False
         shown["kinds"] = [
             {
                 "kind": key, "title": kind.title, "about": kind.about, "fields": [vars(f) for f in kind.fields],
@@ -368,9 +462,9 @@ class Settings:
 
     # --- changing ---
 
-    def _open(self, body: dict) -> tuple[str, dict]:
+    def _open(self, body: dict, server: bool = False) -> tuple[str, dict]:
         """The file as the page showed it."""
-        if locked := self._locked():
+        if not server and (locked := self._locked()):
             raise LlmcError(locked)
         text, own = self._read()
         if stamp(text.encode()) != body.get("stamp"):
@@ -407,12 +501,29 @@ class Settings:
             changed = rewrite(text, name, old, new) if new != old else text
         except ValueError:
             raise LlmcError("llmc cannot make this change", f"Change it by hand in {config.user_path()}") from None
-        diff = [line for line in unified_diff(text.splitlines(), changed.splitlines(), n=0, lineterm="")][2:]
-        self.checked = {"id": secrets.token_hex(8), "old": text, "new": changed}
-        return {
-            "id": self.checked["id"], "problem": problem, "notes": notes, "path": str(config.user_path()),
-            "diff": [line for line in diff if not line.startswith("@@")],
-        }  # fmt: skip
+        works = [] if problem else notes[:1]
+        return self._review(text, changed, False) | {"problem": problem, "works": works, "notes": notes[1:], "lines": []}
+
+    def _review(self, old: str, new: str, server: bool) -> dict:
+        """Keep a change for "save", and show which lines differ."""
+        self.checked = {"id": secrets.token_hex(8), "old": old, "new": new, "server": server}
+        diff = [line for line in unified_diff(old.splitlines(), new.splitlines(), n=0, lineterm="")][2:]
+        return {"id": self.checked["id"], "path": str(config.user_path()), "diff": [line for line in diff if not line.startswith("@@")]}
+
+    def _check_server(self, body: dict) -> dict:
+        self.checked = None
+        text, _ = self._open(body, server=True)
+        given = body.get("values")
+        if not isinstance(given, dict):
+            raise LlmcError("wrong format")
+        changes, wanted = self.server.changes(str(body["kind"]), given, tomllib.loads(text))
+        try:
+            changed = edit(text, changes)
+        except (ValueError, AttributeError, StopIteration):
+            raise LlmcError("llmc cannot make this change", f"Change it by hand in {config.user_path()}") from None
+        found = self.server.attempt(changed, wanted)
+        works = [] if found["problem"] else ["The connection works."]
+        return self._review(text, changed, True) | found | {"works": works}
 
     def _try(self, name: str, kind: str, spec: dict) -> tuple[str, list[str]]:
         """Start the program once with these settings. Takes tools it does not have off the lists."""
@@ -457,8 +568,8 @@ class Settings:
             raise LlmcError("llmc cannot make this change", f"Remove [mcp.{name}] by hand from {config.user_path()}") from None
         self._store(text, changed)
 
-    def _store(self, old: str, new: str) -> None:
-        if locked := self._locked():
+    def _store(self, old: str, new: str, server: bool = False) -> None:
+        if not server and (locked := self._locked()):
             raise LlmcError(locked)
         path = config.user_path()
         if self._read()[0] != old:
@@ -471,20 +582,22 @@ class Settings:
             text = new.replace("\n", "\r\n") if raw and b"\r\n" in raw else new
             change(lambda: store._write(path, text), path)
         try:
-            self._apply()
+            self._apply(server=server)
         except LlmcError:
             if new != old:  # back to what worked
                 if raw is None:
                     change(path.unlink, path)
                 else:
                     change(lambda: store._write(path, raw.decode("utf-8-sig")), path)
-                self._apply()
+                self._apply(server=server)
             raise
 
-    def _apply(self, again: bool = False) -> None:
-        """Use the connections and own tools that the file has now."""
+    def _apply(self, again: bool = False, server: bool = False) -> None:
+        """Use the connections and own tools that the file has now, and with server: everything else."""
         s = self.session
-        found = config.load(None, s.cfg.profile)
+        found = self.server.load()
+        if server:
+            s.use(found, self.server.client(found))
         s.cfg.mcp_servers, s.cfg.custom_tools = found.mcp_servers, found.custom_tools
         s.connect(again)
 

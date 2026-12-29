@@ -53,7 +53,7 @@ def test_add_change_remove(page, ready, repo):  # noqa: F811
     before = path.read_text("utf-8")
     assert show(page)["servers"] == [] and "git_status" not in tools(page)
     found = store(page, {"folders": f'"{repo}"\n\n'}, kind="git")
-    assert found["problem"] == "" and "It works" in found["notes"][0] and all(line.startswith("+") for line in found["diff"])
+    assert found["problem"] == "" and "It works" in found["works"][0] and all(line.startswith("+") for line in found["diff"])
     assert path.read_text("utf-8").startswith(before.rstrip()) and (ready / "git" / "git_server.py").exists()
     (backup,) = (ready / "config-backups").iterdir()
     assert backup.read_text("utf-8") == before
@@ -157,7 +157,7 @@ def test_oracle_stays_read_only(page, ready, tmp_path):  # noqa: F811
     assert shown["read_only"] and shown["running"] and shown["values"]["connections"] == ["one"]
     values = {"program": sys.executable, "connections": "one\ntwo", "plans": False, "read_only": False}
     found = store(page, values, name="oracle")
-    assert found["problem"] == "" and "does not list one, two" in found["notes"][1]
+    assert found["problem"] == "" and "does not list one, two" in found["notes"][0]
     text = (ready / "config.toml").read_text("utf-8")
     assert 'read_only = true  # keep\nconnections = ["one", "two"]\n' in text and "# the database" in text and "TNS_ADMIN = 'x'" in text
     assert "at least one connection" in check(page, values | {"connections": ""}, name="oracle")[1]["error"]
@@ -243,15 +243,15 @@ def test_only_the_changed_lines_differ():
     text = rewrite(OLD, "web", old, old | {"command": ["py", "C:\\a b\\ü.py", "it's"], "read_only": True})
     block = OLD[OLD.index("command = [\n") : OLD.index("trust")]
     line = "command = [\"py\", 'C:\\a b\\ü.py', \"it's\"]\n"
-    assert text == OLD.replace(block, line).replace("# sites\n", "# sites\nread_only = true\n")
+    assert text == OLD.replace(block, line).replace('trust = ["x"]\n', 'trust = ["x"]\nread_only = true\n')
     assert rewrite(OLD, "web", old, {k: v for k, v in old.items() if k != "trust"}) == OLD.replace('trust = ["x"]\n', "")
     gone = rewrite(OLD, "web", old, None)
     assert "[mcp.web" not in gone and "# about git\n[mcp.git]" in gone and "# top" in gone
     assert rewrite("", "a", None, {"command": ["b"]}) == '[mcp.a]\ncommand = ["b"]\n'
-    assert rewrite("[mcp.a]\ncommand=['b']", "a", {"command": ["b"]}, {"command": ["b"], "trust": ["c"]}).count("\n") == 2
+    assert rewrite("[mcp.a]\ncommand=['b']", "a", {"command": ["b"]}, {"command": ["b"], "trust": ["c"]}).endswith("command=['b']\ntrust = [\"c\"]\n")
 
 
-@pytest.mark.parametrize("text", ['mcp.a.command = ["b"]\n', '[mcp]\na = { command = ["b"] }\n', '[mcp.a]\n"command" = ["b"]\n'])
+@pytest.mark.parametrize("text", ['mcp.a.command = ["b"]\n', '[mcp]\na = { command = ["b"] }\n'])
 def test_unusual_text_is_refused_and_not_broken(text):
     with pytest.raises(ValueError):
         rewrite(text, "a", {"command": ["b"]}, {"command": ["c"]})

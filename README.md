@@ -583,18 +583,22 @@ In `llmc gui`, choose **Agents** on the left. The page lists all your agents wit
 - **Remove** keeps the file as `NAME.md.old`. It warns you if a schedule uses the agent.
 - **Ready-made agents** lists the examples. **Install** and **Update** do the same as [`llmc add`](#install-and-update-ready-made-agents), and then show what is left to do, with the section for `config.toml` to copy. **Set up** shows that again.
 - **Tests** holds the [saved questions](#test-an-agent) for an agent and runs them.
-- Opening the page also reads agent and skill files that you copied or changed by hand, without a restart. If anything changed, tools you allowed for the session ask again. For changes to `config.toml`, see [Settings](#set-up-connections-in-the-gui).
+- Opening the page also reads agent and skill files that you copied or changed by hand, without a restart. If anything changed, tools you allowed for the session ask again. For changes to `config.toml`, see [Settings](#settings-in-the-gui).
 
-### Set up connections in the GUI
+### Settings in the GUI
 
-In `llmc gui`, choose **Settings** at the bottom left. There you can set up which websites, Git repositories, Outlook folders and Oracle connections agents may use. These are the `[mcp.NAME]` sections of your configuration file, so everything also works from there.
+In `llmc gui`, choose **Settings** at the bottom left. There you can change the address of the model server, the certificates and the models, and set up which websites, Git repositories, Outlook folders and Oracle connections agents may use. All of it is stored in your configuration file, so it also works from there.
 
-- **Check** starts the program once with your settings, says whether it works, and shows which lines of `config.toml` change. **Save** writes exactly those, and restarts only that connection.
+- **Check** connects to the server or starts the program once with your settings, says whether it works, and shows which lines of `config.toml` change. **Save** writes exactly those, and uses them right away, without closing `llmc`. Only the connection that you changed is restarted.
 - Before each change, a copy of the file goes to the folder `config-backups` next to it. Comments stay, except inside a line that changes.
 - **Show the names in my Outlook** lists your mail folders and calendars.
-- **Restart connections** reads the `[mcp.NAME]` and `[tools.NAME]` sections again after you changed them by hand, and starts all connections anew. Other settings still need a restart of `llmc`. A new session also ends database sessions and sign-ins in the browser.
+- **Restart connections** reads the file again after you changed it by hand, and starts all connections anew. A new session also ends database sessions and sign-ins in the browser.
 - A database that you set up here is always read-only. Turning that off, allowing `--send` for emails, and choosing the tools that run without asking need an editor. The page shows them.
 - Connections from IT are shown and cannot be changed.
+- Options of the command line and `LLMC_` variables win over the file. The page says so where that is the case. With `--profile`, it changes that profile.
+- The page never shows or stores the API key, only the name of the variable that holds it. A variable that you set in Windows is seen after you start `llmc` again.
+- If a private key has a password, set `LLMC_KEY_PASSWORD`; the page does not ask for it. The password you typed when you started `llmc` stays in use until you change the certificates.
+- The checks of certificates cannot be turned off, and plain http to other computers cannot be allowed here.
 
 ### Install and update ready-made agents
 

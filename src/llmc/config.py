@@ -6,6 +6,7 @@ managed file (set by IT) < user file < selected profile < environment < flags.
 
 from __future__ import annotations
 
+import copy
 import ipaddress
 import os
 import re
@@ -60,6 +61,7 @@ MCP_SERVER = {
     "timeout": (int, float),
 }
 PATHS = ("ca_bundle", "client_cert", "client_key")
+FROM_ENVIRONMENT = ("base_url", "model", "api_key_header", *PATHS)
 
 TEMPLATE = """\
 # llmc configuration. Uncomment what you need.
@@ -187,6 +189,7 @@ class Config:
     mcp: str | None = None  # policy: "managed" or "off"
     mcp_read_only: bool = False  # policy
     sources: list[str] = field(default_factory=list)
+    given: dict = field(default_factory=dict)  # the flags, to load it again
 
     @property
     def api_key(self) -> str | None:
@@ -418,7 +421,10 @@ def _merge(into: dict, layer: dict) -> None:
     into.update(layer)
 
 
-def load(flags: dict | None = None, profile: str | None = None) -> Config:
+def load(
+    flags: dict | None = None, profile: str | None = None, user: dict | None = None, overrides: bool = True
+) -> Config:
+    """user: other contents for the user's file, to try them. overrides: also look at LLMC_ variables."""
     merged: dict = {}
     profiles: list[tuple[str, dict]] = []
     sources: list[str] = []
@@ -429,11 +435,12 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
     chosen = None
 
     for path, managed in ((managed_path(), True), (user_path(), False)):
-        if not path.exists():
+        trial = user is not None and not managed
+        if not trial and not path.exists():
             if not managed and os.environ.get("LLMC_CONFIG"):
                 raise ConfigError(f"LLMC_CONFIG points to a missing file: {path}")
             continue
-        data = _read(path)
+        data = copy.deepcopy(user) if trial else _read(path)
         sources.append(str(path))
         policy = data.pop("policy", None)
         if policy is not None:
@@ -468,8 +475,8 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
 
     env = {
         key: value
-        for key in ("base_url", "model", "api_key_header", *PATHS)
-        if (value := os.environ.get(f"LLMC_{key.upper()}"))
+        for key in FROM_ENVIRONMENT
+        if overrides and (value := os.environ.get(f"LLMC_{key.upper()}"))
     }
     if env:
         sources.append("environment")
@@ -498,4 +505,5 @@ def load(flags: dict | None = None, profile: str | None = None) -> Config:
         custom_tools=custom_tools,
         mcp_servers=servers,
         sources=sources,
+        given=dict(flags or {}),
     )
