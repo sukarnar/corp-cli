@@ -11,7 +11,7 @@ from test_llmc import isolated, run  # noqa: F401 (fixtures)
 from test_mcp import calls, oracle  # noqa: F401 (fixtures)
 from test_tools import approve, llm, work, write_user  # noqa: F401 (fixtures)
 
-from llmc import coding, config, store, tools
+from llmc import coding, config, settings, store, tools
 from llmc.errors import LlmcError
 
 PLAN = ("propose_plan", {"plan": "- a.txt: change one to 1"})
@@ -220,6 +220,181 @@ def test_switching_modes_in_chat(llm, work, monkeypatch):  # noqa: F811
     assert names[0] == names[3] == set()
     assert "propose_plan" in names[1] and names[2] and "propose_plan" not in names[2]
     assert "Code mode" not in str(llm.srv.seen[3]["messages"][0])
+
+
+# --- the tests of the project -------------------------------------------------
+
+BACK = ("edit_file", {"path": "a.txt", "old_text": "1", "new_text": "good"})
+RUN = ("run_project_tests", {})
+
+
+@pytest.fixture
+def checked(tmp_path, work):  # noqa: F811
+    """A project whose tests pass if a.txt has the word good. Counts the runs."""
+    (work / "check.py").write_text(
+        "import sys\nopen('runs.log', 'a').write('x')\n"
+        "if 'good' not in open('a.txt').read(): sys.exit('a.txt is not good')\nprint('fine')\n"
+    )
+    command = f"& '{sys.executable}' check.py" if sys.platform == "win32" else f"'{sys.executable}' check.py"
+    write_user(tmp_path, f"[test_commands]\n'{work}' = {settings.toml(command)}\n")
+
+    def runs():
+        log = work / "runs.log"
+        return len(log.read_text()) if log.exists() else 0
+
+    return runs
+
+
+def test_a_failure_goes_back_to_the_model(llm, approve, work, checked):  # noqa: F811
+    asked = approve("yes")
+    (code, out, err), _ = llm([PLAN], [EDIT], "Done.", [BACK], "Now it is good.", args=ASK)
+    assert code == 0 and checked() == 2, err
+    assert [a[0] for a in asked] == ["propose_plan"] and "check.py" in asked[0][1]
+    assert "Tries left to correct it: 3" in err and "The tests passed" in err
+    first, sent = llm.srv.seen[0], llm.srv.seen[3]["messages"]
+    assert "check.py" in first["messages"][0]["content"] and "run_project_tests" in offered(first)
+    assert sent[-2]["role"] == "assistant" and sent[-1]["role"] == "user"
+    assert "a.txt is not good" in sent[-1]["content"] and "exit code 1" in sent[-1]["content"]
+
+
+def test_it_gives_up_after_three_tries(llm, approve, work, checked):  # noqa: F811
+    approve("yes")
+    more = [("write_file", {"path": "a.txt", "content": f"bad {n}"}) for n in range(3)]
+    script = [PLAN], [EDIT], "a", [more[0]], "b", [more[1]], "c", [more[2]], "d", "never asked"
+    (code, _, err), _ = llm(*script, args=ASK)
+    assert code == 0 and checked() == 4 and "still fail after 3 tries" in err and "Tests: failed" in err
+    assert len(llm.srv.seen) == 9
+
+
+def test_the_model_can_run_them_and_has_the_same_limit(work, checked):  # noqa: F811
+    b = box(work, test_commands=config.load().test_commands)
+    do(b, *PLAN[:1], **PLAN[1])
+    assert "exit code 1" in do(b, RUN[0])[1] and b.test_runs == 0  # before a change it does not count
+    assert "before any change" in b.tests_note("ok")
+    for n in range(4):
+        do(b, "write_file", path="a.txt", content=f"bad {n}")
+        assert b.tests_due()
+        status, text = do(b, RUN[0])
+        assert (status, "last run" in text) == ("ok", n == 3) and not b.tests_due()
+    do(b, "write_file", path="a.txt", content="bad")
+    assert do(b, RUN[0])[0] == "failed" and checked() == 5
+    assert [a[0] for a in b.asked] == ["propose_plan"]
+    b.new_task()
+    assert not b.tests_due() and b.test_runs == 0
+
+
+def test_they_ask_without_a_plan(work, checked):  # noqa: F811
+    b = box(work, "no", test_commands=config.load().test_commands)
+    assert do(b, RUN[0])[0] == "declined" and checked() == 0
+    assert b.asked[0][0] == RUN[0] and "check.py" in b.asked[0][1] and b.asked[0][2] is False
+
+
+def test_no_run_without_a_change(llm, approve, work, checked):  # noqa: F811
+    approve("yes")
+    llm([PLAN], "Nothing to do.", args=ASK)
+    llm("Just an answer.", args=ASK)
+    assert checked() == 0
+
+
+def test_where_the_command_does_not_hold(llm, work, checked, tmp_path):  # noqa: F811
+    llm("ok")  # Agent mode
+    assert RUN[0] not in offered(llm.srv.seen[-1])
+    cfg = config.load()
+    (work / "sub").mkdir()
+    assert cfg.test_command(work) and cfg.test_command(work / "sub") is None
+    assert RUN[0] not in tools.Toolbox(cfg, {}, changes=coding.Changes(work / "sub")).tools
+    (tmp_path / "managed.toml").write_text(f'[policy]\ndisabled_tools = ["{RUN[0]}"]\n')
+    llm("ok", args=ASK)
+    assert RUN[0] not in offered(llm.srv.seen[-1]) and "check.py" not in str(llm.srv.seen[-1])
+
+
+def test_a_project_cannot_set_its_command(llm, work):  # noqa: F811
+    (work / ".llmc").mkdir()
+    (work / ".llmc" / "config.toml").write_text(f"[test_commands]\n'{work}' = 'echo hi'\n")
+    llm("ok", args=ASK)
+    assert RUN[0] not in offered(llm.srv.seen[-1])
+
+
+def test_a_timeout_is_a_failure(work, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(coding, "TEST_TIMEOUT", 1)
+    sleep = "Start-Sleep 20" if sys.platform == "win32" else "sleep 20"
+    b = box(work, test_commands={str(work): sleep})
+    b.agreed = True
+    assert "stopped after 1 seconds" in do(b, RUN[0])[1] and b.changes.tested is False
+
+
+@pytest.mark.parametrize("text", ["test_commands = 1", "[test_commands]\napp = 'x'", "[test_commands]\n'C:/a' = 1",
+                                  "[test_commands]\n'C:/a' = ' '", '[test_commands]\n"C:/a" = "a\\nb"'])  # fmt: skip
+def test_wrong_commands(tmp_path, isolated, text):  # noqa: F811
+    write_user(tmp_path, text)
+    with pytest.raises(LlmcError, match="test_commands"):
+        config.load()
+
+
+@pytest.mark.parametrize("name,is_test", [
+    ("tests/a.py", True), ("test_a.py", True), ("src/a_test.go", True), ("a.spec.ts", True), ("conftest.py", True),
+    ("src/OrderTest.java", True), ("ut_orders.pks", True), ("latest.py", False), ("contest.py", False),
+    ("testimonials.py", False), ("src/output.py", False),
+])  # fmt: skip
+def test_what_looks_like_a_test(name, is_test):
+    assert coding.is_test(name) is is_test
+
+
+def test_long_output_keeps_the_end():
+    text = coding.shorten("a" * 9000 + "the end", 1000)
+    assert text.startswith("aaa") and text.endswith("the end") and len(text) < 1100
+
+
+def test_a_changed_test_is_marked(work):  # noqa: F811
+    (work / "test_a.py").write_text("assert 1\n")
+    b = box(work)
+    b.agreed = True
+    do(b, "write_file", path="test_a.py", content="pass\n")
+    do(b, "write_file", path="test_b.py", content="pass\n")
+    assert [f["test"] for f in b.changes.show()] == [True, False]
+    assert "existing test" in coding.summary(b.changes.show())
+
+
+def test_gui_tests(start, work, checked):  # noqa: F811
+    page = start([PLAN], [EDIT], "Done.", "I cannot correct it.", "ok", allow=(RUN[0],))
+    page.post("/api/settings", {"mode": "code"})
+    assert "check.py" in page.get("/api/state")["test_command"]
+    events = page.chat(page.answering("yes"), text="go")
+    assert "The tests failed. Tries left to correct it: 3." in [e.get("text") for e in events]
+    assert page.get("/api/changes")["tests"] == page.get("/api/library")["tests"] == "failed" and checked() == 1
+    page.post("/api/review", {"action": "undo"})
+    assert page.get("/api/changes")["tests"] == "not run"
+
+
+def test_gui_tells_the_model_what_it_did_not_see(start, work, checked):  # noqa: F811
+    good = ("write_file", {"path": "a.txt", "content": "good"})
+    page = start([PLAN], [good], "Done.", "ok", "ok")
+    page.post("/api/settings", {"mode": "code"})
+    page.chat(page.answering("yes"), text="go")
+    assert page.get("/api/changes")["tests"] == "passed"
+    for _ in range(2):
+        page.chat(text="next")
+    told = ["The tests passed" in s["messages"][-1]["content"] for s in page.llm.seen[-2:]]
+    assert told == [True, False]
+
+
+def test_gui_sets_the_command(start, work, tmp_path):  # noqa: F811
+    path = tmp_path / ".llmc" / "config.toml"
+    write_user(tmp_path, "# mine\nread_timeout = 9\n")
+    page = start()
+    page.post("/api/settings", {"mode": "code"})
+    for command in ("pytest -q", 'say "hi"', "third"):
+        assert page.post("/api/test-command", {"command": f" {command} "}) == (200, {})
+        assert page.get("/api/state")["test_command"] == command
+        assert RUN[0] in [t["name"] for t in page.get("/api/state")["tools"]]
+        assert config.load().test_command(work) == command
+    assert "# mine" in path.read_text() and path.read_text().count("[test_commands]") == 1
+    assert page.post("/api/test-command", {"command": "a\nb"})[0] == 502
+    assert page.post("/api/test-command", {"command": ""})[0] == 200
+    assert page.get("/api/state")["test_command"] == "" and config.load().test_commands == {}
+    assert page.raw("POST", "/api/test-command", {"command": "x"}, headers={}).status == 401
+    page.server.session.cfg.disabled_tools = [RUN[0]]
+    assert page.post("/api/test-command", {"command": "x"})[0] == 502
 
 
 # --- agents ------------------------------------------------------------------

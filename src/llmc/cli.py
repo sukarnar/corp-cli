@@ -444,6 +444,10 @@ def respond(
                 text = f"Paused after {value} steps. The work may not be finished."
                 note(f"[{text}" + (" /continue goes on]" if gauge else "]"))
                 keep.chat.add({"type": "paused", "text": text})
+            elif kind == "tests":
+                answered = True  # the changes are made, even if the model says nothing about them
+                note(f"[{value}]")
+                keep.chat.add({"type": "note", "text": value})
             elif kind == "tool":
                 tidy()
                 keep.chat.add(store.tool_event(kind, value))
@@ -578,7 +582,7 @@ def cmd_ask(args) -> int:
         keep.chat.messages = [m for m in messages if m["role"] != "system"]
     keep.save()
     if changes and (changed := changes.show()):
-        note(clean(f"Changed files:\n{coding.summary(changed)}"))
+        note(clean(f"Changed files:\n{coding.summary(changed)}{tests_line(box)}"))
     return 0 if done else 1
 
 
@@ -973,6 +977,8 @@ def cmd_chat(args) -> int:
         note(f"{'Code mode' if box.changes else 'Tools are on'}, in {box.root}")
         if box.changes and "run_agent" in box.tools:
             note(clean(f"It can ask these agents: {', '.join(box.crew)}"))
+        if box.changes and coding.RUN_TESTS in box.tools:
+            note(clean(f"After its changes it runs: {box.test_command}"))
     if args.resume is not None:
         show_resumed(keep.chat, cfg)
     while True:
@@ -1102,7 +1108,7 @@ def cmd_chat(args) -> int:
         coded = box is not None and box.changes is not None
         if box and not going_on:
             box.new_task()
-        told = len(changes.undone)
+        told = changes.told()
         messages.append({"role": "user", "content": line + (changes.news() if coded else "")})
         keep.chat.mode = "code" if coded else ""
         done = False
@@ -1118,14 +1124,18 @@ def cmd_chat(args) -> int:
         if not done:
             del messages[before:]  # keep user and assistant turns alternating
         elif coded:
-            del changes.undone[:told]
+            changes.heard(told)
         if coded and (changed := changes.show()):
-            note(clean(f"Changed files, see /changes and /undo:\n{coding.summary(changed)}"))
+            note(clean(f"Changed files, see /changes and /undo:\n{coding.summary(changed)}{tests_line(box)}"))
         keep.chat.messages = messages[len(start) :]
         keep.save()
         full, too_full = fullness(client, model, messages, box, gauge)
         if too_full:
             note(f"[{full}. The model may soon forget the beginning or refuse. /compact makes room]")
+
+
+def tests_line(box: Toolbox) -> str:
+    return f"\nTests: {box.changes.tests()}" if coding.RUN_TESTS in box.tools else ""
 
 
 def review_changes(changes: coding.Changes, command: str, name: str) -> None:
@@ -1138,7 +1148,7 @@ def review_changes(changes: coding.Changes, command: str, name: str) -> None:
         elif command == "/changes":
             for f in found:
                 if not names or f["name"] in names:
-                    print(clean(f"\n--- {f['name']} ({f['kind']})\n{f['diff']}"))
+                    print(clean(f"\n--- {f['name']} ({f['kind']}{', an existing test' if f['test'] else ''})\n{f['diff']}"))
         elif command == "/keep":
             note(clean(f"Kept: {', '.join(changes.keep(names))}"))
         else:

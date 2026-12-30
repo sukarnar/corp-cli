@@ -40,6 +40,8 @@ def turn(
     on a run_agent call, its tool events come as "helper" (agent name, kind, value).
     "trimmed" (number) says that old tool results were shortened to save space.
     "paused" (number) ends a request in Code mode after that many rounds; it can be continued.
+    "tests" (text) says how a run of the project's tests ended. In Code mode they run
+    at the end if files were changed, and the model gets a failure back to correct it.
     "usage" also has the model, and the agent if it was a helper's request.
     """
     gauge = gauge or Gauge()
@@ -71,6 +73,22 @@ def turn(
         if not calls or not box:
             if text:
                 messages.append({"role": "assistant", "content": text})
+            if not careful or not box.tests_due():
+                return
+            if not text:
+                messages.append({"role": "assistant", "content": "The changes are made."})
+            call = {"id": f"tests{box.test_runs}", "name": coding.RUN_TESTS, "arguments": "{}"}
+            yield "tool", call
+            status, result = box.call(call["name"], call["arguments"])
+            yield "tool_done", (call, status, result)
+            yield "tests", box.tests_note(status)
+            if status == "ok" and box.changes.tested is False and box.test_runs <= coding.FIXES:
+                messages.append({"role": "user", "content": coding.FAILED.replace("{result}", result)})
+                continue
+            box.changes.reports.append(
+                f"After your last answer, llmc ran the tests. {box.tests_note(status)}"
+                + ("" if box.changes.tested else f"\n{coding.shorten(result, 2000)}")
+            )
             return
         messages.append(
             {
@@ -94,6 +112,8 @@ def turn(
                 status, result = box.call(c["name"], c["arguments"])
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
             yield "tool_done", (c, status, result)
+            if c["name"] == coding.RUN_TESTS and careful:
+                yield "tests", box.tests_note(status)
     if careful:
         messages.append({"role": "assistant", "content": coding.PAUSED})
         yield "paused", coding.STEPS

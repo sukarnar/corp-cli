@@ -137,6 +137,10 @@ base_url = "http://127.0.0.1:11434/v1"
 # [tools.lookup_ticket.parameters]
 # id = "Ticket number, such as ABC-123"
 
+# The tests of a project, which Code mode runs by itself after its changes. One line for each folder.
+# [test_commands]
+# 'C:\\work\\app' = "python -m pytest -q"
+
 # A local MCP server: here Oracle SQLcl, limited to queries. See the README.
 # [mcp.oracle]
 # command = ['C:\\sqlcl\\bin\\sql.exe', "-R", "4", "-mcp"]
@@ -190,6 +194,7 @@ class Config:
     disabled_tools: list[str] = field(default_factory=list)
     custom_tools: dict[str, dict] = field(default_factory=dict)
     mcp_servers: dict[str, dict] = field(default_factory=dict)
+    test_commands: dict[str, str] = field(default_factory=dict)  # by folder, for Code mode
     mcp: str | None = None  # policy: "managed" or "off"
     mcp_read_only: bool = False  # policy
     sources: list[str] = field(default_factory=list)
@@ -203,6 +208,18 @@ class Config:
     def key_names(self) -> set[str]:
         """The variables that hold keys, to be kept from other programs."""
         return {self.api_key_env.upper(), self.for_audio().api_key_env.upper()}
+
+    def test_folder(self, folder: Path) -> str | None:
+        """How the configuration writes this folder, if it has a test command."""
+        for name in self.test_commands:
+            path = Path(os.path.expandvars(name)).expanduser()
+            if _same_folder(path, folder):
+                return name
+        return None
+
+    def test_command(self, folder: Path) -> str | None:
+        name = self.test_folder(folder)
+        return self.test_commands[name] if name else None
 
     def for_audio(self) -> Config:
         """The settings for requests to the speech model. base_url is then the full address."""
@@ -277,6 +294,15 @@ class Config:
                 f"refusing to send prompts to {host} over unencrypted http",
                 "Use https://, or set allow_plain_http = true if you accept the risk.",
             )
+
+
+def _same_folder(one: Path, other: Path) -> bool:
+    if os.path.normcase(one) == os.path.normcase(other):
+        return True
+    try:  # for links and network drives
+        return os.path.normcase(one.resolve()) == os.path.normcase(other.resolve())
+    except OSError:
+        return False
 
 
 def is_loopback(host: str) -> bool:
@@ -388,6 +414,18 @@ def _custom_tools(table: object, path: Path) -> dict[str, dict]:
     return out
 
 
+def _test_commands(table: object, path: Path) -> dict[str, str]:
+    if not isinstance(table, dict):
+        raise ConfigError(f"{path}: test_commands must be a table")
+    for name, command in table.items():
+        where = f"{path} [test_commands] {name!r}"
+        if not Path(os.path.expandvars(name)).expanduser().is_absolute():
+            raise ConfigError(f"{where}: must be the full path of a folder")
+        if not isinstance(command, str) or not command.strip() or not command.isprintable():
+            raise ConfigError(f"{where}: the command must be one line of text")
+    return table
+
+
 def _mcp_servers(table: object, path: Path) -> dict[str, dict]:
     if not isinstance(table, dict):
         raise ConfigError(f"{path}: mcp must be a table")
@@ -438,6 +476,7 @@ def load(
     custom_tools: dict[str, dict] = {}
     servers: dict[str, dict] = {}
     from_it: set[str] = set()
+    test_commands: dict[str, str] = {}
     chosen = None
 
     for path, managed in ((managed_path(), True), (user_path(), False)):
@@ -455,6 +494,7 @@ def load(
             rules = _policy(policy, path)
         # The managed file is read first, and its tools win over the user's.
         custom_tools = _custom_tools(data.pop("tools", {}), path) | custom_tools
+        test_commands |= _test_commands(data.pop("test_commands", {}), path)
         own = _mcp_servers(data.pop("mcp", {}), path)
         if managed:
             from_it = set(own)
@@ -510,6 +550,7 @@ def load(
         profile=chosen,
         custom_tools=custom_tools,
         mcp_servers=servers,
+        test_commands=test_commands,
         sources=sources,
         given=dict(flags or {}),
     )

@@ -17,13 +17,14 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from difflib import unified_diff
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import config, installer, store
+from . import coding, config, installer, store
 from .editor import change, free, stamp
 from .errors import LlmcError
 from .mcp import Server, plain
@@ -97,7 +98,7 @@ def toml(value: object) -> str:
 
 
 def _key(name: str) -> str:
-    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name, ensure_ascii=False)
+    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else toml(name)
 
 
 def _table(line: str) -> tuple[str, ...] | None:
@@ -214,7 +215,7 @@ def _same(text: str, wanted: dict) -> str:
 def _set(lines: list[str], table: tuple[str, ...], key: str, value: object) -> None:
     begin, end = next(s for s in _sections(lines, table) if s[0] < 0 or _table(lines[s[0]]) == table)
     new = [] if value is None else [f"{_key(key)} = {toml(value)}\n"]
-    name = f"(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')"
+    name = f"(?:{re.escape(key)}|{re.escape(json.dumps(key, ensure_ascii=False))}|'{re.escape(key)}')"
     for i in range(begin + 1, end):
         if re.match(rf"[ \t]*{name}[ \t]*=", lines[i]):
             for j in range(i + 1, end + 1):  # a list can go over several lines
@@ -571,6 +572,36 @@ class Settings:
     def _store(self, old: str, new: str, server: bool = False) -> None:
         if not server and (locked := self._locked()):
             raise LlmcError(locked)
+        self._replace(old, new, lambda: self._apply(server=server))
+
+    def test_command(self, folder: Path, command: object) -> None:
+        """Set what runs the tests of a folder; an empty text turns it off."""
+        session = self.session
+        if coding.RUN_TESTS in session.cfg.disabled_tools:
+            raise LlmcError("Your organization does not allow a test command.")
+        if not isinstance(command, str) or not command.strip().isprintable():
+            raise LlmcError("the command must be one line of text")
+        command, path = command.strip(), config.user_path()
+        text = self._read()[0]
+        own = config._test_commands(tomllib.loads(text).get("test_commands", {}), path)
+        name = config.Config(test_commands=own).test_folder(folder) or str(folder)
+        if not command and name not in own:
+            if session.cfg.test_command(folder):
+                raise LlmcError("Your organization set this command, so it cannot be removed here.")
+            return
+        try:
+            changed = edit(text, [(("test_commands",), name, command or None)])
+        except (ValueError, AttributeError, StopIteration):
+            raise LlmcError("llmc cannot make this change", f"Change it by hand in {path}") from None
+
+        def apply() -> None:
+            session.cfg.test_commands = config.load(session.cfg.given, session.cfg.profile).test_commands
+            session._reread(always=True)
+
+        self._replace(text, changed, apply)
+
+    def _replace(self, old: str, new: str, apply: Callable[[], None]) -> None:
+        """Write the file and use it, or bring the old one back."""
         path = config.user_path()
         if self._read()[0] != old:
             raise LlmcError("the configuration file was changed meanwhile", "Close this page and open it again.")
@@ -582,14 +613,14 @@ class Settings:
             text = new.replace("\n", "\r\n") if raw and b"\r\n" in raw else new
             change(lambda: store._write(path, text), path)
         try:
-            self._apply(server=server)
+            apply()
         except LlmcError:
             if new != old:  # back to what worked
                 if raw is None:
                     change(path.unlink, path)
                 else:
                     change(lambda: store._write(path, raw.decode("utf-8-sig")), path)
-                self._apply(server=server)
+                apply()
             raise
 
     def _apply(self, again: bool = False, server: bool = False) -> None:

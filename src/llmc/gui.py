@@ -153,6 +153,8 @@ class Session:
             "tools": [{"name": t.name, "about": t.description} for t in self.box.tools.values()],
             "agent": self.agent.name if self.agent else None,
             "warnings": self.warnings + ([self.code_warning] if self.coding and self.code_warning else []),
+            "test_command": self.cfg.test_command(self.changes.root) or "",
+            "tests_off": coding.RUN_TESTS in self.cfg.disabled_tools,
             "code_agents": list(self.boxes[CODE].crew) if "run_agent" in self.boxes[CODE].tools else [],
             "agents": [
                 {"name": a.name, "about": a.description, "source": a.source}
@@ -193,10 +195,12 @@ class Session:
         return {"on": self.cfg.records_activity, "entries": [activity.readable(e) for e in reversed(found)]}
 
     def _boxes(self) -> dict[str | None, Toolbox]:
-        plain = tuple(t for t in self.allow if t != "propose_plan")
+        plain = tuple(t for t in self.allow if t not in ("propose_plan", coding.RUN_TESTS))
         helpers, absent = coding.helpers(self.cfg.code_agents, self.crew)
         self.code_warning = coding.missing(absent)
         usable = {t for t in coding.TOOLS if t != "run_agent"}
+        if not self.cfg.test_command(self.changes.root):
+            usable.discard(coding.RUN_TESTS)
         if "run_agent" not in self.cfg.disabled_tools:
             usable |= {t for a in helpers.values() for t in a.tools if t != "run_agent"}
         code = tuple(t for t in self.allow if t in usable and t not in self.cfg.disabled_tools)
@@ -367,7 +371,17 @@ class Session:
 
     def changed(self) -> dict:
         """What the model changed in Code mode, for the user to review."""
-        return {"files": self.changes.show(), "folder": str(self.changes.root)}
+        return {"files": self.changes.show(), "folder": str(self.changes.root), "tests": self._tests()}
+
+    def _tests(self) -> str:
+        """Whether the tests passed: "passed", "failed", "not run", or nothing if they are not set."""
+        return self.changes.tests() if coding.RUN_TESTS in self.boxes[CODE].tools else ""
+
+    def set_tests(self, body: dict) -> dict:
+        """Set the command that runs the tests of the working folder."""
+        with self.idle():
+            self.settings.test_command(self.changes.root, body.get("command"))
+        return {}
 
     def review(self, body: dict) -> dict:
         """Keep or undo changes. files: names, or none for all of them."""
@@ -412,6 +426,7 @@ class Session:
             "current": self.saved.info.id,
             "context": self.fullness(),
             "changed": len(self.changes.pending()),
+            "tests": self._tests(),
             "chats": [vars(info) for info in store.recent()],
             "prompts": [{"name": n, "text": t} for n, t in store.prompts().items()],
             "closed": store.closed_regions(),
@@ -590,7 +605,7 @@ class Session:
                 self._meeting(client, [*(heard if recordings else []), *files], body.get("text") or "", shown["files"])
                 return
             system = agent.system_messages(self.cfg, box, self.agent)
-            told = len(self.changes.undone)
+            told = self.changes.told()
             messages = system + self.messages + [
                 {"role": "user", "content": text + (self.changes.news() if self.coding else "")}
             ]
@@ -618,6 +633,9 @@ class Session:
                     self._show({"type": "note", "text": text})
                 elif kind == "paused":
                     paused = value
+                elif kind == "tests":
+                    answered = True  # the changes are made, even if the model says nothing about them
+                    self._show({"type": "note", "text": value})
                 elif kind in ("tool", "tool_done"):
                     self._show_tool(kind, value)
                 elif kind == "helper":
@@ -628,7 +646,7 @@ class Session:
             if answered or paused:
                 self.saved.messages = messages[len(system) :]
                 if self.coding:
-                    del self.changes.undone[:told]
+                    self.changes.heard(told)
             else:
                 self._show({"type": "note", "text": "The model returned no text."})
             if total:
@@ -899,6 +917,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/document": session.document,
             "/api/open": session.open,
             "/api/review": session.review,
+            "/api/test-command": session.set_tests,
             "/api/export": session.export,
             "/api/regions": session.regions,
             "/api/forget": session.forget,

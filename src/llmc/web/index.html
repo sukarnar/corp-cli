@@ -40,6 +40,7 @@
     <h2>Working folder</h2>
     <p class="path" id="folder"></p>
     <button id="move" type="button">Change folder</button>
+    <button id="testing-open" type="button" hidden>Test command</button>
     <details id="tool-box"><summary>Available tools</summary><dl id="tool-list"></dl></details>
   </section>
 
@@ -116,12 +117,26 @@
 <dialog id="review" class="wide" aria-labelledby="review-title">
   <h2 id="review-title">Changes in Code mode</h2>
   <p class="help" id="review-about"></p>
+  <p class="help" id="review-tests"></p>
   <p class="help warning problem" id="review-error" role="alert"></p>
   <div id="review-list"></div>
   <div class="buttons">
     <button id="review-undo" type="button">Undo all</button> <button id="review-keep" type="button">Keep all</button>
     <button id="review-close" type="button" class="primary">Close</button>
   </div>
+</dialog>
+
+<dialog id="testing" aria-labelledby="testing-title">
+  <h2 id="testing-title">Test command</h2>
+  <form id="testing-form" class="fields">
+    <p class="help" id="testing-about"></p>
+    <label for="testing-command">Command that runs the tests</label>
+    <input id="testing-command" type="text" autocomplete="off" spellcheck="false" placeholder="python -m pytest -q">
+    <p class="help">Leave it empty to turn this off. It must end with an exit code other than 0 if a test fails.</p>
+    <p class="help warning">It runs without asking, with your rights, and so does the code that the model wrote and the tests use. Undo does not cover what it does. Use a test database, never a real one.</p>
+    <p class="help warning problem" id="testing-error" role="alert"></p>
+    <div class="buttons"><button id="testing-close" type="button">Cancel</button> <button type="submit" class="primary">Save</button></div>
+  </form>
 </dialog>
 
 <dialog id="crew" class="wide" aria-labelledby="crew-title">

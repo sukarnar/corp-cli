@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -14,9 +15,13 @@ MODES = ("chat", "agent", "code")
 TOOLS = (
     "read_file", "list_files", "search_files", "search_documents", "write_file", "edit_file",
     "run_command", "load_skill", "propose_plan", "run_agent",
+    "run_project_tests",
 )  # fmt: skip
 EDITS = ("write_file", "edit_file")
 NOT_FOR_HELPERS = (*EDITS, "save_document", "run_command")  # no plan covers what they do, and no undo
+RUN_TESTS = "run_project_tests"
+FIXES = 3  # tries to correct a failure, for each request
+TEST_TIMEOUT = 600
 STEPS = 60  # model replies per request; then the user can let it continue
 MAX_BYTES = 2_000_000  # of a file that can be changed, because the original is kept in memory
 MAX_LINES = 20_000  # to compare
@@ -43,6 +48,19 @@ HELPER = (
     "If a file should change, say in your answer what to change."
 )
 
+TESTS = (
+    "The user set a command that runs the tests of this project: {command}\n"
+    "It runs by itself when you finish after changes. To run it earlier, call run_project_tests, not run_command. "
+    "If tests fail because of your changes, correct the cause. Never weaken, skip or delete a test to make it pass; "
+    "if you think that a test is wrong, say so. If they fail for another reason, such as a missing program, or "
+    "failed before your changes, change nothing for it and tell the user."
+)
+FAILED = (
+    "[Automatic message from llmc] The tests of the project failed after your changes:\n\n{result}\n\n"
+    "If your changes caused this, correct the cause within the plan. Do not weaken, skip or delete a test. "
+    "If something else caused it, change nothing and say what it is."
+)
+
 PAUSED = "I stopped here because I reached the limit of steps for one request. The work is not finished."
 CONTINUE = "Continue with the work where you stopped."
 
@@ -55,6 +73,24 @@ def helpers(names: list[str], crew: dict[str, Agent]) -> tuple[dict[str, Agent],
         if name in crew
     }
     return found, [name for name in names if name not in crew]
+
+
+def is_test(name: str) -> bool:
+    """Whether a file looks like a test, judging by its path."""
+    *folders, file = name.lower().split("/")
+    if any(re.fullmatch(r"tests?|specs?|__tests__", folder) for folder in folders):
+        return True
+    if re.search(r"[a-z0-9]Tests?\.\w+$", name):  # OrderTest.java
+        return True
+    return bool(re.match(r"(tests?|conftest)([._-]|$)|ut_", file) or re.search(r"([._-](tests?|spec))(\.\w+)*$", file))
+
+
+def shorten(output: str, limit: int = 8000) -> str:
+    """The output of a test run. What failed is mostly at the end."""
+    if len(output) <= limit:
+        return output
+    first = limit // 5
+    return f"{output[:first]}\n[{len(output) - limit} characters left out]\n{output[first - limit:]}"
 
 
 def missing(names: list[str]) -> str:
@@ -88,6 +124,8 @@ class Changes:
         self.root = root.resolve()
         self.files: dict[Path, Change] = {}
         self.undone: list[str] = []  # that the model does not know about yet
+        self.reports: list[str] = []  # of tests that ran after its last answer
+        self.tested: bool | None = None  # whether the tests passed; None: not run since the last change
 
     def name(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix()
@@ -113,6 +151,7 @@ class Changes:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         change.after = data
+        self.tested = None
 
     def pending(self) -> list[Path]:
         """The files that are not as they were."""
@@ -144,7 +183,10 @@ class Changes:
         except LlmcError:
             diff = "This is not a text file."
         others = change.mixed or now != change.after
-        return {"name": name, "kind": kind, "added": added, "removed": removed, "diff": diff, "others": others}
+        return {
+            "name": name, "kind": kind, "added": added, "removed": removed, "diff": diff, "others": others,
+            "test": kind != "new" and is_test(name),
+        }  # fmt: skip
 
     def _find(self, names: list[str] | None) -> list[Path]:
         pending = {self.name(path): path for path in self.pending()}
@@ -186,19 +228,33 @@ class Changes:
             except OSError as e:
                 raise LlmcError(f"cannot undo {name}: {e.strerror or e}") from None
             del self.files[path]
+            self.tested = None
             self.undone.append(name)
             done.append(name)
         return done
 
     def news(self) -> str:
         """What the model must know with the next message."""
+        text = "".join(f"\n\n[{report}]" for report in self.reports)
         if not self.undone:
-            return ""
-        return (
+            return text
+        return text + (
             f"\n\n[I undid your changes to {', '.join(dict.fromkeys(self.undone))}. "
             "Read these files again before you rely on their content.]"
         )
 
+    def tests(self) -> str:
+        return {True: "passed", False: "failed", None: "not run"}[self.tested]
+
+    def told(self) -> tuple[int, int]:
+        """What news() covers now, for heard()."""
+        return len(self.undone), len(self.reports)
+
+    def heard(self, told: tuple[int, int]) -> None:
+        """The model got this news."""
+        del self.undone[: told[0]]
+        del self.reports[: told[1]]
+
 
 def summary(found: list[dict]) -> str:
-    return "\n".join(f"{f['kind']:8} {f['name']}  +{f['added']} -{f['removed']}" for f in found)
+    return "\n".join(f"{f['kind']:8} {f['name']}  +{f['added']} -{f['removed']}{'  changes an existing test' if f['test'] else ''}" for f in found)

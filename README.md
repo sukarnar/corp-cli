@@ -410,6 +410,23 @@ What to know:
 - Code mode uses skills, but not your own tools or MCP servers. It can ask [the agents you list](#agents-in-code-mode), which can.
 - For scripts, `--allow propose_plan` agrees to every plan. IT can turn off tools for Code mode too, with `disabled_tools`. Without `propose_plan`, every change asks.
 
+### Tests in Code mode
+
+`llmc` can run the tests of a project after each change, and let the model correct what fails. Choose **Code**, then **Test command** under the working folder, or add a line for the folder to `config.toml`:
+
+```toml
+[test_commands]
+'C:\work\app' = "python -m pytest -q"
+```
+
+- **It runs when the model is done**, if it changed files. If tests fail, the model gets the output and corrects its work, at most 3 times for each request. Then `llmc` stops and shows what still fails. The result is also in **Review changes**.
+- **The exit code decides.** 0 means passed, everything else failed. SQL*Plus and SQLcl end with 0 even after an error, so begin such a script with `whenever sqlerror exit failure`. If you join commands with `;` in PowerShell, only the last one counts.
+- **It does not ask**, because you agree to it with the plan, which shows the command. Without an agreed plan it asks. All other commands always ask.
+- **The tests run with your rights, and so does the code that the model just wrote.** Undo does not cover what they do. Use a test database, never a real one, and do not set this for a project that you do not trust.
+- **The review marks a changed test**, so that a failure is not hidden by a weaker test. It recognizes tests by their names, such as `test_x.py`, `ut_orders.pks` or a folder `tests`.
+- The command holds for exactly this folder, not for those below it. It is stopped after 10 minutes. A project cannot set it: only your own configuration and that of IT count.
+- In scripts, `--allow run_project_tests` runs it even without a plan. IT can turn it off with `disabled_tools = ["run_project_tests"]`.
+
 ### Agents in Code mode
 
 List the [agents](#agents) that Code mode may ask, near the top of `config.toml`, above the first `[section]`. Then restart `llmc`:

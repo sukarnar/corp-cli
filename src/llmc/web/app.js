@@ -200,7 +200,7 @@ function difference(text) {
 function approval(event) {
   const plan = event.tool === "propose_plan";
   const code = plan ? el("div", { className: "reply proposal" }, ...markdown(event.details)) : difference(event.details);
-  if (plan) code.append(el("p", { className: "help", textContent: "If you agree, it can create and change files in the working folder for this request without asking again. It still asks before it runs a command, or changes hidden files or likely secrets. You can review and undo the changes afterwards." }));
+  if (plan) code.append(el("p", { className: "help", textContent: "If you agree, it can create and change files in the working folder for this request without asking again. It still asks before it runs any other command, or changes hidden files or likely secrets. You can review and undo the changes afterwards." }));
   const heading = el("h3", { textContent: plan ? "The plan" : `${event.tool} needs your approval`, tabIndex: -1 });
   const buttons = el("div", { className: "buttons" });
   const node = el("div", { className: "approval", role: "group" }, heading, code, buttons);
@@ -672,7 +672,7 @@ async function openChat(id) {
 }
 
 const loadLibrary = attempt(async () => {
-  const { history: on, current, context, changed, chats, prompts, closed } = await get("library");
+  const { history: on, current, context, changed, tests, chats, prompts, closed } = await get("library");
   if (!foldsKnown) {
     foldsKnown = true;
     for (const r of regions) r.open = !closed.includes(r.dataset.region);
@@ -681,7 +681,7 @@ const loadLibrary = attempt(async () => {
   count("prompts", prompts.length);
   showContext(context);
   $("changed").hidden = !changed;
-  $("changed-text").textContent = `${changed} file${changed === 1 ? "" : "s"} changed in Code mode`;
+  $("changed-text").textContent = `${changed} file${changed === 1 ? "" : "s"} changed in Code mode${tests ? `. Tests: ${tests}` : ""}`;
   $("history-off").hidden = on;
   $("chats").replaceChildren(...chats.map((c) => {
     const when = new Date(c.updated * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -704,7 +704,15 @@ const loadLibrary = attempt(async () => {
 
 // --- Changes in Code mode ---
 
-function drawChanges({ files, folder }) {
+const TESTED = {
+  passed: "The tests passed after the last change.",
+  failed: "The tests fail.",
+  "not run": "The tests did not run since the last change.",
+};
+
+function drawChanges({ files, folder, tests }) {
+  $("review-tests").textContent = files.length && TESTED[tests] || "";
+  $("review-tests").classList.toggle("warning", tests !== "passed");
   $("review-about").textContent = files.length
     ? `In ${folder}. Undo puts a file back as it was before the first change. Keep accepts the change, and then it cannot be undone here. This list is lost when llmc is closed; the files stay as they are.`
     : "There are no changes to review.";
@@ -715,6 +723,7 @@ function drawChanges({ files, folder }) {
     const node = el("details", { open: files.length === 1 || open.has(f.name) },
       el("summary", {}, el("strong", { textContent: f.name }), kind ? ` ${kind} ` : " ",
         el("span", { className: "add", textContent: `+${f.added}` }), " ", el("span", { className: "del", textContent: `−${f.removed}` })),
+      ...(f.test ? [el("p", { className: "help warning", textContent: "This changes an existing test. Check that it still tests the same." })] : []),
       ...(f.others ? [el("p", { className: "help warning", textContent: "You or a command also changed this file." })] : []),
       difference(f.diff),
       el("div", { className: "choices" },
@@ -1935,6 +1944,9 @@ const start = attempt(async () => {
   const state = await get("state");
   $("folder").textContent = state.folder;
   $("move").hidden = state.own_folder;
+  $("testing-open").hidden = state.mode !== "code" || state.tests_off;
+  $("testing-command").defaultValue = state.test_command;
+  $("testing-about").textContent = `After its changes in ${state.folder}, Code mode runs this command by itself. If tests fail, it tries up to 3 times to correct its work.`;
   $("server").textContent = state.server;
   const agent = state.agents.find((a) => a.name === state.agent);
   $("agent-warnings").replaceChildren(...state.warnings.map((w) => el("p", { className: "help warning", textContent: w })));
@@ -1945,7 +1957,7 @@ const start = attempt(async () => {
   $("mode-about").textContent = {
     chat: "Answers only. It cannot read files or use tools.",
     agent: `${agent ? `${agent.name} uses its own tools` : "Uses tools"}, and asks before it changes or runs anything.`,
-    code: `Shows you a plan, then changes files in the working folder.${state.code_agents.length ? ` It can ask: ${state.code_agents.join(", ")}.` : ""}`,
+    code: `Shows you a plan, then changes files in the working folder.${state.code_agents.length ? ` It can ask: ${state.code_agents.join(", ")}.` : ""}${state.test_command && !state.tests_off ? ` Then it runs: ${state.test_command}` : ""}`,
   }[state.mode];
   $("tool-box").hidden = state.mode === "chat";
   $("tool-list").replaceChildren(...state.tools.flatMap((t) => [el("dt", { textContent: t.name }), el("dd", { textContent: t.about })]));
@@ -2046,6 +2058,22 @@ $("schedules").onclick = openPlanner;
 $("agents").onclick = openCrew;
 $("settings").onclick = () => openSettings();
 $("move").onclick = openPlace;
+$("testing-open").onclick = () => {
+  $("testing-form").reset();
+  $("testing-error").textContent = "";
+  $("testing").showModal();
+};
+$("testing-close").onclick = () => $("testing").close();
+$("testing-form").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await api("test-command", { command: $("testing-command").value });
+    $("testing").close();
+    await start();
+  } catch (error) {
+    $("testing-error").textContent = [error.message, error.hint].filter(Boolean).join(". ");
+  }
+};
 $("skills-open").onclick = openCrafts;
 $("craft-close").onclick = closeCraft;
 $("craft-new").onclick = crafted(() => openCraft(null));
