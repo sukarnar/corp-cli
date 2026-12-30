@@ -7,7 +7,7 @@ import textwrap
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, checks, coding, config, context, doctor, documents, evals, installer, library, notes, office, schedule, skills, store, symbols, usage
+from . import __version__, activity, agent, agents, checks, coding, config, context, doctor, documents, evals, installer, library, notes, office, project, schedule, skills, store, symbols, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -561,6 +561,8 @@ def cmd_ask(args) -> int:
     client = Client(cfg)
     changes = coding.Changes(Path.cwd()) if args.mode == "code" else None
     box = make_toolbox(cfg, found, args, crew, persona, changes)
+    if sys.stderr.isatty():
+        project_note(box)
     messages = agent.system_messages(cfg, box, persona) + [{"role": "user", "content": text}]
     model = args.model or (persona and persona.model) or client.pick_model()
     # Scripts would fill the history, so only questions asked by a person are saved.
@@ -979,6 +981,7 @@ def cmd_chat(args) -> int:
             note(clean(f"It can ask these agents: {', '.join(box.crew)}"))
         if box.changes and coding.RUN_TESTS in box.tools:
             note(clean(f"After its changes it runs: {box.test_command}"))
+        project_note(box)
     if args.resume is not None:
         show_resumed(keep.chat, cfg)
     while True:
@@ -1078,6 +1081,7 @@ def cmd_chat(args) -> int:
                 messages[: len(start)] = fresh
                 start = fresh
                 note(f"Now in {arg.strip().capitalize()} mode" + (f", in {box.root}" if box else ", without tools"))
+                project_note(box)
             elif command == "/tools":
                 list_tools(box) if box else note("Tools are off. Start with --tools.")
             elif command == "/agents":
@@ -1104,6 +1108,9 @@ def cmd_chat(args) -> int:
                 note(CHAT_HELP)
             if not skill and not going_on and not (command == "/prompt" and arg.strip()):
                 continue
+        fresh = agent.system_messages(cfg, box, persona)  # LLMC.md can be another one by now
+        messages[: len(start)] = fresh
+        start = fresh
         before = len(messages)
         coded = box is not None and box.changes is not None
         if box and not going_on:
@@ -1132,6 +1139,12 @@ def cmd_chat(args) -> int:
         full, too_full = fullness(client, model, messages, box, gauge)
         if too_full:
             note(f"[{full}. The model may soon forget the beginning or refuse. /compact makes room]")
+
+
+def project_note(box: Toolbox | None) -> None:
+    """Say that LLMC.md is used, because it may come from somebody else."""
+    if box and (text := project.read(box.root).about()):
+        note(clean(text))
 
 
 def tests_line(box: Toolbox) -> str:

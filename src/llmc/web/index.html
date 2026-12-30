@@ -40,6 +40,8 @@
     <h2>Working folder</h2>
     <p class="path" id="folder"></p>
     <button id="move" type="button">Change folder</button>
+    <button id="about-open" type="button" hidden>Project notes</button>
+    <p class="help" id="about-used"></p>
     <button id="testing-open" type="button" hidden>Test command</button>
     <details id="tool-box"><summary>Available tools</summary><dl id="tool-list"></dl></details>
   </section>
@@ -124,6 +126,19 @@
     <button id="review-undo" type="button">Undo all</button> <button id="review-keep" type="button">Keep all</button>
     <button id="review-close" type="button" class="primary">Close</button>
   </div>
+</dialog>
+
+<dialog id="about" class="wide" aria-labelledby="about-title">
+  <h2 id="about-title">Project notes</h2>
+  <form id="about-form" class="fields">
+    <p class="help">What the model should know about this project: where things are, names, rules, and how to test. Agent and Code mode read it with every message. It is only advice: it approves nothing.</p>
+    <label for="about-text" id="about-path"></label>
+    <textarea id="about-text" rows="14" spellcheck="false" placeholder="- Packages are in src, one .pks and one .pkb for each.&#10;- Parameters start with p_, local variables with l_.&#10;- Never use COMMIT inside a package."></textarea>
+    <p class="help" id="about-size"></p>
+    <p class="help warning">Write no passwords here. The file belongs to the project, so others may see it.</p>
+    <p class="help warning problem" id="about-error" role="alert"></p>
+    <div class="buttons"><button id="about-close" type="button">Cancel</button> <button type="submit" class="primary">Save</button></div>
+  </form>
 </dialog>
 
 <dialog id="testing" aria-labelledby="testing-title">

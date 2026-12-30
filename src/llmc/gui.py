@@ -22,10 +22,10 @@ from dataclasses import fields, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, coding, context, doctor, documents, notes, office, skills as skill_files, store, symbols, usage, window
+from . import __version__, activity, agent, agents, coding, context, doctor, documents, notes, office, project, skills as skill_files, store, symbols, usage, window
 from .client import Client
 from .config import Config
-from .editor import Editor
+from .editor import Editor, stamp
 from .errors import LlmcError
 from .evaluator import Evaluator
 from .folders import Folders, keep_paths
@@ -153,6 +153,7 @@ class Session:
             "tools": [{"name": t.name, "about": t.description} for t in self.box.tools.values()],
             "agent": self.agent.name if self.agent else None,
             "warnings": self.warnings + ([self.code_warning] if self.coding and self.code_warning else []),
+            "project_notes": project.read(self.box.root).about(),
             "test_command": self.cfg.test_command(self.changes.root) or "",
             "tests_off": coding.RUN_TESTS in self.cfg.disabled_tools,
             "code_agents": list(self.boxes[CODE].crew) if "run_agent" in self.boxes[CODE].tools else [],
@@ -376,6 +377,24 @@ class Session:
     def _tests(self) -> str:
         """Whether the tests passed: "passed", "failed", "not run", or nothing if they are not set."""
         return self.changes.tests() if coding.RUN_TESTS in self.boxes[CODE].tools else ""
+
+    def project_notes(self, body: dict) -> dict:
+        """Show or save LLMC.md of the working folder."""
+        root = self.box.root
+        if body.get("action") == "show":
+            data = project.raw(root)
+            if data is not None and (notes := project.read(root)).problem and not notes.text:
+                raise LlmcError(notes.problem)
+            text = project.read(root).text
+            return {"text": text, "stamp": stamp(data or b""), "path": str(root / project.NAME), "limit": project.LIMIT}
+        text = body.get("text")
+        if body.get("action") != "save" or not isinstance(text, str):
+            raise BadRequest("wrong format")
+        with self.idle():
+            if stamp(project.raw(root) or b"") != body.get("stamp") or body.get("path") != str(root / project.NAME):
+                raise LlmcError("the notes were changed meanwhile", "Copy your text, close this window and open it again.")
+            project.save(root, text)
+        return {}
 
     def set_tests(self, body: dict) -> dict:
         """Set the command that runs the tests of the working folder."""
@@ -918,6 +937,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/open": session.open,
             "/api/review": session.review,
             "/api/test-command": session.set_tests,
+            "/api/project-notes": session.project_notes,
             "/api/export": session.export,
             "/api/regions": session.regions,
             "/api/forget": session.forget,

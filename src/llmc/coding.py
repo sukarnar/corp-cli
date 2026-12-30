@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from . import project
 from .agents import Agent
 from .errors import LlmcError
 from .text import read_text
@@ -131,8 +132,9 @@ class Changes:
         return path.relative_to(self.root).as_posix()
 
     def protected(self, path: Path) -> bool:
-        """Whether a plan does not cover it: .git, .llmc, .vscode and .github hold things that run by themselves."""
-        return any(part.startswith(".") for part in path.relative_to(self.root).parts)
+        """Whether a plan does not cover it: .git, .llmc, .vscode and .github hold things that run by themselves,
+        and LLMC.md tells the model what to do in later chats."""
+        return path.name.lower() == project.NAME.lower() or any(part.startswith(".") for part in path.relative_to(self.root).parts)
 
     def write(self, path: Path, data: bytes) -> None:
         before = _current(path)

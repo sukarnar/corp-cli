@@ -403,12 +403,32 @@ llmc chat --mode code
 
 What to know:
 
-- **It still asks** for each change of a file or folder whose name starts with a dot, such as `.git`, `.github` or `.llmc`, and of likely secrets such as key files. Files outside the working folder are closed.
+- **It still asks** for each change of a file or folder whose name starts with a dot, such as `.git`, `.github` or `.llmc`, of `LLMC.md`, and of likely secrets such as key files. Files outside the working folder are closed.
 - **The plan is not checked against the changes.** After you agree, the model could change other files in the folder too, so look at the review.
 - **Undo covers the model's own edits, not what a command did.** If you or a command also changed a file, it says so and asks before it undoes that too. Files over 2 MB cannot be changed.
 - **The list of changes is lost when `llmc` closes.** The files stay as they are. `llmc ask --mode code` only prints which files it changed, so use `llmc chat` or the GUI if you may want to undo. For anything important, also use Git.
 - Code mode uses skills, but not your own tools or MCP servers. It can ask [the agents you list](#agents-in-code-mode), which can.
 - For scripts, `--allow propose_plan` agrees to every plan. IT can turn off tools for Code mode too, with `disabled_tools`. Without `propose_plan`, every change asks.
+
+### Project notes in LLMC.md
+
+Put a file `LLMC.md` in the folder of a project, and the model gets it with every message in Agent and Code mode. So you need not repeat how things are done there:
+
+```markdown
+- Packages are in src, one .pks and one .pkb for each.
+- Parameters start with p_, local variables with l_.
+- Errors use raise_application_error with -20100 to -20199.
+- Never use COMMIT inside a package.
+- Ask the database agent for column names. Do not guess.
+```
+
+Write it in any editor, or with **Project notes** under the working folder in `llmc gui`. You can also ask in Code mode: "Look at this project and write LLMC.md with its structure and naming rules". Then correct it, because the model may have guessed.
+
+- **Keep it short.** It takes up context with every message, and a small model follows a few clear rules better than many. Only the first 8,000 characters are used.
+- **Write no passwords in it.** It is sent to the model, and it is a normal file of the project that others get too.
+- **It is only advice.** It cannot approve anything or give an agent more tools. The model can also forget or ignore a rule, so check what matters.
+- **In a project from somebody else, read it first.** `llmc` says when it uses the file. In Code mode, a change of it asks you even after you agreed to a plan, because it affects later chats.
+- Only the file directly in the working folder counts. For an agent with a `folder:` line, that is its folder. Agents that get work from others read it too. Chat mode does not.
 
 ### Tests in Code mode
 

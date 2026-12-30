@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import activity, coding, documents, library, office
+from . import activity, coding, documents, library, office, project
 from .config import Config
 from .errors import ConfigError, LlmcError
 from .process import environment, kill_tree
@@ -239,6 +239,8 @@ class Toolbox:
             )
             if self.changes:
                 text += f"\n\n{coding.AGENTS}"
+        if notes := project.read(self.root).prompt():
+            text += f"\n\n{notes}"
         return text
 
     def helper(self, arguments: str) -> tuple[Agent, str, Toolbox]:

@@ -1944,6 +1944,8 @@ const start = attempt(async () => {
   const state = await get("state");
   $("folder").textContent = state.folder;
   $("move").hidden = state.own_folder;
+  $("about-open").hidden = $("about-used").hidden = state.mode === "chat";
+  $("about-used").textContent = state.project_notes;
   $("testing-open").hidden = state.mode !== "code" || state.tests_off;
   $("testing-command").defaultValue = state.test_command;
   $("testing-about").textContent = `After its changes in ${state.folder}, Code mode runs this command by itself. If tests fail, it tries up to 3 times to correct its work.`;
@@ -2058,6 +2060,33 @@ $("schedules").onclick = openPlanner;
 $("agents").onclick = openCrew;
 $("settings").onclick = () => openSettings();
 $("move").onclick = openPlace;
+let aboutFile = {};
+const aboutSize = () => {
+  const size = $("about-text").value.length;
+  $("about-size").textContent = `${size.toLocaleString()} of ${aboutFile.limit.toLocaleString()} characters.${size > aboutFile.limit ? " Too long: the model gets only the first part." : " Short notes work best."}`;
+};
+$("about-text").oninput = aboutSize;
+$("about-open").onclick = attempt(async () => {
+  aboutFile = await (await api("project-notes", { action: "show" })).json();
+  $("about-path").textContent = aboutFile.path;
+  $("about-text").value = aboutFile.text;
+  $("about-error").textContent = "";
+  aboutSize();
+  $("about").showModal();
+});
+const leaveAbout = () => $("about-text").value === aboutFile.text || confirm("Close without saving your changes?");
+$("about-close").onclick = () => leaveAbout() && $("about").close();
+$("about").oncancel = (e) => leaveAbout() || e.preventDefault();
+$("about-form").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await api("project-notes", { action: "save", text: $("about-text").value, stamp: aboutFile.stamp, path: aboutFile.path });
+    $("about").close();
+    await start();
+  } catch (error) {
+    $("about-error").textContent = [error.message, error.hint].filter(Boolean).join(". ");
+  }
+};
 $("testing-open").onclick = () => {
   $("testing-form").reset();
   $("testing-error").textContent = "";
