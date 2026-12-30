@@ -93,13 +93,15 @@ end;
 
 ## Running
 
-Call the `plsql_test` tool with the file. If you do not have this tool, say that the tests were not run, and stop. Never run them another way.
+Call the `plsql_test` tool with the file. In Code mode, call `run_project_tests` instead: it compiles the source files in the development database, then runs every `tests/test_*.sql`. If you have neither tool, say that the tests were not run, and stop. Never run them another way.
 
 - `PASS`: the check was right.
 - `FAIL`: the code gave a different result. Find out whether the test or the code is wrong, and say why. **Never change an expected value only to make a test pass.**
 - `ERROR`: the test itself stopped. Often a mistake in its data, such as a missing required column.
+- `COMPILE ERROR`: the source does not compile, and no test ran. The line is that of the source file.
+- `REFUSED`: the script holds something that is not allowed. The message says what.
 - `NOT FINISHED`: the script did not compile or the connection failed. The message has the ORA- or PLS- number.
 
-Correct mistakes in the test script and run it again, at most 5 times. Do not change the code under test; describe the problem and suggest a fix.
+Correct mistakes in the test script and run it again, at most 5 times. Do not change the code under test, unless the user asked for a change of it; describe the problem and suggest a fix.
 
 At the end give the file, the RESULT line exactly as the tool returned it, each failure with its likely cause, and what is not covered. Never say that tests passed unless the tool said so.

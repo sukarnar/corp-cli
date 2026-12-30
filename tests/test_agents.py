@@ -1,5 +1,6 @@
 """Named agents: what they add, and what they must not be able to do."""
 
+import re
 import shutil
 import subprocess
 import sys
@@ -665,6 +666,126 @@ def test_plsql_tool_refuses(plsql, script, problem):
 def test_plsql_tool_allows_harmless_text(plsql):
     text = "begin x := 'commit; -- not a comment'; y := q'!it's!'; -- commit\nz.committed := 1; end;"
     assert plsql(text).startswith("NO TESTS")
+
+
+# --- the test command for PL/SQL ---
+
+# Answers like SQLcl: scripted errors of units, then what put_line would print in a test.
+FAKE_CHECK = r"""
+import pathlib, re, sys
+here = pathlib.Path(__file__).parent
+text = sys.stdin.read()
+with open(here / "sent.sql", "a") as f:
+    f.write(text + "=====\n")
+if token := re.search(r"UNIT-\w+", text):
+    for line in (here / "errors.txt").read_text().splitlines():
+        if line == "stop":
+            sys.exit("ORA-01017: invalid username")
+        print("SQL> " + token[0] + "|" + line)
+for found in re.finditer(r"put_line\('([^'|]*)'\)", text):
+    print(found[1])
+"""
+SPEC = "create or replace package order_api as\n  function net(p number) return number;\nend order_api;\n/\n"
+BODY = "-- the body\nset define off\ncreate or replace\n  package body order_api as\n  function net(p number) return number is\n  begin\n    return p * 'x\u00fc\\';\n  end;\nend order_api;\n/\nshow errors\n"
+
+
+@pytest.fixture
+def checker(tmp_path, work, monkeypatch, capsys):  # noqa: F811
+    monkeypatch.syspath_prepend(str(EXAMPLES / "tools"))
+    import plsql_check
+
+    (tmp_path / "sql.py").write_text(FAKE_CHECK)
+    (work / "src").mkdir()
+    (work / "tests").mkdir()
+    (work / "src" / "order_api.pkb").write_text(BODY, "utf-8")
+    (work / "src" / "order_api.pks").write_text(SPEC, "utf-8")
+    (work / "tests" / "test_a.sql").write_text(lines("PASS: a"))
+    sent = tmp_path / "sent.sql"
+
+    def run(*errors, names=("src",)):
+        (tmp_path / "errors.txt").write_text("\n".join(errors))
+        sent.unlink(missing_ok=True)
+        good = plsql_check.check([sys.executable, str(tmp_path / "sql.py")], "dev_test", list(names), work)
+        return good, capsys.readouterr().out
+
+    run.sent = lambda: sent.read_text().split("=====\n") if sent.exists() else []
+    run.module = plsql_check
+    return run
+
+
+def test_plsql_check_compiles_then_tests(checker, work):  # noqa: F811
+    good, out = checker()
+    assert good and "Compiled without errors: package ORDER_API, package body ORDER_API" in out
+    assert "tests/test_a.sql\nRESULT: 1 passed, 0 failed, 0 errors" in out
+    compiled, tested, _ = checker.sent()
+    assert compiled.index("package order_api as") < compiled.index("package body order_api as")
+    assert "set define off\nset auto" in compiled and "show errors" not in compiled and "the body" not in compiled
+    assert "unistr('    return p * ''x\\00FC\\005C'';')" in compiled and compiled.isascii()
+    assert "'alter package \"ORDER_API\" compile body'" in compiled
+    assert tested.startswith("whenever sqlerror exit failure rollback") and "PASS: a" in tested
+
+
+def test_plsql_check_shows_the_line_of_the_file(checker):
+    good, out = checker("1|4|PLS-00201: identifier must be declared")
+    assert not good and len(checker.sent()) == 2  # no test ran
+    assert "src/order_api.pkb line 7, package body ORDER_API: PLS-00201" in out and "return p * " in out
+    good, out = checker("0|0|ORA-01031: insufficient privileges")
+    assert not good and "src/order_api.pks, package ORDER_API: ORA-01031" in out
+    good, out = checker("stop")
+    assert not good and "NOT FINISHED" in out and "ORA-01017" in out
+
+
+@pytest.mark.parametrize("script,says", [
+    (lines("PASS: a", "FAIL: b"), "FAIL: b"), (lines("ERROR: c"), "ERROR: c"), (lines("hello"), "NO TESTS"),
+    ("begin commit; end;", "REFUSED: COMMIT"), (None, "NO TESTS: there is no file"),
+])  # fmt: skip
+def test_plsql_check_fails(checker, work, script, says):  # noqa: F811
+    if script:
+        (work / "tests" / "test_b.sql").write_text(script)
+    else:
+        (work / "tests" / "test_a.sql").unlink()
+    good, out = checker()
+    assert not good and says in out
+
+
+@pytest.mark.parametrize("text", [
+    "drop table orders;", SPEC + "drop table orders;\n", SPEC + "@evil.sql\n", "create package p as end;",
+    "create or replace view v as select 1 x from dual;", "create or replace directory d as '/';",
+    "create or replace package\"x y\" as end;", "grant all on t to public;", "host whoami",
+])  # fmt: skip
+def test_plsql_check_refuses(checker, work, text):  # noqa: F811
+    (work / "src" / "x.pks").write_text(text)
+    with pytest.raises(SystemExit, match="only CREATE OR REPLACE"):
+        checker()
+    assert checker.sent() == []
+
+
+def test_plsql_check_text_cannot_leave_its_literal(checker, work):  # noqa: F811
+    """Even odd source is one statement: each line of it is only an argument of l()."""
+    odd = "create or replace procedure p is\nbegin\n  x := 'a');\n.\nhost whoami\n@evil\n" + "y" * 1200 + "\nend;\n"
+    (work / "src" / "p.prc").write_text(odd)
+    checker()
+    block = checker.sent()[0].split("dbms_lob.createtemporary(c, true);\n")[2].split("  execute immediate c;")[0]
+    said = re.findall(r"^  l\('((?:[^']|'')*)'\);$|^  (l\(chr\(10\)\);)$", block, re.M)
+    assert len(said) == len(block.splitlines())
+    assert "".join("\n" if new else text.replace("''", "'") for text, new in said) == odd
+
+
+def test_plsql_check_sources(checker, work, tmp_path):  # noqa: F811
+    (tmp_path / "out.pks").write_text(SPEC)
+    for name in ("../out.pks", str(tmp_path / "out.pks"), "none.pks", "tests"):
+        with pytest.raises(SystemExit, match="relative|no source files"):
+            checker(names=[name])
+    (work / "src" / "old.pks").write_bytes(b"-- \xfc\n" + SPEC.encode())
+    with pytest.raises(SystemExit, match="UTF-8"):
+        checker()
+    assert checker(names=["src/order_api.*"])[0]
+
+
+def test_plsql_check_command_line(work):  # noqa: F811
+    for more in ([], ["sql", "a b", "src"], ["sql", "dev", "nothing"]):
+        done = subprocess.run([sys.executable, EXAMPLES / "tools" / "plsql_check.py", *more], cwd=work, capture_output=True)
+        assert done.returncode == 1 and done.stderr
 
 
 def test_plsql_tool_stays_in_the_folder(plsql, tmp_path):

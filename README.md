@@ -420,7 +420,7 @@ What to know:
 ```
 
 - **It runs when the model is done**, if it changed files. If tests fail, the model gets the output and corrects its work, at most 3 times for each request. Then `llmc` stops and shows what still fails. The result is also in **Review changes**.
-- **The exit code decides.** 0 means passed, everything else failed. SQL*Plus and SQLcl end with 0 even after an error, so begin such a script with `whenever sqlerror exit failure`. If you join commands with `;` in PowerShell, only the last one counts.
+- **The exit code decides.** 0 means passed, everything else failed. For PL/SQL, use [this script](#test-plsql-in-code-mode), because SQLcl itself ends with 0 even if a test failed. If you join commands with `;` in PowerShell, only the last one counts.
 - **It does not ask**, because you agree to it with the plan, which shows the command. Without an agreed plan it asks. All other commands always ask.
 - **The tests run with your rights, and so does the code that the model just wrote.** Undo does not cover what they do. Use a test database, never a real one, and do not set this for a project that you do not trust.
 - **The review marks a changed test**, so that a failure is not hidden by a weaker test. It recognizes tests by their names, such as `test_x.py`, `ut_orders.pks` or a folder `tests`.
@@ -818,6 +818,23 @@ You approve each script when it is written and again when it runs. The AI cannot
 If the source is only in the database and you have set up the `oracle` server above, add `oracle_connect, oracle_run-sql, oracle_run-sqlcl` to the agent's `tools:` line. It can then read the code with `DDL`.
 
 Read the expected values yourself: a model may take them from the code, and then the test repeats the mistake.
+
+#### Test PL/SQL in Code mode
+
+`llmc add plsql-tester` also installs `plsql_check.py`, a [test command for Code mode](#tests-in-code-mode). It compiles your source files in the development database, then runs every `tests/test_*.sql`. So Code mode can correct both compile errors and failed tests by itself. It needs the saved connection from step 1, but not the section from step 3.
+
+Choose **Code**, then **Test command**, and enter this in one line, with your path to SQLcl, your connection, and what to compile:
+
+```
+python $HOME\.llmc\tools\plsql_check.py C:\sqlcl\bin\sql.exe dev_test src
+```
+
+- **Use a schema of your own, never a shared one.** Compiling replaces the code there for everybody. **Undo** brings back your file, but not the code in the database: run the command again after it.
+- **It runs without asking, and so does the PL/SQL that the model wrote.** The rollback after each test does not cover a `COMMIT` or `EXECUTE IMMEDIATE` in that code. Give the account only the rights it needs.
+- `src` is a folder. Of a folder, files that end with `.pks`, `.pkb`, `.pkg`, `.pck`, `.pls`, `.plb`, `.prc`, `.fnc`, `.trg`, `.tps`, `.tpb` or `.typ` count. You can also name files and patterns, such as `order_api.pks order_api.pkb` or `"packages/*.sql"`. Name only what you work on: all of it is compiled each time.
+- Files may hold only `CREATE OR REPLACE` of packages, types, procedures, functions and triggers, each followed by a line with `/`. Anything else, such as `DROP`, `ALTER` or `GRANT`, stops it before it connects. Create tables yourself.
+- Save files as UTF-8. If there are no tests yet, the result is a failure, so ask for the tests first.
+- Paths with spaces need quotes, and then an `&` in front if the program itself has some: `& "C:\Program Files\Python\python.exe" ...`
 
 ### Example: a database helper
 

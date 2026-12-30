@@ -53,7 +53,7 @@ AGENTS: dict[str, tuple[str, ...]] = {
     "outlook-calendar": (OUTLOOK,),
     "outlook-sender": (OUTLOOK,),
     "outlook-writer": (OUTLOOK,),
-    "plsql-tester": ("skills/plsql-tests/SKILL.md", *PLSQL_EVALS, "tools/plsql_test_tool.py"),
+    "plsql-tester": ("skills/plsql-tests/SKILL.md", *PLSQL_EVALS, "tools/plsql_test_tool.py", "tools/plsql_check.py"),
     "release": ("skills/release/SKILL.md", "skills/flexdeploy/SKILL.md", GIT, WEB),
     "reviewer": (),
     "servicenow": ("skills/servicenow/SKILL.md", WEB),

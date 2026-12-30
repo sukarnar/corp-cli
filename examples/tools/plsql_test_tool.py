@@ -31,6 +31,8 @@ REFUSED = re.compile(
 )
 RESULT = re.compile(r"^(?:SQL>\s*)*(PASS|FAIL|ERROR): (\S.*)$", re.M)
 
+CONNECTION = re.compile(r"[\w.-]+")
+
 
 def block(text: str) -> str:
     """Return the one PL/SQL block in a script, or stop with the reason."""
@@ -60,21 +62,8 @@ def block(text: str) -> str:
     return text
 
 
-def main() -> None:
-    sys.stdout.reconfigure(encoding="utf-8")
-    if len(sys.argv) < 3 or not re.fullmatch(r"[\w.-]+", sys.argv[-1]):
-        sys.exit("the last part of the command must be the name of a saved SQLcl connection")
-    *sqlcl, connection = sys.argv[1:]
-    args = json.loads(sys.stdin.buffer.read())
-    root = Path.cwd().resolve()  # llmc starts the tool in the agent's folder
-    # The AI chooses the file, so keep it inside the agent's folder.
-    path = (root / args["file"]).resolve()
-    if not path.is_relative_to(root):
-        sys.exit(f"the file must be inside {root}")
-    if path.suffix.lower() != ".sql" or not path.is_file():
-        sys.exit(f"{args['file']} is not a .sql file")
-    script = block(path.read_text(encoding="utf-8-sig", errors="replace"))
-
+def session(sqlcl: list[str], connection: str, script: str) -> tuple[bool, str]:
+    """Run a script and roll back. Returns whether it came to its end, and what SQLcl printed."""
     end = f"END-{secrets.token_hex(8)}"  # printed only if nothing stopped before
     commands = f"""whenever sqlerror exit failure rollback
 connect -name {connection}
@@ -103,17 +92,40 @@ exit
         except OSError as e:
             sys.exit(f"cannot start SQLcl: {e}")
     output = done.stdout.decode("utf-8", "replace").replace("\r\n", "\n").strip()
+    return bool(re.search(rf"^(?:SQL>\s*)*{end}\s*$", output, re.M)), output
+
+
+def run_test(sqlcl: list[str], connection: str, path: Path) -> tuple[bool, str]:
+    """Run a test script. Returns whether every test passed, and the report."""
+    script = block(path.read_text(encoding="utf-8-sig", errors="replace"))
+    finished, output = session(sqlcl, connection, script)
     found = RESULT.findall(output)
     count = {kind: sum(k == kind for k, _ in found) for kind in ("PASS", "FAIL", "ERROR")}
-    if not re.search(rf"^(?:SQL>\s*)*{end}\s*$", output, re.M):
-        print(f"NOT FINISHED. The script stopped or did not start. SQLcl said:\n{output or '(nothing)'}")
-    elif not found:
-        print("NO TESTS: the script ran but reported no PASS, FAIL or ERROR line.")
-    else:
-        # The result first: a long output is cut off at its end.
-        print(f"RESULT: {count['PASS']} passed, {count['FAIL']} failed, {count['ERROR']} errors")
-        for kind, text in sorted(found, key=lambda f: f[0] == "PASS"):
-            print(f"{kind}: {text}")
+    if not finished:
+        return False, f"NOT FINISHED. The script stopped or did not start. SQLcl said:\n{output or '(nothing)'}"
+    if not found:
+        return False, "NO TESTS: the script ran but reported no PASS, FAIL or ERROR line."
+    # The result first: a long output is cut off at its end.
+    lines = [f"RESULT: {count['PASS']} passed, {count['FAIL']} failed, {count['ERROR']} errors"]
+    lines += [f"{kind}: {text}" for kind, text in sorted(found, key=lambda f: f[0] == "PASS")]
+    return count["PASS"] == len(found), "\n".join(lines)
 
 
-main()
+def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")
+    if len(sys.argv) < 3 or not CONNECTION.fullmatch(sys.argv[-1]):
+        sys.exit("the last part of the command must be the name of a saved SQLcl connection")
+    *sqlcl, connection = sys.argv[1:]
+    args = json.loads(sys.stdin.buffer.read())
+    root = Path.cwd().resolve()  # llmc starts the tool in the agent's folder
+    # The AI chooses the file, so keep it inside the agent's folder.
+    path = (root / args["file"]).resolve()
+    if not path.is_relative_to(root):
+        sys.exit(f"the file must be inside {root}")
+    if path.suffix.lower() != ".sql" or not path.is_file():
+        sys.exit(f"{args['file']} is not a .sql file")
+    print(run_test(sqlcl, connection, path)[1])
+
+
+if __name__ == "__main__":
+    main()
