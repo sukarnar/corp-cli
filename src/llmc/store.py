@@ -28,13 +28,13 @@ def folder(kind: str) -> Path:
     return config.user_path().parent / kind
 
 
-def _write(path: Path, text: str) -> None:
+def _write(path: Path, text: str | bytes) -> None:
     """Replace the file in one step, so a crash cannot leave half of it."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
     try:
         with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
-            f.write(text.encode("utf-8", "replace"))
+            f.write(text if isinstance(text, bytes) else text.encode("utf-8", "replace"))
         now = time.time_ns()
         os.utime(temporary, ns=(now, now))  # finer than the file system's own clock on Windows
         for wait in (0.05, 0.2, 0.5, None):

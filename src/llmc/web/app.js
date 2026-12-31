@@ -1091,7 +1091,7 @@ async function loadCrew() {
 }
 
 function showView(id, title) {
-  for (const view of ["crew-list", "member-form", "ready-view", "setup-view", "tests-view", "test-form"]) $(view).hidden = view !== id;
+  for (const view of ["crew-list", "member-form", "ready-view", "setup-view", "share-view", "import-view", "tests-view", "test-form"]) $(view).hidden = view !== id;
   $("crew").scrollTop = 0;
   $("crew-title").textContent = title;
 }
@@ -1241,6 +1241,89 @@ function showSetup(name, found, ready = true) {
   }
   if (!sections.length && !steps.length && !problem) body.append(el("p", { textContent: "Nothing is left to do. You can use it now." }));
   showView("setup-view", name ? `Set up ${name}` : "Updated");
+}
+
+// --- Sharing ---
+
+const sharing = () => ({ agents: ticked("share-agents"), skills: ticked("share-skills") });
+const bullets = (texts) => el("ul", {}, ...texts.map((text) => el("li", { textContent: text })));
+let checksOfShare = 0;
+
+async function openShare() {
+  const found = await ask("share", { action: "list" });
+  for (const [kind, label] of [["agents", "Agents"], ["skills", "Skills"]]) {
+    $(`share-${kind}`).replaceChildren(el("legend", { textContent: label }),
+      found[kind].length ? el("div", { className: "list" }, ...found[kind].map((x) => toolBox(x.name, x.about, false))) : helpText("None yet."));
+  }
+  await checkShare();
+  showView("share-view", "Share agents and skills");
+}
+
+async function checkShare() {
+  const chosen = sharing(), mine = ++checksOfShare;
+  $("share-save").disabled = true;
+  $("share-notes").replaceChildren();
+  if (!chosen.agents.length && !chosen.skills.length) return;
+  const { private: found, needs } = await ask("share", { action: "check", ...chosen });
+  if (mine !== checksOfShare) return; // another box was ticked meanwhile
+  if (found.length) $("share-notes").append(helpText("Look at these before you share them. This check cannot find everything:", "warning"), bullets(found));
+  if (needs.length) $("share-notes").append(helpText("Good to know:"), bullets(needs));
+  $("share-save").disabled = false;
+}
+
+async function saveShare() {
+  const made = await ask("share", { action: "pack", ...sharing() });
+  if (made.private.length && !confirm(`This may hold something private:\n\n${made.private.slice(0, 10).join("\n")}${made.private.length > 10 ? "\nand more" : ""}\n\nSave the file anyway?`)) return;
+  download(made.data, "application/zip", made.name);
+}
+
+let shared = ""; // the file that is being looked at
+
+function importCard(item) {
+  const states = { same: " · you have it already", different: " · you have another version", managed: " · comes from IT here" };
+  const box = el("input", { type: "checkbox", value: `${item.kind}/${item.name}`, disabled: ["same", "managed"].includes(item.state) });
+  box.dataset.token = item.token;
+  const node = el("div", { className: "plan" },
+    el("h3", {}, el("label", {}, box, " ", `${item.name} `, el("small", { textContent: `${item.kind}${states[item.state] || ""}` }))),
+    el("p", { className: "task", textContent: item.about }));
+  if (item.state === "different") node.append(helpText("If you tick it, it replaces yours. Your old files are kept as .old files."));
+  if (item.kind === "agent") {
+    const asks = { yes: " (asks first)", "every time": " (asks every time)", no: " (does not ask)", "": " (not available here now)" };
+    node.append(helpText(item.tools.length ? `It may use: ${item.tools.map((t) => t.name + asks[t.asks]).join(", ")}` : "It uses no tools."));
+  }
+  for (const text of item.notes) node.append(helpText(text, "warning"));
+  for (const file of item.files) {
+    node.append(el("details", {}, el("summary", { textContent: file.name }),
+      file.text === null ? helpText(`Not a text file, ${file.size.toLocaleString()} bytes`) : codeBlock(file.text + (file.cut ? "\n… (cut)" : ""))));
+  }
+  return node;
+}
+
+async function showImport() {
+  const { items } = await ask("share", { action: "read", data: shared });
+  $("imports").replaceChildren(...items.map(importCard));
+  $("import-save").disabled = !$("imports").querySelector("input:not(:disabled)");
+  showView("import-view", "Look at what you were sent");
+}
+
+async function openImport() {
+  const [file] = $("import-file").files;
+  $("import-file").value = "";
+  if (!file) return;
+  if (file.size > 20_000_000) throw new Error(`${file.name} is larger than 20 MB.`);
+  shared = await readData(file);
+  await showImport();
+}
+
+async function saveImport() {
+  const chosen = Object.fromEntries([...$("imports").querySelectorAll("input:checked")].map((box) => [box.value, box.dataset.token]));
+  if (!Object.keys(chosen).length) throw new Error("Tick what you want to install");
+  const { files } = await ask("share", { action: "install", data: shared, chosen });
+  crewChanged = true;
+  shared = "";
+  setupBack = toCrew;
+  $("setup").replaceChildren(el("p", { textContent: "Installed:" }), bullets(files.map((f) => f.path + (f.backup ? ` (the old one is ${f.backup})` : ""))));
+  showView("setup-view", "Installed");
 }
 
 // --- Skills ---
@@ -2213,10 +2296,22 @@ $("link-form").onsubmit = (e) => {
 $("crew-close").onclick = closeCrew;
 $("crew").oncancel = (e) => {
   e.preventDefault();
-  const back = { "member-form": leaveMember, "ready-view": toCrew, "setup-view": () => setupBack(), "test-form": leaveTest, "tests-view": running ? stopTests : toCrew };
+  const back = { "member-form": leaveMember, "ready-view": toCrew, "share-view": toCrew, "import-view": toCrew, "setup-view": () => setupBack(), "test-form": leaveTest, "tests-view": running ? stopTests : toCrew };
   const view = Object.keys(back).find((id) => !$(id).hidden);
   (view ? back[view] : closeCrew)();
 };
+$("share-open").onclick = guarded(openShare);
+$("share-back").onclick = $("import-back").onclick = toCrew;
+$("share-view").onchange = guarded(checkShare);
+$("share-save").onclick = guarded(saveShare);
+$("import-open").onclick = () => $("import-file").click();
+$("import-file").onchange = guarded(openImport);
+$("import-save").onclick = guarded(saveImport);
+$("craft-share").onclick = crafted(async () => {
+  await closeCraft();
+  await openCrew();
+  await openShare();
+});
 $("ready-open").onclick = guarded(openReady);
 $("ready-back").onclick = toCrew;
 $("ready-update").onclick = guarded(async () => showSetup("", await ask("agent", { action: "install", all: true })));

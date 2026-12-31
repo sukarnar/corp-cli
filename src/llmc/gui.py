@@ -32,6 +32,7 @@ from .folders import Folders, keep_paths
 from .mcp import Hub
 from .planner import Planner
 from .settings import Settings
+from .share import Sharer
 from .skill_editor import SkillEditor
 from .skills import Skill, get
 from .tester import Tester
@@ -97,6 +98,7 @@ class Session:
         self.planner = planner or Planner(cfg, skills, hub)
         self.editor = Editor(self)
         self.skill_editor = SkillEditor(self)
+        self.sharer = Sharer(self)
         self.tester = Tester(self)
         self.evaluator = Evaluator(self)
         self.settings = Settings(self)
@@ -952,6 +954,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/forget": session.forget,
             "/api/agent": session.editor.act,
             "/api/skill": session.skill_editor.act,
+            "/api/share": session.sharer.act,
             "/api/tests": session.tester.act,
             "/api/evals": session.evaluator.act,
             "/api/connections": session.settings.act,

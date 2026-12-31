@@ -163,7 +163,7 @@
   <div id="crew-list">
     <p class="help" id="crew-about"></p>
     <div id="members"></div>
-    <div class="buttons"><button id="ready-open" type="button">Ready-made agents</button> <button id="member-new" type="button">New agent</button> <button id="crew-close" type="button" class="primary">Close</button></div>
+    <div class="buttons"><button id="ready-open" type="button">Ready-made agents</button> <button id="member-new" type="button">New agent</button> <button id="share-open" type="button">Share</button> <button id="import-open" type="button">Import</button> <button id="crew-close" type="button" class="primary">Close</button></div>
   </div>
   <form id="member-form" class="fields" hidden>
     <label for="member-name">Name</label>
@@ -191,6 +191,19 @@
     <div id="setup"></div>
     <div class="buttons"><button id="setup-back" type="button" class="primary">Done</button></div>
   </div>
+  <div id="share-view" hidden>
+    <p class="help">Choose what a colleague should get. It goes into one file, which you send as you like. Your settings, connections, keys and own Python tools are never in it.</p>
+    <fieldset id="share-agents" class="ticks"></fieldset>
+    <fieldset id="share-skills" class="ticks"></fieldset>
+    <div id="share-notes" role="status"></div>
+    <div class="buttons"><button id="share-back" type="button">Back</button> <button id="share-save" type="button" class="primary">Save file</button></div>
+  </div>
+  <div id="import-view" hidden>
+    <p class="help">Install only what comes from somebody you trust: instructions decide what a model does with your files and connections. Tools that change something still ask you.</p>
+    <div id="imports"></div>
+    <div class="buttons"><button id="import-back" type="button">Back</button> <button id="import-save" type="button" class="primary">Install the ticked ones</button></div>
+  </div>
+  <input id="import-file" type="file" accept=".zip" hidden>
   <div id="tests-view" hidden>
     <p class="help" id="tests-about"></p>
     <div id="tests"></div>
@@ -233,7 +246,7 @@
   <div id="craft-list">
     <p class="help" id="craft-about"></p>
     <div id="crafts"></div>
-    <div class="buttons"><button id="craft-new" type="button">New skill</button> <button id="craft-close" type="button" class="primary">Close</button></div>
+    <div class="buttons"><button id="craft-new" type="button">New skill</button> <button id="craft-share" type="button">Share or import</button> <button id="craft-close" type="button" class="primary">Close</button></div>
   </div>
   <form id="craft-form" class="fields" hidden>
     <label for="craft-name">Name</label>

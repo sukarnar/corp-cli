@@ -7,7 +7,7 @@ import textwrap
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, checks, coding, config, context, doctor, documents, evals, installer, library, notes, office, project, schedule, skills, store, symbols, usage
+from . import __version__, activity, agent, agents, checks, coding, config, context, doctor, documents, evals, installer, library, notes, office, project, schedule, share, skills, store, symbols, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -163,6 +163,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="take the new files also where you changed them; keeps your settings and a copy of the old file",
     )  # fmt: skip
     add.set_defaults(run=cmd_add)
+    give = sub.add_parser("share", parents=[conn], help="put agents and skills into one file for a colleague")
+    give.add_argument("names", nargs="*", metavar="NAME", help="agents and skills; default: list them")
+    give.add_argument("-o", "--output", type=Path, metavar="FILE", help="default: llmc-NAME.zip in the current folder")
+    give.set_defaults(run=cmd_share)
+    take = sub.add_parser("import", parents=[conn], help="look at a file with shared agents and skills, and install them")
+    take.add_argument("file", type=Path)
+    take.set_defaults(run=cmd_import)
     timed = sub.add_parser("schedule", parents=[conn], help="let an agent run at fixed times")
     timed.add_argument("action", nargs="?", default="list", choices=["list", "add", "show", "run", "pause", "resume", "remove"])
     timed.add_argument("name", nargs="?", help="a name for the schedule")
@@ -1249,6 +1256,82 @@ def cmd_add(args) -> int:
     if any(r.state in words for r in results):
         print("\nRestart llmc if it is open")
     return 1 if kept else 0
+
+
+def agreed(question: str) -> bool:
+    """Only a person at the keyboard can say yes."""
+    return sys.stdin.isatty() and input(f"{question} [y]es / [n]o: ").strip().lower() in ("y", "yes")
+
+
+def cmd_share(args) -> int:
+    crew, found = share.offered()
+    if not args.names:
+        for kind, names in (("agent", crew), ("skill", found)):
+            for name, item in names.items():
+                print(clean(f"{kind}  {name:<20}{textwrap.shorten(item.description, 90, placeholder='...')}"))
+        print("\nShare some with: llmc share NAME NAME. A name takes the agent and the skill that have it.")
+        return 0
+    for name in args.names:
+        if name not in crew and name not in found:
+            raise ConfigError(f"there is no agent or skill {name!r} to share", "See them with: llmc share")
+    items = share.collect([n for n in args.names if n in crew], [n for n in args.names if n in found])
+    private, needs = share.concerns(items, load_config(args))
+    for item in items:
+        print(clean(f"{item.kind} {item.name}: {len(item.files)} file{'s' if len(item.files) > 1 else ''}"))
+    if needs:
+        print("\nGood to know:")
+        for text in needs:
+            print(clean(f"- {text}"))
+    if private:
+        print("\nLook at these before you share them. This check cannot find everything:")
+        for text in private:
+            print(clean(f"- {text}"))
+        if not agreed("Make the file anyway?"):
+            note("Nothing was written.")
+            return 1
+    path = args.output or Path(f"llmc-{items[0].name}.zip")
+    try:
+        with path.open("xb") as f:
+            f.write(share.pack(items))
+    except FileExistsError:
+        raise ConfigError(f"{path} already exists", "Choose another name with -o FILE.") from None
+    except OSError as e:
+        raise LlmcError(f"cannot write {path}: {e.strerror or e}") from None
+    print(clean(f"\nWritten to {path}. Your colleague installs it with: llmc import {path.name}"))
+    return 0
+
+
+def cmd_import(args) -> int:
+    cfg = load_config(args)
+    try:
+        if args.file.stat().st_size > share.MAX_BYTES:
+            raise LlmcError("this file is too large")
+        items = share.read(args.file.read_bytes())
+    except OSError as e:
+        raise LlmcError(f"cannot read {args.file}: {e.strerror or e}") from None
+    words = {"new": "new", "same": "you have it already", "different": "you have another version", "managed": "comes from IT here"}
+    installed = 0
+    for item in items:
+        place = share.look(item, cfg)
+        print(clean(f"\n{item.kind} {item.name} ({words[place.state]})\n  {item.about}"))
+        if item.kind == "agent":
+            print(clean(f"  Tools: {', '.join(item.tools) or 'none'}"))
+        print(clean(f"  Files: {', '.join(item.files)}"))
+        for text in place.notes:
+            print(clean(f"  - {text}"))
+        if place.state in ("same", "managed") or not sys.stdin.isatty():
+            continue
+        if agreed("Show its instructions?"):
+            print(clean(f"\n{item.body}\n"))
+        if agreed("Replace yours? The old files are kept as .old files." if place.state == "different" else "Install it?"):
+            for path, backup in share.install(item, place.token, cfg):
+                print(clean(f"installed: {path}" + (f" (the old one is {backup.name})" if backup else "")))
+            installed += 1
+    if not sys.stdin.isatty():
+        note("Nothing was installed. Run this in a terminal to choose what to install.")
+    elif installed:
+        print("\nTools that change something still ask you. Restart llmc if it is open")
+    return 0
 
 
 def when(plan: schedule.Schedule) -> str:

@@ -696,6 +696,29 @@ In `llmc gui`, choose **Agents** on the left. The page lists all your agents wit
 - **Tests** holds the [saved questions](#test-an-agent) for an agent and runs them.
 - Opening the page also reads agent and skill files that you copied or changed by hand, without a restart. If anything changed, tools you allowed for the session ask again. For changes to `config.toml`, see [Settings](#settings-in-the-gui).
 
+### Share agents and skills
+
+Put agents and skills into one file, and give it to a colleague by email or on a shared drive:
+
+| | In the GUI | In the terminal |
+|---|---|---|
+| Make a file | **Agents**, **Share**, tick what you want, **Save file** | `llmc share NAME NAME` |
+| Install from it | **Agents**, **Import**, choose the file | `llmc import FILE` |
+
+In the terminal, `llmc share` alone lists what you can share, and a name takes both the agent and the skill that have it.
+
+**What is in the file:** the agents with their [tests](#test-an-agent), and the skills with all their files. Your settings, connections, keys and own Python tools are never in it. The `folder:` line of an agent is left out, and so are hidden files, key files and old versions. What comes from IT cannot be shared.
+
+- **Look at the warnings before you send it.** `llmc` points out lines that look like a password, email addresses, personal folders, and entries you made in a ready-made skill, such as "Our database". It cannot find everything, so read your own texts too. The file is not encrypted.
+- It also says what your colleague needs besides the file, such as a tool you set up yourself, or a skill the agent names.
+
+**When you import,** you see every agent and skill first: what it may use, which tools do not ask here, what is missing on your computer, and the text of each file. Nothing is installed until you choose it.
+
+- If you have another version, yours stays unless you tick the new one. Then the old files are kept as `.old` files, and the folder and model of your agent and your entries in ready-made skills stay.
+- A shared file cannot choose the folder an agent works in, change your settings, or approve anything. Tools that need approval still ask.
+- **Install only what comes from somebody you trust.** Instructions decide what a model does with your files and connections, and a skill can bring programs. `llmc` checks that the file is well formed, not that its instructions mean well. If a schedule uses an agent with the same name, `llmc` warns you, because the new one would then run without you.
+- Tools and connections must be set up on each computer. For those that come with `llmc`, it names the [command](#install-and-update-ready-made-agents) that shows how.
+
 ### Settings in the GUI
 
 In `llmc gui`, choose **Settings** at the bottom left. There you can change the address of the model server, the certificates and the models, and set up which websites, Git repositories, Outlook folders and Oracle connections agents may use. All of it is stored in your configuration file, so it also works from there.
