@@ -15,6 +15,9 @@
   <details class="region" data-region="chats" open>
     <summary><h2>Chats</h2> <span class="count"></span></summary>
     <p class="help" id="history-off" hidden>New chats are not saved.</p>
+    <label for="chat-search" class="hidden">Search in chats</label>
+    <input id="chat-search" type="search" placeholder="Search in chats" autocomplete="off" maxlength="200" title="Finds chats that contain all the words. Put an exact text in double quotes.">
+    <p class="help" id="chat-found" role="status"></p>
     <fieldset id="chats" class="saved" aria-label="Saved chats"></fieldset>
   </details>
 

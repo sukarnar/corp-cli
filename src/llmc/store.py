@@ -149,25 +149,66 @@ def _files() -> list[Path]:
     return [path for _, path in sorted(found, reverse=True)]
 
 
-def recent(search: str = "", limit: int = SHOWN) -> list[Info]:
-    """The latest chats, or those whose prompts or replies contain a text."""
+def recent(limit: int = SHOWN) -> list[Info]:
+    """The latest chats."""
     found = []
     for path in _files():
         try:
-            if search:
-                chat = load(path.stem)
-                texts = [e["text"] for e in chat.log if e["type"] in ("user", "text", "transcript")]
-                if not any(search.lower() in text.lower() for text in texts):
-                    continue
-                found.append(chat.info)
-            else:
-                with path.open(encoding="utf-8") as f:
-                    found.append(_info(json.loads(f.readline()), path))
+            with path.open(encoding="utf-8") as f:
+                found.append(_info(json.loads(f.readline()), path))
         except (OSError, ValueError, KeyError, TypeError, LlmcError):  # damaged: leave it alone
             continue
         if len(found) == limit:
             break
     return found
+
+
+def wanted(search: str) -> list[str]:
+    """What a search looks for: every word, or the exact text in double quotes."""
+    parts = re.findall(r'"([^"]+)"|([^\s"]+)', search.lower())
+    return list(dict.fromkeys(" ".join((exact or word).split()) for exact, word in parts if (exact or word).strip()))
+
+
+def search(text: str, limit: int = SHOWN) -> list[tuple[Info, tuple[str, str, str]]]:
+    """The latest chats whose title, prompts, file names or replies contain all words of a text,
+    each with a place where one was found: what is before it, the word, and what is after it."""
+    words, found = wanted(text), []
+    if not words:
+        return []
+    for path in _files():
+        try:
+            chat = load(path.stem)
+            place = _place(chat, words)
+        except (LlmcError, KeyError, TypeError, AttributeError):  # damaged: leave it alone
+            continue
+        if place:
+            found.append((chat.info, place))
+            if len(found) == limit:
+                break
+    return found
+
+
+def _place(chat: Chat, words: list[str]) -> tuple[str, str, str] | None:
+    """The part of a chat with most of the words, around the first of them. None if a word is missing."""
+    texts = []
+    for event in chat.log:
+        if event["type"] in ("user", "text", "transcript"):
+            texts += [event["text"], *(event.get("files") or [])]
+    missing, best, most = set(words), "", 0
+    for part in [*texts, chat.info.title]:
+        part = " ".join(part.split())
+        low = part.lower()
+        here = {word for word in words if word in low}
+        missing -= here
+        if len(here) > most:
+            best, most = part, len(here)
+    if missing:
+        return None
+    low = best.lower()
+    at, word = min((low.find(word), word) for word in words if word in low)
+    end = at + len(word)
+    before, after = best[max(0, at - 30) : at], best[end : end + 60]
+    return ("…" if at > 30 else "") + before, best[at:end], after + ("…" if len(best) > end + 60 else "")
 
 
 def _info(data: dict, path: Path) -> Info:

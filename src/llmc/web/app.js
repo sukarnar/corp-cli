@@ -683,17 +683,9 @@ const loadLibrary = attempt(async () => {
   $("changed").hidden = !changed;
   $("changed-text").textContent = `${changed} file${changed === 1 ? "" : "s"} changed in Code mode${tests ? `. Tests: ${tests}` : ""}`;
   $("history-off").hidden = on;
-  $("chats").replaceChildren(...chats.map((c) => {
-    const when = new Date(c.updated * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-    const row = savedRow(c.title, c.agent ? `${when}, ${c.agent}` : when, attempt(() => openChat(c.id)), attempt(async () => {
-      if (!confirm(`Delete the chat "${c.title}"? This cannot be undone.`)) return;
-      await api("forget", { id: c.id });
-      await (c.id === current ? start() : loadLibrary());
-    }));
-    if (c.id === current) row.firstChild.ariaCurrent = "true";
-    return row;
-  }));
-  if (!chats.length) $("chats").textContent = "None yet.";
+  chatNow = current;
+  if ($("chat-search").value.trim()) await findChats();
+  else drawChats(chats);
   $("prompts").replaceChildren(...prompts.map((p) => savedRow(p.name, p.text.slice(0, 200), () => compose(p.text), attempt(async () => {
     if (!confirm(`Delete the prompt "${p.name}"? This cannot be undone.`)) return;
     await api("delete-prompt", { name: p.name });
@@ -701,6 +693,60 @@ const loadLibrary = attempt(async () => {
   }))));
   if (!prompts.length) $("prompts").textContent = "None yet. Choose Save prompt under one of your messages.";
 });
+
+// --- The list of chats ---
+
+let chatNow = ""; // the ID of the open chat
+let searches = 0;
+
+function drawChats(chats, words = []) {
+  $("chat-found").textContent = "";
+  $("chats").replaceChildren(...chats.map((c) => {
+    const when = new Date(c.updated * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    const row = savedRow(c.title, c.agent ? `${when}, ${c.agent}` : when, attempt(async () => {
+      await openChat(c.id);
+      if (words.length) seek(words);
+    }), attempt(async () => {
+      if (!confirm(`Delete the chat "${c.title}"? This cannot be undone.`)) return;
+      await api("forget", { id: c.id });
+      await (c.id === chatNow ? start() : loadLibrary());
+    }));
+    if (c.id === chatNow) row.firstChild.ariaCurrent = "true";
+    if (c.place) row.firstChild.append(el("small", {}, c.place[0], el("mark", { textContent: c.place[1] }), c.place[2]));
+    return row;
+  }));
+  if (!chats.length && !words.length) $("chats").textContent = "None yet.";
+}
+
+const findChats = attempt(async () => {
+  const text = $("chat-search").value.trim(), mine = ++searches;
+  if (!text) return loadLibrary();
+  const { chats, words, most } = await (await api("search", { text })).json();
+  if (mine !== searches) return; // more was typed meanwhile
+  drawChats(chats, words);
+  $("chat-found").textContent = !chats.length ? "No chat contains all of these words." : chats.length === most ? `The latest ${most} that match` : `${chats.length} found`;
+});
+
+function seek(words) {
+  // The message with most of the words, as in the list.
+  const score = (node) => { const text = node.textContent.replace(/\s+/g, " ").toLowerCase(); return words.filter((w) => text.includes(w)).length; };
+  if (drawing) draw();
+  let best = null, most = 0;
+  for (const node of $("log").querySelectorAll(":scope > .user, :scope > .answer, :scope > .fold[open]")) {
+    if (score(node) > most) [best, most] = [node, score(node)];
+  }
+  if (!best) return;
+  best.classList.add("sought");
+  best.scrollIntoView({ block: "center" });
+  setTimeout(() => best.classList.remove("sought"), 4000);
+}
+
+let typing;
+$("chat-search").oninput = () => {
+  clearTimeout(typing);
+  searches++;
+  typing = setTimeout(findChats, 300);
+};
 
 // --- Changes in Code mode ---
 

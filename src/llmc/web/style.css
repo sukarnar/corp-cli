@@ -51,6 +51,9 @@ a { color: var(--accent); }
 .region summary { margin: -4px; padding: 4px; border-radius: 6px; }
 .region summary:hover { background: var(--bubble); }
 .region summary h2 { display: inline; }
+#chat-search { width: 100%; min-height: 32px; margin-bottom: 6px; padding: 4px 10px; font: inherit; font-size: 13px; color: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--field); }
+.saved mark, .sought mark { color: inherit; background: none; font-weight: 700; text-decoration: underline; }
+.sought { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
 .region .count { color: var(--soft); }
 .region[open] summary { margin-bottom: 4px; }
 summary { cursor: pointer; }

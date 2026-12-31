@@ -22,7 +22,7 @@ CHAT_COMMANDS = (
 )  # fmt: skip
 CHAT_HELP = """\
 /clear         start a new chat
-/history       list saved chats; "/history TEXT" searches them
+/history       list saved chats; "/history WORDS" finds those with all the words
 /resume [ID]   continue a saved chat; without ID the latest
 /save NAME     save your last message as a prompt
 /export FILE   save the last answer as a Word (.docx) or Excel (.xlsx) file
@@ -215,7 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.set_defaults(run=cmd_eval)
     past = sub.add_parser("history", help="list, show or delete saved chats")
     past.add_argument("action", nargs="?", default="list", choices=["list", "show", "delete"])
-    past.add_argument("words", nargs="*", metavar="ID", help="chats; for list: a text to search for")
+    past.add_argument("words", nargs="*", metavar="ID", help="chats; for list: words to search for")
     past.add_argument("--all", action="store_true", help="with delete: delete every saved chat")
     past.set_defaults(run=cmd_history)
     used = sub.add_parser("usage", help="show how many tokens you used")
@@ -816,14 +816,16 @@ def print_log(log: list[dict]) -> None:
 
 
 def list_history(search: str = "") -> None:
-    found = store.recent(search)
-    for info in found:
+    found = store.search(search) if search else [(info, None) for info in store.recent()]
+    for info, place in found:
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(info.updated))
         print(clean(f"{info.id}  {when}  {info.title}" + (f"  [{info.agent}]" if info.agent else "")))
+        if place:
+            print(clean(f"{'':<10}{''.join(place)}"))
     if not found:
-        note("No saved chat contains this text." if search else "No saved chats.")
+        note("No saved chat contains all of these words." if search else "No saved chats.")
     elif len(found) == store.SHOWN:
-        note(f"Only the latest {store.SHOWN} are shown. Add a text to search in all of them.")
+        note(f"Only the latest {store.SHOWN} are shown. {'Add a word to find fewer' if search else 'Add words to search in all of them'}.")
 
 
 def list_prompts() -> None:

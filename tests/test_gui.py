@@ -416,7 +416,7 @@ def test_recording_alone_can_be_discussed_next(start):
     wait_idle(page)
     chat = page.get("/api/library")["current"]
     assert cli.main(["history", "show", chat]) == 0
-    assert [c.id for c in store.recent("ship on")] == [chat]
+    assert [i.id for i, _ in store.search("ship on")] == [chat]
 
 
 def test_recording_with_a_question(start):

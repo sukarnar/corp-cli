@@ -178,7 +178,7 @@ def test_damaged_chat_is_skipped(run, talk):  # noqa: F811
         path = store.folder("history") / f"0000000{n}.jsonl"
         path.write_bytes(text.encode("utf-8", "surrogateescape"))
     assert [i.title for i in store.recent()] == ["good"]
-    assert [i.title for i in store.recent("good")] == ["good"]
+    assert [i.title for i, _ in store.search("good")] == ["good"]
     code, _, err = run("history", "show", "00000001")
     assert code == 1 and "cannot read" in err
 
@@ -266,6 +266,50 @@ def test_gui_prompts(start):  # noqa: F811
     assert page.get("/api/library")["prompts"] == [{"name": "a", "text": "Do it"}]
     assert page.post("/api/delete-prompt", {"name": "a"})[0] == 200
     assert page.get("/api/library")["prompts"] == []
+
+
+def held(title="", **events):
+    """Save a chat with a question, a reply and maybe more."""
+    chat = store.Chat()
+    chat.info.title = title
+    chat.add({"type": "user", "text": events.get("ask", "Hello"), "files": events.get("files", []), "skill": None})
+    chat.add({"type": "tool", "name": "read_file", "arguments": "{}", "agent": None})
+    chat.add({"type": "tool_done", "status": "ok", "text": "only in a tool result"})
+    chat.add({"type": "text", "text": events.get("reply", "Hi")})
+    chat.save("http://x/v1", "m", None)
+    return chat.info.id
+
+
+def ids(text):
+    return [info.id for info, _ in store.search(text)]
+
+
+def test_search_needs_all_words(isolated):  # noqa: F811
+    one = held(ask="How do I\nround the Total?", reply="Use ROUND(total, 2).")
+    two = held(title="Budget 2027", ask="Sum it up", files=["invoices.xlsx"])
+    assert ids("total ROUND") == [one] and ids("total banana") == []
+    assert ids('"the total"') == [one] and ids('"total the"') == [] and ids("budget sum INVOICES") == [two]
+    assert ids("tool result") == ids("   ") == ids('""') == [] and ids('round "') == [one]
+    assert store.wanted('a "b  C" a') == ["a", "b c"]
+
+
+def test_search_shows_the_place(isolated):  # noqa: F811
+    held(ask="x " * 40 + "the needle and thread" + " y" * 60, reply="A needle.")
+    ((_, (before, word, after)),) = store.search("thread NEEDLE")
+    assert word == "needle" and before.startswith("…") and before.endswith("the ")
+    assert after.startswith(" and thread y") and after.endswith("…") and len(before + word + after) < 110
+
+
+def test_search_in_the_gui(start, isolated):  # noqa: F811
+    page = start()
+    one = held(ask="<b>Round</b> the total")
+    held(ask="Other")
+    status, found = page.post("/api/search", {"text": "round"})
+    assert status == 200 and [c["id"] for c in found["chats"]] == [one] and found["words"] == ["round"]
+    assert found["chats"][0]["place"] == ["<b>", "Round", "</b> the total"]
+    assert page.post("/api/search", {"text": ""})[1]["chats"] == []
+    assert page.post("/api/search", {})[0] == 400
+    assert page.raw("POST", "/api/search", {"text": "x"}, headers={}).status == 401
 
 
 @pytest.mark.parametrize("path", ["open", "forget", "save-prompt", "delete-prompt"])

@@ -302,7 +302,7 @@ Chats from `llmc chat` and `llmc gui`, and questions you type for `llmc ask`, ar
 | In the terminal | In `llmc chat` | |
 |---|---|---|
 | `llmc history` | `/history` | List the latest 50 chats, with their IDs |
-| `llmc history list invoice` | `/history invoice` | Find chats whose prompts or replies contain a text |
+| `llmc history list invoice` | `/history invoice` | Find chats that contain all the words, and show where |
 | `llmc history show ID` | | Print a chat |
 | `llmc chat --resume ID` | `/resume ID` | Continue a chat; without an ID, the latest |
 | `llmc history delete ID` or `--all` | | Delete chats |
@@ -312,6 +312,7 @@ Chats from `llmc chat` and `llmc gui`, and questions you type for `llmc ask`, ar
 | `llmc ask --prompt NAME "more text"` | `/prompt NAME more text` | Use a saved prompt, with your own text after it |
 | `llmc prompts show NAME`, `delete NAME` | | Print or delete a prompt |
 
+- **In the GUI,** type in **Search in chats** on the left. It looks in titles, prompts, names of attached files, replies and transcripts, but not in what tools returned. All words must occur, in any order; put an exact text in double quotes. Choose a result to open the chat at that place.
 - Chats are in `~/.llmc/history`, prompts in `~/.llmc/prompts` as text files you can edit. If `LLMC_CONFIG` is set, both folders are next to that file.
 - **Chats are not encrypted.** They contain your prompts, attached files, replies and everything tools returned, such as file contents and database rows. They stay until you delete them.
 - To save nothing, use `--no-history` for one session or set `history = false` in the configuration file. This does not delete older chats.

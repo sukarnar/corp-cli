@@ -451,6 +451,14 @@ class Session:
             "closed": store.closed_regions(),
         }
 
+    def search(self, body: dict) -> dict:
+        """The saved chats that contain some words."""
+        text = body.get("text")
+        if not isinstance(text, str):
+            raise BadRequest("wrong format")
+        found = store.search(text[:200])
+        return {"chats": [vars(info) | {"place": place} for info, place in found], "words": store.wanted(text[:200]), "most": store.SHOWN}
+
     def open(self, body: dict) -> dict:
         """Continue a saved chat, with the agent it used."""
         if not self.busy.acquire(blocking=False):
@@ -935,6 +943,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/dictate": session.dictate,
             "/api/document": session.document,
             "/api/open": session.open,
+            "/api/search": session.search,
             "/api/review": session.review,
             "/api/test-command": session.set_tests,
             "/api/project-notes": session.project_notes,
