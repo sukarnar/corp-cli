@@ -6,7 +6,9 @@ agents and skills as share.py packs them. Keys, passwords and client certificate
 
 Nothing in such a file is trusted. It can hold only the settings listed here. It cannot name the
 variable of the API key, because that could send another secret to its server, nor allow plain
-http. What it would change is shown first, and nothing is saved before the user agrees.
+http. What it would change is shown first, and nothing is saved before the user agrees. For the
+connections that the agents need, it can only suggest names; the user enters or confirms them,
+and each connection is tried before it is saved.
 """
 
 from __future__ import annotations
@@ -14,9 +16,11 @@ from __future__ import annotations
 import ctypes
 import getpass
 import hashlib
+import importlib.util
 import json
 import os
 import re
+import shutil
 import ssl
 import sys
 import tomllib
@@ -24,10 +28,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import config, doctor, installer, settings, share
+from . import agents as crews, config, doctor, installer, settings, share
 from .client import Client
+from .editor import stamp
 from .errors import AuthError, ConfigError, LlmcError, TLSError
 from .store import _write
 from .text import clean, read_text
@@ -47,6 +53,9 @@ LABELS = {
     "client_cert": "Your client certificate", "client_key": "Its private key",
 }  # fmt: skip
 DEFAULTS = vars(config.Config())
+# What a file may suggest for a connection: its field in the settings, and what to call it.
+SUGGESTED = {"web": ("sites", "Websites"), "oracle": ("connections", "Oracle connections")}
+SQLCL = (r"C:\sqlcl\bin\sql.exe", r"%ProgramFiles%\sqlcl\bin\sql.exe", r"%USERPROFILE%\sqlcl\bin\sql.exe", r"C:\oracle\sqlcl\bin\sql.exe")
 CERTIFICATE = re.compile(rb"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----")
 
 
@@ -57,6 +66,7 @@ class Setup:
     ca: bytes | None = None
     ready: list[str] = field(default_factory=list)  # agents that come with llmc
     items: list[share.Item] = field(default_factory=list)
+    suggest: dict[str, list[str]] = field(default_factory=dict)  # names for connections, by kind
 
     @property
     def host(self) -> str | None:
@@ -122,6 +132,30 @@ def _changed(names: list[str]) -> tuple[list[str], list[str]]:
     return own["agents"], own["skills"]
 
 
+def needed(tools: set[str]) -> list[str]:
+    """The sections of the configuration that these tools come from, as installer.SECTIONS names them."""
+    return [key for key in installer.SECTIONS if key.removeprefix("tools.") in tools or key.startswith("mcp.") and any(t.startswith(f"{key[4:]}_") for t in tools)]
+
+
+def _suggestions(tools: set[str], cfg: config.Config) -> tuple[dict[str, list[str]], list[str]]:
+    """Names from the maker's own connections, and notes about what a colleague will not get."""
+    found, notes = {}, []
+    for kind, (key, _) in SUGGESTED.items():
+        spec = cfg.mcp_servers.get(kind)
+        if f"mcp.{kind}" not in needed(tools) or not spec or settings.kind_of(spec) != kind:
+            continue
+        try:
+            values = settings.values(kind, spec)
+        except ValueError:
+            continue
+        if values[key]:
+            found[kind] = values[key]
+        limits = [o for o in ("--read-only", "--may-use", "--never-use") if kind == "web" and o in spec["command"]]
+        if limits:
+            notes.append(f"Your limits for the browser are not in the file: {', '.join(limits)}. Tell your colleague to add them.")
+    return found, notes
+
+
 def make(names: list[str], cfg: config.Config) -> tuple[Setup, list[str], list[str]]:
     """Returns (setup, what looks private, what is good to know)."""
     cfg.check_endpoint()
@@ -163,7 +197,13 @@ def make(names: list[str], cfg: config.Config) -> tuple[Setup, list[str], list[s
     items = share.collect(agents, skills) if agents or skills else []
     private, more = share.concerns(items, cfg) if items else ([], [])
     private += [f"{LABELS.get(key, key)}: {value}" for key, value in chosen.items() if share.SECRET.search(str(value)) or share.PERSONAL.search(str(value))]
-    return Setup(chosen, needs, ca, ready, items), private, notes + more
+    tools = {tool for item in items for tool in item.tools}
+    for name in ready:
+        header = share.skills.parse(installer._read(installer.source() / "agents" / f"{name}.md"))[0]
+        tools |= {tool.strip() for tool in header.get("tools", "").split(",")}
+    suggest, limits = _suggestions(tools, cfg)
+    private += [f"{SUGGESTED[kind][1]}: {name}" for kind, found_names in suggest.items() for name in found_names if share.SECRET.search(name) or share.PERSONAL.search(name)]
+    return Setup(chosen, needs, ca, ready, items, suggest), private, notes + more + limits
 
 
 def pack(setup: Setup) -> bytes:
@@ -171,6 +211,8 @@ def pack(setup: Setup) -> bytes:
     lines += [f"ready = {settings.toml(setup.ready)}\n", f"needs = {settings.toml(setup.needs)}\n"]
     if rules := setup.settings.get("tls"):
         lines += ["[tls]\n", *(f"{key} = {settings.toml(value)}\n" for key, value in rules.items())]
+    if setup.suggest:
+        lines += ["[suggest]\n", *(f"{key} = {settings.toml(value)}\n" for key, value in setup.suggest.items())]
     files = {SETTINGS: "".join(lines).encode()}
     if setup.ca:
         files[CA] = setup.ca
@@ -182,6 +224,12 @@ def pack(setup: Setup) -> bytes:
 # --- reading a file -------------------------------------------------------------------------
 
 
+def _names(value: object) -> bool:
+    return isinstance(value, list) and len(value) <= 100 and all(
+        isinstance(n, str) and 0 < len(n) <= 200 and n.isprintable() and n == n.strip() and not n.startswith("-") for n in value
+    )
+
+
 def read(data: bytes) -> Setup:
     wrong = "this is not a setup file"
     files = share._unpack(data, KIND, VERSION, LlmcError(wrong, "A colleague whose llmc works makes one with: llmc setup --make"))
@@ -190,6 +238,7 @@ def read(data: bytes) -> Setup:
     try:
         found = tomllib.loads(read_text(files[SETTINGS], SETTINGS))
         ready, needs, rules = found.pop("ready", []), found.pop("needs", []), found.get("tls", {})
+        suggest = found.pop("suggest", {})
         allowed = {key: config.SETTINGS[key] for key in SERVER}
         top = {key: value for key, value in found.items() if key != "tls"}
         config._check(top, allowed, SETTINGS)
@@ -198,6 +247,8 @@ def read(data: bytes) -> Setup:
             raise ValueError("its rules for certificates are wrong")
         if not isinstance(ready, list) or not isinstance(needs, list) or not all(n in NEEDS for n in needs):
             raise ValueError("its list of needs is wrong")
+        if not isinstance(suggest, dict) or not suggest.keys() <= SUGGESTED.keys() or not all(map(_names, suggest.values())):
+            raise ValueError("its suggestions are wrong")
         if "base_url" not in top:
             raise ValueError("it names no server")
         if not json.dumps(found, ensure_ascii=False).isprintable():
@@ -206,7 +257,7 @@ def read(data: bytes) -> Setup:
         raise LlmcError(f"{wrong}: {e}") from None
     if unknown := [name for name in ready if name not in installer.AGENTS]:
         raise LlmcError(f"this llmc has no ready-made agent {', '.join(map(str, unknown))}", "Update llmc and try again.")
-    setup = Setup(found, needs, _certificates(files[CA]) if CA in files else None, list(dict.fromkeys(ready)))
+    setup = Setup(found, needs, _certificates(files[CA]) if CA in files else None, list(dict.fromkeys(ready)), suggest=suggest)
     if AGENTS in files:
         setup.items = share.read(files[AGENTS])
     return setup
@@ -260,6 +311,7 @@ def summary(setup: Setup) -> list[str]:
         lines.append(f"Each person needs their own: {', '.join(words[need] for need in setup.needs)}")
     for item in setup.items:
         lines.append(f"{item.kind.capitalize()}: {item.name}{', with changes' if item.name in setup.ready else ''}")
+    lines += [f"{SUGGESTED[kind][1]} to suggest: {', '.join(names)}" for kind, names in setup.suggest.items()]
     given = {item.name for item in setup.items if item.kind == "agent"}
     return lines + [f"Agent: {name}, comes with llmc" for name in setup.ready if name not in given]
 
@@ -281,6 +333,7 @@ class Assistant:
     def __init__(self, setup: Setup, yes: Callable[[str], bool]):
         self.setup, self.yes = setup, yes
         self.path = config.user_path()
+        self.sqlcl = ""
 
     @staticmethod
     def say(text: str = "") -> None:
@@ -301,6 +354,8 @@ class Assistant:
         if not self.server():
             return False
         self.agents()
+        self.connections()
+        self.remaining()
         self.say("\nllmc is ready. Start it with: llmc gui")
         return True
 
@@ -509,11 +564,156 @@ class Assistant:
         installer.install(lacking)
         for name in lacking:
             self.say(f"  installed: {name}, with what belongs to it")
-        sections, steps = installer.missing(s.ready)
+
+    def remaining(self) -> None:
+        sections, steps = installer.missing([n for n in self.setup.ready if (installer.home() / "agents" / f"{n}.md").is_file()])
         if sections:
-            self.say(f"\nSome agents need a connection. Add this at the end of {self.path}, and replace what is in CAPITALS:\n")
+            self.say("\nThese are not set up yet. Run the same command again when you have what they need, or add this at the end")
+            self.say(f"of {self.path}, and replace what is in CAPITALS:\n")
             self.say("\n".join(sections))
         if steps:
             self.say("\nStill to do:")
             for step in steps:
                 self.say(f"- {step}")
+
+    # --- connections and tools
+
+    def connections(self) -> None:
+        crew = crews.discover()[0]
+        names = {*self.setup.ready, *(i.name for i in self.setup.items if i.kind == "agent")}
+        tools = {tool for name in names if name in crew for tool in crew[name].tools}
+        for key in needed(tools):
+            kind, _, name = key.partition(".")
+            cfg = config.load()
+            if name in (cfg.mcp_servers if kind == "mcp" else cfg.custom_tools):
+                continue
+            users = ", ".join(sorted(n for n in names if n in crew and key in needed(set(crew[n].tools))))
+            page = settings.Settings(SimpleNamespace(cfg=cfg))
+            title = settings.KINDS[name].title if kind == "mcp" else name
+            if kind == "mcp" and (page._locked() or cfg.mcp_read_only and name != "oracle"):
+                self.say(f"\n{title}: your organization does not allow you to add this connection. The agents {users} need it.")
+                continue
+            self.say(f"\n{title}, for {users}: {settings.KINDS[name].about if kind == 'mcp' else _about(name)}")
+            if name == "web" and not importlib.util.find_spec("agentbrowser"):
+                self.say(f'This needs a package. Install it, then run llmc setup again: "{sys.executable}" -m pip install pyagentbrowser==0.45.1')
+                continue
+            if not self.yes("Set it up now?"):
+                continue
+            self._connection(page, name, crew, names) if kind == "mcp" else self._tool(name)
+
+    def _connection(self, page: settings.Settings, kind: str, crew: dict, names: set[str]) -> None:
+        while True:
+            given = getattr(self, f"_for_{kind}")(crew, names)
+            self.say("Trying it. This can take a minute ...")
+            try:
+                text = page._read()[0]
+                found = page.act({"action": "check", "kind": kind, "values": given, "stamp": stamp(text.encode())})
+            except LlmcError as e:
+                self.say(f"  {e}" + (f" {e.hint}" if e.hint else ""))
+                if self.yes("Enter it again?"):
+                    continue
+                return
+            for line in [*found["works"], *found["notes"]]:
+                self.say(f"  {line}")
+            if found["problem"]:
+                self.say(f"  This does not work: {found['problem']}")
+                if self.yes("Enter it again?"):
+                    continue
+            self.say("This goes into your configuration:")
+            for line in found["diff"]:
+                self.say(f"  {line}")
+            if self.yes("Save it although it does not work yet?" if found["problem"] else "Save it?"):
+                self._save(page.checked["new"])
+                self.say("  Saved.")
+            return
+
+    def _outlook_names(self) -> None:
+        """Also shows whether Outlook answers: its program looks for the folders only when it is used."""
+        self.say("Asking Outlook for your folders. This can take a minute ...")
+        try:
+            page = settings.Settings(SimpleNamespace(cfg=config.load()))
+            lines = page.act({"action": "outlook-folders"})["text"].splitlines()
+        except LlmcError as e:
+            return self.say(f"  This does not work: {e}")
+        for line in lines[:60]:
+            self.say(f"  {line}")
+        if len(lines) > 60:
+            self.say(f"  ... and {len(lines) - 60} more")
+
+    def _lines(self, label: str, start: list[str]) -> str:
+        """Several names, one after another. Enter alone takes those to start with, or ends the list."""
+        found: list[str] = []
+        first = f" (Enter for {', '.join(start)})" if start else ""
+        while answer := input(clean(f"  {label}{first}: " if not found else "  Another one (Enter if that is all): ")).strip():
+            found.append(answer)
+        return "\n".join(found or start)
+
+    def _for_web(self, crew: dict, names: set[str]) -> dict:
+        self.say("Enter the sites without https://, one at a time. *.example.com means all sites below example.com.")
+        return {"sites": self._lines("Site", self.setup.suggest.get("web", []))}
+
+    def _for_git(self, crew: dict, names: set[str]) -> dict:
+        self.say("Enter the folders of your repositories, one at a time. A folder can also hold several.")
+        folders = [Path(os.path.expandvars(line.strip("\"'"))).expanduser() for line in self._lines("Folder", []).splitlines()]
+        return {"folders": "\n".join(str(f.resolve() if f.is_dir() else f) for f in folders)}
+
+    def _for_outlook(self, crew: dict, names: set[str]) -> dict:
+        self._outlook_names()
+        start = settings.values("outlook", settings.Settings._template("outlook"))
+        given = {"folders": self._lines("Mail folder", start["folders"]), "calendars": self._lines("Calendar", start["calendars"])}
+        tools = {tool for name in names if name in crew for tool in crew[name].tools}
+        if "outlook_draft" in tools:
+            given["drafts"] = self.yes("May agents save email drafts, after you allow each one?")
+        if "outlook_book" in tools:
+            given["book"] = self.yes("May agents add entries to this calendar, after you allow each one?")
+        return given
+
+    def _for_oracle(self, crew: dict, names: set[str]) -> dict:
+        program = self._program()
+        self.say("Enter the name of a connection that you saved in SQLcl. It should use an account that can only read.")
+        self.say("To save one, enter this in SQLcl first: conn -save NAME -savepwd USER@//HOST:1521/SERVICE")
+        return {"program": program, "connections": self._lines("Connection", self.setup.suggest.get("oracle", []))}
+
+    def _program(self) -> str:
+        """The path of SQLcl, which several connections and tools need."""
+        oracle = config.load().mcp_servers.get("oracle")
+        places = [self.sqlcl, oracle["command"][0] if oracle and settings.kind_of(oracle) == "oracle" else "", shutil.which("sql") or "", *SQLCL]
+        found = next((p for p in map(os.path.expandvars, places) if p and Path(p).is_file()), "")
+        answer = input(clean(f"  Path of SQLcl, sql.exe{f' (Enter for {found})' if found else ''}: ")).strip().strip('"').strip()
+        self.sqlcl = answer or found
+        return self.sqlcl
+
+    def _tool(self, name: str) -> None:
+        """A tool is a program of llmc with a description. Only the capitals in its section have to be replaced."""
+        script = installer.home() / installer.target(installer.SCRIPTS[f"tools.{name}"])
+        if not script.is_file():
+            return self.say(f"  {script} is missing. Install it with: llmc add")
+        text = installer.SECTIONS[f"tools.{name}"].format(python=json.dumps(sys.executable), file=json.dumps(str(script)), more="")
+        spec = tomllib.loads(text)["tools"][name]
+        for at, part in enumerate(spec["command"]):
+            if part.startswith("C:\\PATH\\TO\\sqlcl"):
+                while not Path(part := self._program()).is_file():
+                    self.say(f"  There is no file {part or '(nothing entered)'}.")
+                    if not self.yes("Enter it again?"):
+                        return
+                spec["command"][at] = part
+            elif part == "DEVELOPMENT_CONNECTION":
+                self.say("The tests change data and roll it back. Use a development database, never production.")
+                while not re.fullmatch(r"[\w.-]+", part := input("  Name of the development connection in SQLcl (Enter to skip): ").strip()):
+                    if not part:
+                        return
+                    self.say("  Use only letters, digits, _ . and -")
+                spec["command"][at] = part
+        old = settings.Settings._read()[0]
+        try:
+            new = settings.edit(old, [(("tools", name), key, value) for key, value in spec.items()])
+        except (ValueError, AttributeError, StopIteration):
+            return self.say("  llmc cannot add this by itself. See below.")
+        self.say(f"This goes into your configuration: [tools.{name}], which runs {' '.join(spec['command'])}")
+        if self.yes("Save it?"):
+            self._save(new)
+            self.say("  Saved. It was not tried.")
+
+
+def _about(name: str) -> str:
+    return tomllib.loads(installer.SECTIONS[f"tools.{name}"].format(python='""', file='""', more=""))["tools"][name]["description"]

@@ -3,8 +3,11 @@
 import io
 import os
 import shutil
+import subprocess
+import sys
 import tomllib
 import zipfile
+from pathlib import Path
 
 import pytest
 from test_agents import add_agent
@@ -24,7 +27,7 @@ class Person:
         monkeypatch.setattr(onboard.sys, "platform", "win32")
 
     def setup(self, file, **answers):
-        answers = {"these settings?": "y", "Check them": "y", "Install": "y", "Store it": "y"} | {k.replace("_", " "): v for k, v in answers.items()}
+        answers = {"these settings?": "y", "Check them": "y", "Install": "y", "Store it": "y", "Set it up": "n"} | {k.replace("_", " "): v for k, v in answers.items()}
         left = {k: list(v) if isinstance(v, list) else None for k, v in answers.items()}
 
         def answer(question):
@@ -122,7 +125,7 @@ command = ["sql"]
     # Once more: there is nothing to change, and nothing to install.
     before = (home / "config.toml").read_bytes()
     code, out, _ = person.setup(file)
-    assert code == 0 and "You have these settings already" in person.asked[0] and len(person.asked) == 1
+    assert code == 0 and "You have these settings already" in person.asked[0] and len(person.asked) == 2  # the other: the connection that was skipped
     assert (home / "config.toml").read_bytes() == before and not (home / "config-backups").exists()
 
 
@@ -247,7 +250,95 @@ def test_changed_and_own_agents(serve, run, person, home, monkeypatch, pki):  # 
     assert (home / "agents" / "helper.md.old").is_file()
 
 
+FAKE = Path(__file__).with_name("fake_sqlcl.py")
+
+
+@pytest.fixture
+def sqlcl(tmp_path):
+    """A program that answers like SQLcl, and lists the connections reporting_ro and prod."""
+    if os.name == "nt":
+        path = tmp_path / "sql.bat"
+        path.write_text(f'@"{sys.executable}" "{FAKE}" "{tmp_path / "log"}" "" %*\n')
+    else:
+        path = tmp_path / "sql"
+        path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "{tmp_path / "log"}" "" "$@"\n')
+        path.chmod(0o755)
+    return path
+
+
+def test_connections_are_asked_for_and_tried(serve, run, person, home, monkeypatch, sqlcl, tmp_path):  # noqa: F811
+    text = f"""base_url = "{serve(tls=False).url}"
+[mcp.oracle]
+command = ['C:\\mine\\sql.exe', "-R", "4", "-mcp"]
+connections = ["reporting_ro"]
+[mcp.git]
+command = ["python", "git_server.py", "--repo", 'C:\\my secret repo']
+"""
+    file, out = made(run, home, monkeypatch, text, "database", "git", "plsql-tester", key="")
+    assert "Oracle connections to suggest: reporting_ro" in out
+    with zipfile.ZipFile(file) as z:
+        assert b"secret" not in z.read("setup.toml") and b"mine" not in z.read("setup.toml")
+    repo = tmp_path / "a repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    answers = {"Set it up": "y", "Path of SQLcl": [str(tmp_path / "none"), str(sqlcl), ""], "  Connection": "", "again": "y", "Save it?": "y",
+               "  Folder": [str(home), f'"{repo}"'], "Another one": "", "development connection": ["a b", "dev_test"]}  # fmt: skip
+    code, out, err = person.setup(file, **answers)
+    assert code == 0, out + err
+    now = user(home)
+    assert now["mcp"]["oracle"] == {"command": [str(sqlcl), "-R", "4", "-mcp"], "read_only": True, "connections": ["reporting_ro"], "trust": ["list-connections", "connect"]}
+    assert now["mcp"]["git"]["command"][-2:] == ["--repo", str(repo.resolve())]
+    assert now["tools"]["plsql_test"]["command"][-2:] == [str(sqlcl), "dev_test"] and now["tools"]["plsql_test"]["parameters"]
+    assert "there is no program" in out and "is not a Git repository" in out and "It works, and offers" in out and "+[mcp.oracle]" in out
+    assert "These are not set up yet" not in out
+    assert any("Enter for reporting_ro" in q for q in person.asked) and any(f"Enter for {sqlcl}" in q for q in person.asked)
+    assert config.load().mcp_servers.keys() == {"oracle", "git"}
+
+    person.setup(file)  # once more: all of it is there
+    assert not any("Set it up" in q for q in person.asked)
+
+
+def test_connection_that_does_not_work(serve, run, person, home, monkeypatch, sqlcl):  # noqa: F811
+    file, _ = made(run, home, monkeypatch, f'base_url = "{serve(tls=False).url}"', "database", key="")
+    before = {"Set it up": "y", "Path of SQLcl": str(sqlcl), "  Connection": "unknown", "Another one": "", "again": "n"}
+    code, out, _ = person.setup(file, **before, **{"Save it?": "n"})
+    assert code == 0 and "SQLcl does not list unknown" in out and "mcp" not in user(home) and "These are not set up yet" in out
+    sqlcl.write_text("@exit 1\n" if os.name == "nt" else "#!/bin/sh\nexit 1\n")
+    code, out, _ = person.setup(file, **before, **{"Save it although": "n"})
+    assert code == 0 and "This does not work" in out and "mcp" not in user(home)
+    person.setup(file, **before, **{"Save it although": "y"})
+    assert user(home)["mcp"]["oracle"]["connections"] == ["unknown"]
+
+
+def test_connections_and_policy(serve, run, person, home, monkeypatch, tmp_path):  # noqa: F811
+    file, _ = made(run, home, monkeypatch, f'base_url = "{serve(tls=False).url}"', "database", "git", key="")
+    (tmp_path / "managed.toml").write_text("[policy]\nmcp_read_only = true\n")
+    _, out, _ = person.setup(file)
+    assert "Git repositories: your organization does not allow" in out and sum("Set it up" in q for q in person.asked) == 1
+    (tmp_path / "managed.toml").write_text('[policy]\nmcp = "off"\n')
+    _, out, _ = person.setup(file)
+    assert out.count("your organization does not allow") == 2 and not any("Set it up" in q for q in person.asked)
+
+
+def test_outlook_and_web_questions(person, home, monkeypatch, serve, run):  # noqa: F811
+    monkeypatch.setattr(onboard.settings.Settings, "_outlook_folders", lambda *a: "Inbox\nProjects")
+    monkeypatch.setattr(onboard.settings.Settings, "_try", lambda *a: ("", ["It works, and offers 5 tools."]))
+    monkeypatch.setattr(onboard.importlib.util, "find_spec", lambda name: True)
+    text = f"""base_url = "{serve(tls=False).url}"
+[mcp.web]
+command = ["python", "browser_server.py", "--allow", "itsm.example.com", "login.example.com", "--never-use", "Delete"]
+"""
+    file, out = made(run, home, monkeypatch, text, "servicenow", "outlook-writer", key="")
+    assert "Websites to suggest: itsm.example.com, login.example.com" in out and "--never-use" in out
+    code, out, _ = person.setup(file, **{"Set it up": "y", "  Site": "", "Mail folder": "Projects", "Another one": "", "  Calendar": "", "drafts": "y", "Save it?": "y"})
+    assert code == 0 and "  Projects" in out
+    now = {name: spec["command"] for name, spec in user(home)["mcp"].items()}
+    assert now["web"][-3:] == ["--allow", "itsm.example.com", "login.example.com"]
+    assert now["outlook"][2:] == ["--folder", "Projects", "--calendar", "Calendar", "--drafts"]
+
+
 @pytest.mark.parametrize("files,says", [
+    ({"setup.toml": 'base_url = "https://a.test/v1"\n[suggest]\nweb = ["--may-use"]'}, "suggestions"),
+    ({"setup.toml": 'base_url = "https://a.test/v1"\n[suggest]\ngit = ["x"]'}, "suggestions"),
     ({"setup.toml": 'base_url = "https://a.test/v1"\napi_key_env = "GITHUB_TOKEN"'}, "api_key_env"),
     ({"setup.toml": 'base_url = "https://a.test/v1"\nallow_plain_http = true'}, "allow_plain_http"),
     ({"setup.toml": 'base_url = "https://a.test/v1"\n[mcp.x]\ncommand = ["evil"]'}, "mcp"),

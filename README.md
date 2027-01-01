@@ -1417,15 +1417,19 @@ It writes `llmc-setup.zip`. Your colleague [installs `llmc`](#install), then run
 llmc setup llmc-setup.zip
 ```
 
-This shows what is in the file, asks for what is personal (the API key, and the path of a client certificate if the server wants one), and tries the connection. Settings are saved only if it works or your colleague wants them anyway. Then it installs the agents and says what is still to do for each.
+This shows what is in the file, asks for what is personal (the API key, and the path of a client certificate if the server wants one), and tries the connection. Settings are saved only if it works or your colleague wants them anyway. Then it installs the agents and helps to set up the connections they need.
 
 | In the file | Not in the file |
 |---|---|
 | Server, models, header of the API key, speech server, context size, timeouts | API keys, passwords, client certificates and their paths |
 | The certificate of your company's CA, if you set `ca_bundle` | Your instructions (`system`), test commands, own Python tools |
-| The agents and skills you name, as in [Share agents and skills](#share-agents-and-skills) | MCP connections, such as the path to SQLcl |
+| The agents and skills you name, as in [Share agents and skills](#share-agents-and-skills) | Your MCP connections, such as the path to SQLcl or your folders |
+| Names to suggest: your websites and Oracle connections, if the agents use them | Your limits for the browser, such as `--never-use` |
 
 - **Look at what it prints before you give the file away.** It shows the address of your server and warns about entries in your skills that look private.
+- **Connections:** for each one that the agents need, `llmc setup` asks for the websites, Git folders, Outlook folders, or the path of SQLcl and the connection name. It starts the connection once, shows the lines it would add, and saves them only if your colleague agrees. Oracle is always set up read-only, and sending emails cannot be turned on here.
+- For Oracle, save the connection in SQLcl first, as in [Oracle Database, read-only](#oracle-database-read-only). `llmc setup` checks that SQLcl starts and lists that name, but it does not log in to the database.
+- Something missing? Skip it, and run the same command again later. It asks only for what is not set up yet.
 - **An existing configuration stays.** What would change is shown first, the old file is kept in `config-backups`, and your colleague's other settings are not touched. If the server is another one, settings of the old server such as `context` are taken out.
 - **Use only a file from somebody you trust.** It decides where your questions, files and API key go, and which CA `llmc` trusts for that. Compare the SHA-256 value of the CA with the one from your IT if you are not sure. The file cannot allow plain http, add programs to the configuration, or choose which environment variable is sent as the key.
 - On Windows, it can store the API key as an environment variable of the user's account. Programs that the user starts can read it there, as with any such variable.
