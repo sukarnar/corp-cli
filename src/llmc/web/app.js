@@ -2168,6 +2168,13 @@ const start = attempt(async () => {
 });
 
 $("composer").onsubmit = send;
+$("theme").value = document.documentElement.dataset.theme || "";
+$("theme").onchange = attempt(async () => {
+  const theme = $("theme").value;
+  if (theme) document.documentElement.dataset.theme = theme;
+  else delete document.documentElement.dataset.theme;
+  await api("theme", { theme });
+});
 $("text").oninput = grow;
 $("empty-box").onclick = emptyBox;
 $("text").onkeydown = (e) => {

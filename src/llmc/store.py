@@ -314,6 +314,7 @@ def delete_prompt(name: str) -> None:
 # --- the page ----------------------------------------------------------------
 
 REGIONS = ("chats", "prompts", "skills")  # parts of the side panel that can be folded
+THEMES = ("light", "dark", "sepia", "midnight", "forest", "contrast")  # as in style.css
 FOLDERS = 8  # that were used last
 
 
@@ -326,7 +327,7 @@ def _remembered(key: str) -> list[str]:
 
 
 def _remember(**new: list[str]) -> None:
-    kept = {"closed": closed_regions(), "folders": recent_folders()} | new
+    kept = {"closed": closed_regions(), "folders": recent_folders(), "theme": [theme()]} | new
     try:
         _write(folder("gui.json"), json.dumps(kept))
     except OSError:
@@ -340,6 +341,16 @@ def closed_regions() -> list[str]:
 
 def save_closed_regions(names) -> None:
     _remember(closed=[name for name in REGIONS if isinstance(names, list) and name in names])
+
+
+def theme() -> str:
+    """The colors of the page. Empty means light or dark, as the system is."""
+    found = _remembered("theme")
+    return found[0] if found and found[0] in THEMES else ""
+
+
+def save_theme(name) -> None:
+    _remember(theme=[name if name in THEMES else ""])
 
 
 def recent_folders() -> list[str]:

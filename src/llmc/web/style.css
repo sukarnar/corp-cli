@@ -1,17 +1,54 @@
+/* Themes. Without data-theme, the page is light or dark as Windows is. gui.py sets the attribute. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #ffffff; --side: #f3f5f6; --text: #1b2226; --soft: #56636b; --line: #d5dce0;
   --field: #ffffff; --bubble: #e8eef1; --code: #f3f5f6;
   --accent: #0b5f73; --on-accent: #ffffff;
   --warn: #8a5300; --warn-bg: #fdf4e3; --bad: #a92a1e; --good: #1d6b3a;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]) { /* the same as dark below */
+    color-scheme: dark;
     --bg: #14191c; --side: #1b2226; --text: #e4eaed; --soft: #9dabb3; --line: #344047;
     --field: #1b2226; --bubble: #263137; --code: #1b2226;
     --accent: #7cc7da; --on-accent: #0d1a1e;
     --warn: #eebb66; --warn-bg: #2b2416; --bad: #f19a8f; --good: #86cf9f;
   }
+}
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --bg: #14191c; --side: #1b2226; --text: #e4eaed; --soft: #9dabb3; --line: #344047;
+  --field: #1b2226; --bubble: #263137; --code: #1b2226;
+  --accent: #7cc7da; --on-accent: #0d1a1e;
+  --warn: #eebb66; --warn-bg: #2b2416; --bad: #f19a8f; --good: #86cf9f;
+}
+:root[data-theme=sepia] {
+  color-scheme: light;
+  --bg: #f8f0df; --side: #efe4cd; --text: #3a2e20; --soft: #66563f; --line: #d3c3a3;
+  --field: #fdf7ea; --bubble: #e9dbbd; --code: #f0e5cf;
+  --accent: #7f4016; --on-accent: #ffffff;
+  --warn: #7a4a00; --warn-bg: #f9e6b8; --bad: #9a2418; --good: #2c5f2a;
+}
+:root[data-theme=midnight] {
+  color-scheme: dark;
+  --bg: #0f1530; --side: #151d3f; --text: #e6e9f7; --soft: #a6b0d6; --line: #34406f;
+  --field: #182148; --bubble: #243063; --code: #182148;
+  --accent: #b3a5ff; --on-accent: #14103a;
+  --warn: #f2c26b; --warn-bg: #2e2940; --bad: #ff9d9d; --good: #87d9ac;
+}
+:root[data-theme=forest] {
+  color-scheme: dark;
+  --bg: #121b15; --side: #18251c; --text: #e3ece4; --soft: #9fb5a4; --line: #35493b;
+  --field: #1a281f; --bubble: #25382b; --code: #1a281f;
+  --accent: #a3d977; --on-accent: #14220b;
+  --warn: #ecc067; --warn-bg: #2c2815; --bad: #f4a08f; --good: #7fd6a4;
+}
+:root[data-theme=contrast] {
+  color-scheme: dark;
+  --bg: #000000; --side: #000000; --text: #ffffff; --soft: #e6e6e6; --line: #ffffff;
+  --field: #000000; --bubble: #2b2b2b; --code: #1a1a1a;
+  --accent: #ffe600; --on-accent: #000000;
+  --warn: #ffc266; --warn-bg: #1f1600; --bad: #ffa8a0; --good: #80ff9f;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }

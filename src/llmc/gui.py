@@ -506,6 +506,10 @@ class Session:
         store.save_closed_regions(body.get("closed"))
         return {}
 
+    def theme(self, body: dict) -> dict:
+        store.save_theme(body.get("theme"))
+        return {}
+
     def export(self, body: dict) -> dict:
         """A reply as a Word or Excel file, for the page to save."""
         kind = str(body.get("kind"))
@@ -908,6 +912,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in PAGES:
             name, kind = PAGES[self.path]
             data = (WEB / name).read_bytes()
+            if name == "index.html" and (theme := store.theme()):  # here, so that no other colors flash up first
+                data = data.replace(b"<html", f'<html data-theme="{theme}"'.encode(), 1)
             self._headers(200, kind, len(data))
             self.wfile.write(data)
         elif self.path == "/api/state":
@@ -958,6 +964,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/project-notes": session.project_notes,
             "/api/export": session.export,
             "/api/regions": session.regions,
+            "/api/theme": session.theme,
             "/api/forget": session.forget,
             "/api/agent": session.editor.act,
             "/api/skill": session.skill_editor.act,

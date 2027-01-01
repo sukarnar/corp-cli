@@ -3,6 +3,7 @@
 import base64
 import http.client
 import json
+import re
 import sys
 import threading
 import time
@@ -471,3 +472,42 @@ def test_speech_on_another_server(start, serve):  # noqa: F811
     events = page.chat(text="Sum up", audio=[recording()])
     assert kinds(events) == ["user", "transcript", "text"]
     assert len(speech.seen) == 2 and len(page.llm.seen) == 1
+
+
+def test_theme(start):
+    page = start()
+    html = lambda: page.raw("GET", "/", headers={}).read().decode()  # noqa: E731
+    assert '<html lang="en">' in html()
+    store.save_closed_regions(["chats"])
+    assert page.post("/api/theme", {"theme": "sepia"})[0] == 200
+    assert '<html data-theme="sepia" lang="en">' in html() and store.closed_regions() == ["chats"]
+    store.remember_folder("a")
+    assert store.theme() == "sepia"
+    for bad in ('"><script>', ["dark"], None, ""):
+        assert page.post("/api/theme", {"theme": bad})[0] == 200
+        assert '<html lang="en">' in html()
+    options = re.findall(r'value="(\w*)"', html().split('<select id="theme">')[1].split("</select>")[0])
+    assert options == ["", *store.THEMES]
+
+
+def test_every_theme_is_complete_and_readable():
+    css = (gui.WEB / "style.css").read_text("utf-8").split("* { box-sizing")[0]
+    blocks = re.findall(r":root([^ {]*) \{(.*?)\}", css, re.S)
+    found = {re.sub(r"\[data-theme=(\w+)\]", r"\1", name): dict(re.findall(r"--([\w-]+): #(\w{6});", body)) for name, body in blocks}
+    assert found.pop(":not([data-theme])") == found["dark"]
+    found["light"] = found.pop("")
+    assert set(found) == set(store.THEMES)
+
+    def light(color):
+        parts = [int(color[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+        r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in parts)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    pairs = [(a, b) for a in ("text", "soft", "accent", "bad") for b in ("bg", "side", "field")]
+    pairs += [("text", "bubble"), ("text", "code"), ("text", "warn-bg"), ("soft", "bubble"), ("soft", "warn-bg")]
+    pairs += [("warn", "bg"), ("warn", "warn-bg"), ("good", "bg"), ("good", "side"), ("on-accent", "accent")]
+    for name, colors in found.items():
+        assert set(colors) == set(found["dark"]), name
+        for a, b in pairs:
+            low, high = sorted((light(colors[a]), light(colors[b])))
+            assert (high + 0.05) / (low + 0.05) >= 4.5, (name, a, b)
