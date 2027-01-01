@@ -276,6 +276,7 @@ Run it in the folder where the tools should work, with the options you want, suc
 - **Chat**, **Agent** and **Code** above the message box choose [what the model may do](#modes).
 - Tools work in the folder you start it in, until you choose another one with **Change folder** on the left. See [The working folder](#the-working-folder).
 - Chats are saved and listed on the left; click one to continue it. Under each of your messages, **Use again** puts it back in the message box and **Save prompt** keeps it under a name. See [Saved chats and prompts](#saved-chats-and-prompts).
+- **Clear** empties the message box and removes attached files and a chosen skill. The chat stays, and Ctrl+Z brings the text back, but not the files. **New chat** at the top left starts over.
 - Formulas and symbols that the model writes as LaTeX, such as `$\rightarrow$`, are shown as plain characters (→). This also works in the terminal, but output sent to a file or program stays as the model wrote it. LaTeX that is too complicated for this, such as a matrix, stays as it is.
 - Click **Chats**, **Saved prompts** or **Skills** on the left to fold that part away, and again to open it. `llmc` remembers this for the next time.
 - Reloading the page keeps the conversation, unless a reply is being written: that reply is stopped.

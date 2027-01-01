@@ -459,6 +459,26 @@ function grow() {
   const box = $("text");
   box.style.height = "auto";
   box.style.height = `${box.scrollHeight + 2}px`;
+  showClear();
+}
+
+function showClear() {
+  $("empty-box").disabled = !($("text").value || (!picture && (files.length || sounds.length || skill)));
+}
+
+/** Empty the message box, as if the user deleted the text, so that Ctrl+Z brings it back. */
+function emptyBox() {
+  const box = $("text");
+  box.focus();
+  box.select();
+  if (box.value) document.execCommand("delete");
+  box.value &&= "";
+  if (!picture) { // a picture is made from text only, so its files are out of sight
+    files = [];
+    sounds = [];
+    choose(null);
+  }
+  grow();
 }
 
 function chips() {
@@ -469,6 +489,7 @@ function chips() {
     ...sounds.map((f) => remove(f.name, () => { sounds = sounds.filter((x) => x !== f); chips(); })),
   );
   showSpeechModel();
+  showClear();
 }
 
 const isTranscript = (file) => /\.(vtt|srt)$/i.test(file.name);
@@ -491,6 +512,7 @@ function setPicture(on) {
   $("chips").hidden = on;
   showSpeechModel();
   if (on) $("text").placeholder = "Describe the picture";
+  showClear();
   if (!busy) status("");
 }
 
@@ -2147,6 +2169,7 @@ const start = attempt(async () => {
 
 $("composer").onsubmit = send;
 $("text").oninput = grow;
+$("empty-box").onclick = emptyBox;
 $("text").onkeydown = (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) send(e);
 };
