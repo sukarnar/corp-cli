@@ -32,6 +32,7 @@ llmc usage                                    # tokens used, by model
 llmc index contracts                          # prepare a folder of documents for searching
 llmc activity                                 # tools used, and who approved them
 llmc prompts                                  # list saved prompts
+llmc prompts update                           # get or update the ready-made prompts
 llmc chat --tools                             # let the model read files, edit, run commands
 llmc ask "Bob" --skill greet                  # use a skill
 llmc ask "Review app.py" --agent reviewer      # use a named agent
@@ -311,9 +312,10 @@ Chats from `llmc chat` and `llmc gui`, and questions you type for `llmc ask`, ar
 | `llmc prompts save NAME "text"` | `/save NAME` | Save a prompt; in chat, your last message |
 | `llmc ask --prompt NAME "more text"` | `/prompt NAME more text` | Use a saved prompt, with your own text after it |
 | `llmc prompts show NAME`, `delete NAME` | | Print or delete a prompt |
+| `llmc prompts update` | | Get or update the [ready-made prompts](examples/prompts/README.md) |
 
 - **In the GUI,** type in **Search in chats** on the left. It looks in titles, prompts, names of attached files, replies and transcripts, but not in what tools returned. All words must occur, in any order; put an exact text in double quotes. Choose a result to open the chat at that place.
-- **Ready-made prompts** for most features, with gaps to fill in, are in [examples/prompts](examples/prompts/README.md). That page also says how to add them to your saved prompts.
+- **Ready-made prompts** for most features, with gaps to fill in, are in [examples/prompts](examples/prompts/README.md). `llmc prompts update` copies them to your saved prompts, or updates them after an update of `llmc`. It keeps your changes, and does not bring back what you deleted. `llmc prompts update "db-*" "git-*"` takes only some.
 - Chats are in `~/.llmc/history`, prompts in `~/.llmc/prompts` as text files you can edit. If `LLMC_CONFIG` is set, both folders are next to that file.
 - **Chats are not encrypted.** They contain your prompts, attached files, replies and everything tools returned, such as file contents and database rows. They stay until you delete them.
 - To save nothing, use `--no-history` for one session or set `history = false` in the configuration file. This does not delete older chats.

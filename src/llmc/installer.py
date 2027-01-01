@@ -1,4 +1,4 @@
-"""Installs the example agents with everything they need, and updates them later.
+"""Installs the example agents with everything they need and the prompt templates, and updates them later.
 
 The text as it was installed is kept in .installed, next to the configuration file. An
 update compares with it, so it can tell the user's changes from ours and keep both.
@@ -16,6 +16,7 @@ import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from . import config, skills
@@ -141,7 +142,7 @@ SETTINGS = ("Our database", "Our company", "The traveler")  # sections of skills
 class Result:
     name: str  # under the folder of the configuration file
     path: Path
-    state: str  # "new", "same", "updated", "merged", "replaced" or "kept"
+    state: str  # "new", "same", "updated", "merged", "replaced", "kept" or "deleted"
     backup: Path | None = None
 
 
@@ -286,6 +287,29 @@ def files(names: list[str]) -> list[str]:
 
 def install(names: list[str], replace: bool = False) -> list[Result]:
     return [_apply(name, replace) for name in files(names)]
+
+
+def prompts(wanted: list[str], replace: bool = False) -> list[Result]:
+    """Install or update the prompt templates, or those with these names or patterns such as db-*.
+
+    A template that the user deleted comes back only if it is named without a pattern.
+    """
+    known = sorted(p.stem for p in (source() / "prompts").glob("*.md") if p.stem != "README")
+    names = []
+    for pattern in wanted or ["*"]:
+        found = [name for name in known if fnmatchcase(name, pattern)]
+        if not found:
+            raise LlmcError(f"there is no prompt template {pattern!r}", f"Available: {', '.join(known)}")
+        names += found
+    results = []
+    for name in dict.fromkeys(names):
+        part = f"prompts/{name}.md"
+        path = home() / part
+        if name not in wanted and not path.exists() and (home() / ".installed" / part).exists():
+            results.append(Result(part, path, "deleted"))
+        else:
+            results.append(_apply(part, replace))
+    return results
 
 
 def installed() -> list[str]:

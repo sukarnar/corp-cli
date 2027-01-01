@@ -4,13 +4,23 @@ Ready-made prompts for the features of `llmc`. Each one is a small text file. Re
 
 ## Use them
 
-**Put them into your saved prompts,** in the folder of this repository. Prompts you already have with the same name stay as they are:
+**Put them into your saved prompts** with one command. Use it again after you update `llmc`:
 
 ```powershell
-Get-ChildItem examples\prompts\*.md -Exclude README.md | Where-Object { -not (Test-Path "$HOME\.llmc\prompts\$($_.Name)") } | Copy-Item -Destination (New-Item -ItemType Directory -Force "$HOME\.llmc\prompts")
+llmc prompts update
 ```
 
-If `LLMC_CONFIG` is set, the folder `prompts` is next to that file instead. To take only some, copy those files by hand.
+To take only some, name them. `*` stands for any text:
+
+```powershell
+llmc prompts update "db-*" "git-*" chat-explain
+```
+
+- **Your changes stay.** If you changed a template, a new version is combined with your text. If both changed the same lines, or you have your own prompt with that name, yours stays and the command says so. `--replace` takes the template and keeps your text as a `.old` file.
+- A template you deleted does not come back, unless you name it in full.
+- The files go to `~/.llmc/prompts`, or to `prompts` next to the file in `LLMC_CONFIG`.
+
+Then:
 
 - **In the GUI,** reload the page. The prompts are under **Saved prompts** on the left. Choose the mode or agent from the table, then click the prompt: it appears in the message box, where you fill it in.
 - **In the terminal,** templates with gaps are awkward, because `/prompt NAME` sends the text at once. Open the file, fill it in and paste it.

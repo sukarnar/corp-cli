@@ -194,3 +194,30 @@ def test_the_prompt_templates_are_listed_and_usable():
     assert {name for name, _, _ in rows} == {p.stem for p in folder.glob("*.md")} - {"README"}
     named = {agent for _, _, where in rows for agent in re.findall(r"`([a-z-]+)`", where)}
     assert named <= {p.stem for p in (EXAMPLES / "agents").glob("*.md")}
+
+
+def test_update_prompts(shop, run):  # noqa: F811
+    mine = installer.home() / "prompts"
+    count = len(list((shop / "prompts").glob("*.md"))) - 1
+    store.save_prompt("db-question", "My own text")
+    code, out, _ = run("prompts", "update", "db-*", "git-commit")
+    assert code == 1 and "your own text under these names: db-question" in out and "added: git-commit" in out
+    assert store.prompt("db-question") == "My own text" and "chat-explain" not in store.prompts()
+    code, out, _ = run("prompts", "update", "db-question", "--replace")
+    assert code == 0 and "the old one is db-question.md.old" in out
+    assert (mine / "db-question.md.old").read_text("utf-8") == "My own text\n"
+    assert run("prompts", "update")[0] == 0 and len(store.prompts()) == count
+    assert run("prompts", "update")[1] == "Everything is up to date\n"
+    # New versions: one unchanged, one with the user's changes, one deleted.
+    for name in ("git-commit", "chat-explain", "chat-compare"):
+        with (shop / "prompts" / f"{name}.md").open("a", encoding="utf-8") as f:
+            f.write("New line.\n")
+    (mine / "chat-explain.md").write_text("Hello. " + (mine / "chat-explain.md").read_text("utf-8"), "utf-8")
+    run("prompts", "delete", "chat-compare")
+    code, out, _ = run("prompts", "update")
+    assert code == 0 and "updated: git-commit" in out and "updated, with your changes: chat-explain" in out
+    text = store.prompt("chat-explain")
+    assert text.startswith("Hello. ") and text.endswith("New line.")
+    assert "you deleted them: chat-compare" in out and "chat-compare" not in store.prompts()
+    assert "added: chat-compare" in run("prompts", "update", "chat-compare")[1]
+    assert run("prompts", "update", "../x")[0] == 1 and run("prompts", "update", "README")[0] == 1

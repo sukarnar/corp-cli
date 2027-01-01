@@ -248,11 +248,14 @@ def build_parser() -> argparse.ArgumentParser:
     index.add_argument("folder", nargs="?", default=".", help="default: this folder")
     index.add_argument("--delete", action="store_true", help="delete the index of every folder, or of the one given")
     index.set_defaults(run=cmd_index)
-    saved = sub.add_parser("prompts", help="list, show, save or delete saved prompts")
-    saved.add_argument("action", nargs="?", default="list", choices=["list", "show", "save", "delete"])
-    saved.add_argument("name", nargs="?")
-    saved.add_argument("text", nargs="*", help="for save; or pipe the text in")
-    saved.add_argument("--replace", action="store_true", help="with save: replace an existing prompt")
+    saved = sub.add_parser("prompts", help="list, show, save or delete saved prompts, or get the templates")
+    saved.add_argument(
+        "action", nargs="?", default="list", choices=["list", "show", "save", "delete", "update"],
+        help="update: copy the templates that come with llmc to your saved prompts, or update them",
+    )  # fmt: skip
+    saved.add_argument("name", nargs="?", help="for update: a template, or several with a pattern such as db-*; default: all")
+    saved.add_argument("text", nargs="*", help="for save; or pipe the text in. For update: more names")
+    saved.add_argument("--replace", action="store_true", help="with save: replace an existing prompt; with update: also those you changed")
     saved.set_defaults(run=cmd_prompts)
     sub.add_parser(
         "doctor", parents=[conn], help="check config, certificates and connection"
@@ -867,7 +870,7 @@ def list_prompts() -> None:
     for name, text in found.items():
         print(clean(f"{name:<20} {' '.join(text[:200].split())[:80]}"))
     if not found:
-        note("No saved prompts. Save one with: llmc prompts save NAME TEXT, or /save NAME in chat.")
+        note("No saved prompts. Get the templates with: llmc prompts update. Save one with: llmc prompts save NAME TEXT, or /save NAME in chat.")
 
 
 def cmd_history(args) -> int:
@@ -968,10 +971,32 @@ def cmd_index(args) -> int:
     return 0
 
 
+def update_prompts(names: list[str], replace: bool) -> int:
+    results = installer.prompts(names, replace)
+    words = {"new": "added", "updated": "updated", "merged": "updated, with your changes", "replaced": "replaced"}
+    for r in results:
+        if r.state in words:
+            print(clean(f"{words[r.state]}: {r.path.stem}" + (f" (the old one is {r.backup.name})" if r.backup else "")))
+    changed = any(r.state in words for r in results)
+    if kept := [r.path.stem for r in results if r.state == "kept"]:
+        print(f"\nNot updated, because you have your own text under these names: {', '.join(kept)}")
+        print("Add --replace to take the templates. Your text stays next to them as a .old file.")
+    elif not changed:
+        print("Everything is up to date")
+    if deleted := [r.path.stem for r in results if r.state == "deleted"]:
+        print(f"\nLeft out, because you deleted them: {', '.join(deleted)}")
+        print("To get one back, name it: llmc prompts update NAME")
+    if changed:
+        print(clean(f"\nThey are in {store.folder('prompts')}. Reload the page if the GUI is open"))
+    return 1 if kept else 0
+
+
 def cmd_prompts(args) -> int:
     if args.action == "list":
         list_prompts()
         return 0
+    if args.action == "update":
+        return update_prompts([args.name, *args.text] if args.name else [], args.replace)
     if not args.name:
         raise ConfigError("which prompt?", f"Try: llmc prompts {args.action} NAME")
     if args.action == "show":
