@@ -12,7 +12,7 @@ from test_gui import kinds, start  # noqa: F401
 from test_llmc import isolated, run  # noqa: F401
 from test_tools import approve, llm, work  # noqa: F401
 
-from llmc import agents, config, skills, tools
+from llmc import agents, coding, config, skills, store, tools
 
 
 def add_agent(root, name="reviewer", header="", body="Review carefully."):
@@ -86,7 +86,7 @@ def test_model_choice(run, tmp_path, monkeypatch):  # noqa: F811
     add_agent(tmp_path / ".llmc", header="model: big")
     used = []
 
-    def respond(client, model, *rest):
+    def respond(client, model, *rest, **options):
         used.append(model)
         return True
 
@@ -931,3 +931,73 @@ def test_plsql_tool_stays_in_the_folder(plsql, tmp_path):
     for file, problem in (("../out.sql", "inside"), ("none.sql", "not a .sql"), (".", "not a .sql")):
         with pytest.raises(tools.ToolError, match=problem):
             plsql("begin null; end;", file)
+
+
+# --- the limit of rounds in Agent mode ----------------------------------------
+
+LOOK = [("list_files", {})]
+
+
+def test_pause_and_continue(llm, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("llmc.agent.MAX_STEPS", 2)
+    lines = iter(["do it", "/continue", "thanks"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(lines, "/exit"))
+    (code, out, err), _ = llm(LOOK, LOOK, LOOK, "All done.", "ok", args=("chat", "--tools"))
+    assert code == 0 and "Paused after 2 steps" in err and "/continue goes on" in err and "All done." in out
+    third = llm.srv.seen[2]["messages"]
+    assert [m["role"] for m in third[-3:]] == ["tool", "assistant", "user"]  # it remembers its work
+    assert third[-2]["content"] == coding.PAUSED and third[-1]["content"] == coding.CONTINUE
+    assert [e["type"] for e in store.load().log].count("paused") == 1
+
+
+def test_continue_needs_tools(llm, monkeypatch):  # noqa: F811
+    lines = iter(["/continue", "hello"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(lines, "/exit"))
+    (_, _, err), _ = llm("hi", args=("chat",))
+    assert "Turn them on with /mode agent" in err and len(llm.srv.seen) == 1
+
+
+def test_continue_keeps_approvals_and_checklist(start, work, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("llmc.agent.MAX_STEPS", 1)
+    listed = ("update_checklist", {"steps": "[>] a\n[ ] b"})
+    other = ("write_file", {"path": "other.txt", "content": "x"})
+    page = start([listed, WRITE], [other], "Done.", flags={"use_tools": True})
+    asked = []
+
+    def answer(e):
+        if e["type"] == "approval":
+            asked.append(e["tool"])
+            page.post("/api/answer", {"id": e["id"], "answer": "yes"})
+
+    assert kinds(page.chat(answer, text="go"))[-1] == "paused"
+    box = page.server.session.box
+    before = box.checklist
+    assert before
+    events = page.chat(answer, text="Continue", **{"continue": True})
+    assert kinds(events)[-1] == "paused" and box.checklist == before
+    assert asked == ["write_file", "write_file"] and (work / "other.txt").exists()  # "once" was for one call
+    events = page.chat(answer, text="Continue", **{"continue": True})
+    assert "Done." in [e.get("text") for e in events]
+
+
+def test_gui_does_not_continue_without_tools(start, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("llmc.agent.MAX_STEPS", 1)
+    page = start(LOOK, "never", flags={"use_tools": True})
+    page.chat(text="go")
+    page.post("/api/settings", {"mode": "chat"})
+    code, answer = page.post("/api/chat", {"text": "Continue", "continue": True})
+    assert code == 400 and "choose Agent or Code" in str(answer) and len(page.llm.seen) == 1
+
+
+@pytest.mark.parametrize("person", [True, False])
+def test_ask_can_be_continued_only_by_a_person(llm, monkeypatch, person):  # noqa: F811
+    monkeypatch.setattr("llmc.agent.MAX_STEPS", 2)
+    monkeypatch.setattr("llmc.cli.is_person", lambda: person)
+    (code, out, err), _ = llm(LOOK, LOOK, args=("ask", "go", "--tools", "--save-as", "x"))
+    chat = store.load()
+    assert code == 1 and not out.strip()
+    if person:
+        assert f"llmc chat --resume {chat.info.id} --mode agent, then /continue" in err
+        assert chat.messages[-1]["content"] == coding.PAUSED
+    else:
+        assert "stopped after 2 rounds" in err and "--resume" not in err and not chat.messages

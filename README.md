@@ -391,6 +391,16 @@ llmc activity --delete
 
 Choose the mode above the message box in the GUI, with `--mode code` on the command line, or with `/mode code` in `llmc chat`. `--mode agent` is the same as `--tools`. You can switch during a chat. The model must support tool calling for Agent and Code.
 
+### Long tasks in Agent mode
+
+After 25 rounds of tool calls, the agent pauses and asks whether it should go on. **Continue** in the GUI, or `/continue` in `llmc chat`, lets it go on where it stopped, for up to 25 more rounds.
+
+- **Look at what it did before you continue.** If it repeats the same calls, write what it should do differently instead.
+- It keeps its checklist and the tools you allowed for the session. All others still ask.
+- You can also continue later: open the saved chat, choose the **Agent** mode or the agent again if needed, and choose **Continue**.
+- `llmc ask` cannot wait for you. If you typed the question yourself and chats are saved, it prints the command to go on with, and ends with exit code 1.
+- **Where nobody can continue, it is a failure:** in scripts, schedules and agent tests, and when one agent works for another. Give the agent a smaller task there.
+
 ### The checklist in Agent mode
 
 For a request with several steps, the model writes a checklist and ticks the steps off while it works. In the GUI the list stays at the top of the chat until the answer is complete, and makes room when a tool needs your approval. `llmc chat` prints it once, and then a line for each step.
@@ -398,7 +408,7 @@ For a request with several steps, the model writes a checklist and ticks the ste
 - Every agent can use it; it need not be in the agent's `tools:` line. Short requests get no list. To ask for one, write for example "Make a checklist first".
 - **It never asks for permission and gives none.** Every tool still asks as before. To agree to a plan before files are changed, use [Code mode](#code-mode).
 - **The ticks are what the model says it did**, not a check by `llmc`. The tools it used are shown in the chat. If it finishes without ticking off a step, `llmc` tells you which.
-- After several tool calls without an update, `llmc` reminds the model of its list. Updates do not count toward the limit of 25 rounds of tool calls, unless there are very many.
+- After several tool calls without an update, `llmc` reminds the model of its list. Updates do not count toward the [limit of 25 rounds](#long-tasks-in-agent-mode), unless there are very many.
 - `checklist = false` in the configuration file turns it off, which also makes each request a little shorter. For everybody, IT can set `disabled_tools = ["update_checklist"]`.
 
 ### Code mode

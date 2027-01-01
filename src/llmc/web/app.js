@@ -347,7 +347,7 @@ function show(event) {
     node = drawn(event);
   } else if (event.type === "paused") {
     node = el("div", { className: "paused note" }, event.text,
-      el("button", { type: "button", textContent: "Continue", onclick: () => busy || recorder || talk({ text: "Continue with the work where you stopped.", continue: true }, "Working…") }));
+      el("button", { type: "button", textContent: "Continue", onclick: goOn }));
   } else if (event.type === "error") {
     node = el("div", { className: "error", role: "alert" }, el("strong", { textContent: event.text }));
     if (event.hint) node.append(el("p", { textContent: event.hint }));
@@ -355,6 +355,13 @@ function show(event) {
     node = el("p", { className: "note", textContent: event.text });
   }
   follow(() => $("log").append(node));
+}
+
+/** Let the model go on after it reached the limit of steps. */
+function goOn() {
+  if (busy || recorder) return;
+  if (document.querySelector("input[name=mode]:checked")?.value === "chat") status("Choose Agent or Code first, because this work needs tools");
+  else talk({ text: "Continue with the work where you stopped.", continue: true }, "Working…");
 }
 
 // --- Sending ---

@@ -39,7 +39,7 @@ CHAT_HELP = """\
 /changes       show what was changed in Code mode
 /undo [FILE]   undo the changes of one file, or all of them
 /keep [FILE]   accept changes, so that /undo leaves them alone
-/continue      go on after the limit of steps in Code mode
+/continue      go on after the limit of steps for one request
 /SKILL [TEXT]  use a skill, for example: /code-review src/app.py
 /exit          leave (or Ctrl+Z then Enter on Windows, Ctrl+D elsewhere)
 Ctrl+C         stop the current reply"""
@@ -385,11 +385,13 @@ class Keeper:
 def respond(
     client: Client, model: str, messages: list[dict], args, box: Toolbox | None, keep: Keeper,
     gauge: context.Gauge | None = None, quiet: bool = False, response_format: dict | None = None,
+    pause: bool = False,
 ) -> bool:
     """Run one turn and print it. Return whether the model gave an answer.
 
     With a gauge, as in a chat, also say how full the context is.
-    quiet: do not print the answer, and do not accept one that was cut off."""
+    quiet: do not print the answer, and do not accept one that was cut off.
+    pause: at the limit of steps, keep the work so far, so that it can be continued."""
     interactive = sys.stdout.isatty() and sys.stderr.isatty()
     status = thinking = answered = False
     last = ""
@@ -408,7 +410,7 @@ def respond(
 
     events = agent.turn(
         client, model, messages, box, gauge, temperature=args.temperature, max_tokens=args.max_tokens,
-        response_format=response_format,
+        response_format=response_format, pause=pause,
     )  # fmt: skip
     if sys.stdout.isatty() and not response_format:  # scripts get exactly what the model wrote
         events = symbols.readable(events)
@@ -599,7 +601,7 @@ def cmd_ask(args) -> int:
         if form:
             done = respond_json(client, model, messages, args, box, keep, form)
         else:
-            done = respond(client, model, messages, args, box, keep)
+            done = respond(client, model, messages, args, box, keep, pause=keep.on and is_person())
     except LlmcError as e:
         keep.failed(e)
         raise
@@ -608,7 +610,11 @@ def cmd_ask(args) -> int:
     keep.save()
     if changes and (changed := changes.show()):
         note(clean(f"Changed files:\n{coding.summary(changed)}{tests_line(box)}"))
-    return 0 if done else 1
+    paused = messages[-1].get("content") == coding.PAUSED
+    if paused and keep.chat.info.id:
+        mode = "" if persona or changes else " --mode agent"  # a chat does not remember that tools were on
+        note(f"Go on with: llmc chat --resume {keep.chat.info.id}{mode}, then /continue")
+    return 0 if done and (changes or not paused) else 1
 
 
 def cmd_image(args) -> int:
@@ -1091,6 +1097,9 @@ def cmd_chat(args) -> int:
                 except LlmcError as e:
                     show_error(e)
             elif command == "/continue":
+                if not (box and box.tools):
+                    note("Tools are off, and this work needs them. Turn them on with /mode agent or /agent NAME.")
+                    continue
                 line, going_on = coding.CONTINUE, True
             elif command in ("/changes", "/undo", "/keep"):
                 review_changes(changes, command, arg.strip())
@@ -1151,7 +1160,7 @@ def cmd_chat(args) -> int:
         done = False
         keep.begin(model, persona and persona.name, typed, skill=skill)
         try:
-            done = respond(client, model, messages, args, box, keep, gauge)
+            done = respond(client, model, messages, args, box, keep, gauge, pause=True)
         except KeyboardInterrupt:
             note("[stopped; this turn was dropped, but finished actions are not undone]")
             keep.chat.add({"type": "note", "text": "Stopped. The model will not remember this turn."})

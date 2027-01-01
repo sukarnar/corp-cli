@@ -30,7 +30,8 @@ def system_messages(cfg: Config, box: Toolbox | None, persona: Agent | None = No
 
 
 def turn(
-    client: Client, model: str, messages: list[dict], box: Toolbox | None, gauge: Gauge | None = None, **options
+    client: Client, model: str, messages: list[dict], box: Toolbox | None, gauge: Gauge | None = None,
+    pause: bool = False, **options
 ) -> Iterator[tuple[str, Any]]:
     """Get a reply, running tools as asked, and add everything to messages.
 
@@ -39,7 +40,8 @@ def turn(
     and "tool_done" (call, status, result) after it. While another agent works
     on a run_agent call, its tool events come as "helper" (agent name, kind, value).
     "trimmed" (number) says that old tool results were shortened to save space.
-    "paused" (number) ends a request in Code mode after that many rounds; it can be continued.
+    "paused" (number) ends a request after that many rounds, so that the user can let it
+    continue. Without pause, as where nobody can do that, Agent mode fails instead.
     "tests" (text) says how a run of the project's tests ended. In Code mode they run
     at the end if files were changed, and the model gets a failure back to correct it.
     "checklist" (steps) comes instead of the tool events when the model updates its checklist,
@@ -51,7 +53,8 @@ def turn(
         box.model = client.real_name(model)
     careful = box is not None and box.changes is not None
     step, spare = 0, MAX_STEPS  # rounds that only tick off a step do not count, up to a limit
-    while step < (coding.STEPS if careful else MAX_STEPS):
+    most = coding.STEPS if careful else MAX_STEPS
+    while step < most:
         step += 1
         yield "waiting", None
         parts: list[str] = []
@@ -132,11 +135,11 @@ def turn(
                 yield "tests", box.tests_note(status)
         if spare and box.checklist != before and all(c["name"] == checklist.TOOL for c in calls):
             spare, step = spare - 1, step - 1
-    if careful:
+    if careful or pause:
         messages.append({"role": "assistant", "content": coding.PAUSED})
-        yield "paused", coding.STEPS
+        yield "paused", most
         return
-    raise LlmcError(f"stopped after {MAX_STEPS} rounds of tool calls without a final answer")
+    raise LlmcError(f"stopped after {most} rounds of tool calls without a final answer", "Give it less to do at once.")
 
 
 def _delegate(

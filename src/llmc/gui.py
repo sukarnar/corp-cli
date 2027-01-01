@@ -594,7 +594,10 @@ class Session:
             return
         before = len(self.messages)
         box = self.toolbox
-        if box and not body.get("continue"):
+        if body.get("continue"):
+            if not (box and box.tools):
+                raise BadRequest("choose Agent or Code first, because this work needs tools")
+        elif box:
             box.new_task()
         picture = bool(body.get("picture"))
         if picture and (body.get("files") or body.get("skill") or body.get("audio")):
@@ -640,7 +643,7 @@ class Session:
             ]
             answered, paused = False, 0
             total = usage.Total()
-            events = agent.turn(client, self.model, messages, box, self.gauge, **self.options)
+            events = agent.turn(client, self.model, messages, box, self.gauge, pause=True, **self.options)
             for kind, value in symbols.readable(events):
                 if self.stopping.is_set():
                     raise Stopped
