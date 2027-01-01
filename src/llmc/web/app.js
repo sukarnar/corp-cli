@@ -160,6 +160,7 @@ function markdown(text) {
 let last = null; // the entry that streamed text is added to
 let openTools = []; // tools still running; a helper agent's are inside its run_agent
 let drawing = false;
+let checklist = null; // of the latest question; it stays in place and changes
 let turn = null; // the latest question, its answer and the tools used, to make a test of it
 
 function follow(change) {
@@ -261,6 +262,24 @@ function drawn(event) {
   return el("div", { className: "picture" }, image, save);
 }
 
+const STEP = { done: ["✓", "Done"], now: ["▸", "Working on it"], "left out": ["–", "Not needed"], open: ["○", "To do"] };
+
+function tick(steps) {
+  if (!checklist) {
+    checklist = el("details", { className: "checklist live", open: true }, el("summary"), el("ol"));
+    follow(() => $("log").append(checklist));
+  }
+  const needed = steps.filter(([state]) => state !== "left out");
+  follow(() => {
+    checklist.firstChild.textContent = `Checklist: ${needed.filter(([state]) => state === "done").length} of ${needed.length} done`;
+    checklist.lastChild.replaceChildren(...steps.map(([state, text]) => el("li", { className: state.replace(" ", "-") },
+      el("span", { className: "sign", title: STEP[state][1], role: "img", ariaLabel: STEP[state][1], textContent: STEP[state][0] }), el("span", { textContent: text }))));
+  });
+  // While it stays at the top, the step that is worked on has to be visible in a long list.
+  const list = checklist.lastChild, now = list.querySelector(".now");
+  if (now) list.scrollTop = now.offsetTop - list.offsetTop - list.clientHeight / 2;
+}
+
 function show(event) {
   if (event.type === "text" || event.type === "thinking") {
     if (last?.type !== event.type) {
@@ -290,8 +309,15 @@ function show(event) {
     tool.lastChild.textContent += `\n\n${event.text}`;
     return;
   }
+  if (event.type === "checklist") {
+    if (turn) turn.answer = "";
+    tick(event.steps);
+    return;
+  }
   let node;
   if (event.type === "user") {
+    checklist?.classList.remove("live");
+    checklist = null;
     openTools = [];
     turn = { ask: event.text, answer: "", calls: [] };
     const extra = [event.skill && `Skill: ${event.skill}`, event.picture && `Picture by ${event.picture}`, ...event.files.map((f) => `File: ${f}`)].filter(Boolean);

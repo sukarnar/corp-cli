@@ -6,7 +6,7 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
-from . import coding
+from . import checklist, coding
 from .agents import Agent
 from .client import Client
 from .config import Config
@@ -42,13 +42,17 @@ def turn(
     "paused" (number) ends a request in Code mode after that many rounds; it can be continued.
     "tests" (text) says how a run of the project's tests ended. In Code mode they run
     at the end if files were changed, and the model gets a failure back to correct it.
+    "checklist" (steps) comes instead of the tool events when the model updates its checklist,
+    and "unticked" (text) at the end if it leaves steps open.
     "usage" also has the model, and the agent if it was a helper's request.
     """
     gauge = gauge or Gauge()
     if box:
         box.model = client.real_name(model)
     careful = box is not None and box.changes is not None
-    for _ in range(coding.STEPS if careful else MAX_STEPS):
+    step, spare = 0, MAX_STEPS  # rounds that only tick off a step do not count, up to a limit
+    while step < (coding.STEPS if careful else MAX_STEPS):
+        step += 1
         yield "waiting", None
         parts: list[str] = []
         calls: list[dict] = []
@@ -73,6 +77,8 @@ def turn(
         if not calls or not box:
             if text:
                 messages.append({"role": "assistant", "content": text})
+            if text and box and (left := checklist.warning(box.checklist)):
+                yield "unticked", left
             if not careful or not box.tests_due():
                 return
             if not text:
@@ -104,16 +110,28 @@ def turn(
                 ],
             }
         )
+        before = box.checklist
         for c in calls:
+            if c["name"] == checklist.TOOL:
+                status, result = box.call(c["name"], c["arguments"])
+                messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
+                if status == "ok":
+                    yield "checklist", box.checklist
+                else:
+                    yield "tool", c
+                    yield "tool_done", (c, status, result)
+                continue
             yield "tool", c
             if c["name"] == "run_agent" and "run_agent" in box.tools:
                 status, result = yield from _delegate(client, model, box, c["arguments"], options)
             else:
                 status, result = box.call(c["name"], c["arguments"])
-            messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
+            messages.append({"role": "tool", "tool_call_id": c["id"], "content": result + box.remind()})
             yield "tool_done", (c, status, result)
             if c["name"] == coding.RUN_TESTS and careful:
                 yield "tests", box.tests_note(status)
+        if spare and box.checklist != before and all(c["name"] == checklist.TOOL for c in calls):
+            spare, step = spare - 1, step - 1
     if careful:
         messages.append({"role": "assistant", "content": coding.PAUSED})
         yield "paused", coding.STEPS

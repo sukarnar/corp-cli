@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import activity, coding, documents, library, office, project
+from . import activity, checklist, coding, documents, library, office, project
 from .config import Config
 from .errors import ConfigError, LlmcError
 from .process import environment, kill_tree
@@ -123,6 +123,8 @@ class Toolbox:
         self.agreed = False  # to the plan of the current request, in Code mode
         self.edited = False  # a file, for the current request
         self.test_runs = 0  # after changes, for the current request
+        self.checklist: checklist.Steps = []  # of the current request
+        self.unticked = 0  # tool calls since the checklist changed
         if changes:
             only, folder = coding.TOOLS, changes.root
         self.owner = owner or label
@@ -165,7 +167,13 @@ class Toolbox:
         for name in cfg.disabled_tools:
             self.tools.pop(name, None)
         if only is not None:
-            self.tools = {n: t for n, t in self.tools.items() if n in only}
+            kept = {n: t for n, t in self.tools.items() if n in only}
+            # An agent need not list it: it changes nothing but what the user sees. Code mode has its plan.
+            if kept and checklist.TOOL in self.tools and not changes:
+                kept[checklist.TOOL] = self.tools[checklist.TOOL]
+            self.tools = kept
+        if label or not cfg.checklist:  # nobody sees the list of a helper
+            self.tools.pop(checklist.TOOL, None)
         if not self.crew:
             self.tools.pop("run_agent", None)
         if changes:  # "always" would also cover what a plan leaves out
@@ -221,6 +229,8 @@ class Toolbox:
             text += f"\n\n{coding.PROMPT}"
             if coding.RUN_TESTS in self.tools:
                 text += "\n\n" + coding.TESTS.replace("{command}", self.test_command)
+        if checklist.TOOL in self.tools:
+            text += f"\n\n{checklist.PROMPT}"
         if "load_skill" in self.tools:
             listing = "\n".join(f"- {s.name}: {s.description}" for s in self.skills.values())
             text += (
@@ -268,7 +278,16 @@ class Toolbox:
     def new_task(self) -> None:
         """The user asks for something else, so an earlier plan no longer counts."""
         self.agreed = self.edited = False
-        self.test_runs = 0
+        self.test_runs = self.unticked = 0
+        self.checklist = []
+
+    def remind(self) -> str:
+        """After a tool call: a reminder if the checklist was forgotten, or nothing."""
+        self.unticked += 1
+        if self.unticked < checklist.REMIND or not checklist.unfinished(self.checklist):
+            return ""
+        self.unticked = 0
+        return checklist.reminder(self.checklist)
 
     def tests_due(self) -> bool:
         """Whether files were changed since the tests ran."""
@@ -307,6 +326,8 @@ class Toolbox:
     def record(
         self, name: str, arguments: str, began: float, status: str, seconds: float, detail: str = "", approval: str = "none"
     ) -> None:
+        if name == checklist.TOOL:
+            return  # it does nothing that somebody would look up
         activity.record(
             self.cfg, name, arguments, time=round(began, 3), agent=self.owner, approval=approval, status=status,
             detail=detail, seconds=round(seconds, 1), folder=str(self.root), model=self.model,
@@ -554,6 +575,14 @@ class Toolbox:
                 lambda **_: None,
             ),
             Tool(
+                checklist.TOOL,
+                checklist.ABOUT,
+                {"steps": (str, checklist.FORMAT)},
+                ("steps",),
+                self._update_checklist,
+                lambda **_: None,
+            ),
+            Tool(
                 "propose_plan",
                 "Show the user what you will change, and ask for their agreement. Needed before you change files.",
                 {
@@ -578,6 +607,10 @@ class Toolbox:
                 repeatable=False,
             ),
         ]
+
+    def _update_checklist(self, steps: str) -> str:
+        self.checklist, self.unticked = checklist.parse(steps), 0
+        return checklist.answer(self.checklist)
 
     def _review_read(self, path: str, **_) -> str | None:
         target = self._path(path, reading=True)

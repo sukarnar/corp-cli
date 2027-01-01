@@ -124,7 +124,7 @@ def test_agent_and_approvals(page_, skill, llm, ready, work):  # noqa: F811
     found = show(page_, agent="helper")
     assert found["ask"] == [] and found["agent"] == "helper" and "helper" in found["agents"]
     assert go(page_, llm, "Added", GOOD, "Added", GOOD, agent="helper")[0] == 200
-    assert [t["function"]["name"] for t in llm.srv.seen[0]["tools"]] == ["read_file"]
+    assert [t["function"]["name"] for t in llm.srv.seen[0]["tools"]] == ["read_file", "update_checklist"]
     for body in ({"times": 0}, {"times": True}, {"allow": "x"}, {"allow": ["nothing"]}, {"only": "zzz"}, {"agent": "nobody"}):
         assert go(page_, llm, **body)[0] == 400
 

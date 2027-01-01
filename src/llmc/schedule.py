@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 
-from . import agents, config, store
+from . import agents, checklist, config, store
 from .errors import ConfigError, LlmcError
 from .process import kill_tree
 from .tools import Toolbox
@@ -296,7 +296,7 @@ def never(box: Toolbox) -> set[str]:
 
 def alone(box: Toolbox, allow: list[str]) -> tuple[list[str], list[str]]:
     """The tools of an agent that run while nobody is there, and those that llmc refuses."""
-    names = set(box.tools)
+    names = set(box.tools) - {checklist.TOOL}  # which only shows something
     if "run_agent" in names:  # and those of the agents it can give work to
         names |= {t for a in box.crew.values() for t in a.tools if t != "run_agent"} - set(box.cfg.disabled_tools)
     trusted = {shown for shown, server, tool in box.hub.offered() if server.trusts(tool)} if box.hub else set()

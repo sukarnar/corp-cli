@@ -34,7 +34,7 @@ def test_instructions_and_default_tools(llm, tmp_path):  # noqa: F811
     assert (code, out) == (0, "fine\n"), err
     request = llm.srv.seen[0]
     assert "Review carefully." in request["messages"][0]["content"]
-    assert offered(request) == ["read_file", "list_files", "search_files"]  # read-only
+    assert offered(request) == ["read_file", "list_files", "search_files", "update_checklist"]  # read-only
 
 
 @pytest.mark.parametrize("header", ["tools: read_file", "tools: [read_file]"])
@@ -42,7 +42,7 @@ def test_agent_cannot_use_unlisted_tools(llm, work, tmp_path, approve, header): 
     add_agent(tmp_path / ".llmc", header=header)
     asked = approve("yes")
     _, results = llm([WRITE], "ok", args=("ask", "go", "--agent", "reviewer", "--tools"))
-    assert offered(llm.srv.seen[0]) == ["read_file"]
+    assert offered(llm.srv.seen[0]) == ["read_file", "update_checklist"]
     assert "no tool named" in results[0] and asked == [] and not (work / "n.txt").exists()
 
 
@@ -56,7 +56,7 @@ def test_policy_beats_agent(llm, tmp_path):  # noqa: F811
     (tmp_path / "managed.toml").write_text('[policy]\ndisabled_tools = ["run_command"]\n')
     add_agent(tmp_path / ".llmc", header="tools: read_file, run_command")
     llm("ok", args=("ask", "go", "--agent", "reviewer"))
-    assert offered(llm.srv.seen[0]) == ["read_file"]
+    assert offered(llm.srv.seen[0]) == ["read_file", "update_checklist"]
 
 
 @pytest.mark.parametrize("extra,header", [([], "tools:"), (["--no-tools"], "")])
@@ -127,7 +127,7 @@ def test_gui_switch(start, work, tmp_path):  # noqa: F811
     assert page.post("/api/settings", {"agent": "reviewer"})[0] == 200
     state = page.get("/api/state")
     assert (state["agent"], state["model"]) == ("reviewer", "big")
-    assert [t["name"] for t in state["tools"]] == ["read_file"]
+    assert [t["name"] for t in state["tools"]] == ["read_file", "update_checklist"]
     assert "approval" not in kinds(page.chat(text="go"))
     assert not (work / "n.txt").exists()
     assert page.post("/api/settings", {"agent": None})[0] == 200
@@ -299,7 +299,7 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
     for name in ("browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "database", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"):
         found.pop(name)
     for a in found.values():
-        assert set(tools.Toolbox(config.load(), skill, only=a.tools, crew=found).tools) == set(a.tools)
+        assert set(tools.Toolbox(config.load(), skill, only=a.tools, crew=found).tools) == {*a.tools, "update_checklist"}
     assert not {"write_file", "edit_file", "run_command"} & set(found["reviewer"].tools)
 
 

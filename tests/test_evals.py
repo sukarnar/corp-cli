@@ -140,7 +140,7 @@ def test_agent(go, ready, llm):  # noqa: F811
     code, out, _ = go("Added", good, "Added", good, args=("--agent", "helper", "--grader", "judge"))
     assert code == 0 and "agent helper" in out and "graded by judge" in out
     assert [s["model"] for s in llm.srv.seen][1::2] == ["judge", "judge"]
-    assert [t["function"]["name"] for t in llm.srv.seen[0]["tools"]] == ["read_file"]
+    assert [t["function"]["name"] for t in llm.srv.seen[0]["tools"]] == ["read_file", "update_checklist"]
     assert go(args=("--agent", "helper", "--allow", "run_command"))[0] == 2
 
 

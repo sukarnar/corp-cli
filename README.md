@@ -391,6 +391,16 @@ llmc activity --delete
 
 Choose the mode above the message box in the GUI, with `--mode code` on the command line, or with `/mode code` in `llmc chat`. `--mode agent` is the same as `--tools`. You can switch during a chat. The model must support tool calling for Agent and Code.
 
+### The checklist in Agent mode
+
+For a request with several steps, the model writes a checklist and ticks the steps off while it works. In the GUI the list stays at the top of the chat until the answer is complete, and makes room when a tool needs your approval. `llmc chat` prints it once, and then a line for each step.
+
+- Every agent can use it; it need not be in the agent's `tools:` line. Short requests get no list. To ask for one, write for example "Make a checklist first".
+- **It never asks for permission and gives none.** Every tool still asks as before. To agree to a plan before files are changed, use [Code mode](#code-mode).
+- **The ticks are what the model says it did**, not a check by `llmc`. The tools it used are shown in the chat. If it finishes without ticking off a step, `llmc` tells you which.
+- After several tool calls without an update, `llmc` reminds the model of its list. Updates do not count toward the limit of 25 rounds of tool calls, unless there are very many.
+- `checklist = false` in the configuration file turns it off, which also makes each request a little shorter. For everybody, IT can set `disabled_tools = ["update_checklist"]`.
+
 ### Code mode
 
 ```powershell
@@ -471,7 +481,7 @@ Tools are off unless you choose the Agent or Code [mode](#modes), pass `--tools`
 | Tool | Asks first? |
 |---|---|
 | `read_file` | Only for likely secrets, such as `.env` and key files |
-| `list_files`, `search_files`, `search_documents`, `load_skill`, `run_agent` | No |
+| `list_files`, `search_files`, `search_documents`, `load_skill`, `run_agent`, `update_checklist` | No |
 | `write_file`, `edit_file`, `save_document` | Yes, and shows the change |
 | `run_command` (PowerShell on Windows, `sh` elsewhere) | Yes, every time |
 | Your own tools | Yes, unless `ask = false` |

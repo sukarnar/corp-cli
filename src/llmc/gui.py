@@ -665,6 +665,10 @@ class Session:
                 elif kind == "tests":
                     answered = True  # the changes are made, even if the model says nothing about them
                     self._show({"type": "note", "text": value})
+                elif kind == "checklist":
+                    self._show({"type": kind, "steps": value})
+                elif kind == "unticked":
+                    self._show({"type": "note", "text": value})
                 elif kind in ("tool", "tool_done"):
                     self._show_tool(kind, value)
                 elif kind == "helper":

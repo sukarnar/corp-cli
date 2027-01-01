@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import agents, checks, config, installer, schedule, skills, store
+from . import agents, checklist, checks, config, installer, schedule, skills, store
 from .errors import LlmcError
 from .text import read_text
 from .tools import Toolbox
@@ -179,6 +179,7 @@ class Editor:
                 "group": f"Server {groups[name]}" if name in groups else "Your own" if name in box.cfg.custom_tools else "Built in",
             }
             for name, tool in box.tools.items()
+            if name != checklist.TOOL  # every agent has it
         ]
 
     def act(self, body: dict) -> dict:

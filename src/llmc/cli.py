@@ -7,7 +7,7 @@ import textwrap
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, checks, coding, config, context, doctor, documents, evals, installer, library, notes, office, onboard, project, schedule, share, skills, store, symbols, usage
+from . import __version__, activity, agent, agents, checklist, checks, coding, config, context, doctor, documents, evals, installer, library, notes, office, onboard, project, schedule, share, skills, store, symbols, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -393,6 +393,7 @@ def respond(
     interactive = sys.stdout.isatty() and sys.stderr.isatty()
     status = thinking = answered = False
     last = ""
+    steps = None  # of the checklist, as printed last
     total = usage.Total()
 
     def tidy() -> None:
@@ -459,6 +460,16 @@ def respond(
             elif kind == "tests":
                 answered = True  # the changes are made, even if the model says nothing about them
                 note(f"[{value}]")
+                keep.chat.add({"type": "note", "text": value})
+            elif kind == "checklist":
+                tidy()
+                for line in checklist.lines(value, steps):
+                    note(clean(line))
+                steps = value
+                keep.chat.add({"type": kind, "steps": value})
+            elif kind == "unticked":
+                tidy()
+                note(clean(f"[{value}]"))
                 keep.chat.add({"type": "note", "text": value})
             elif kind == "tool":
                 tidy()
@@ -804,8 +815,10 @@ def other_server(chat: store.Chat, cfg: config.Config) -> str | None:
 
 
 def print_log(log: list[dict]) -> None:
+    steps = None
     for e in log:
         if e["type"] == "user":
+            steps = None
             extra = [f"[file: {name}]" for name in e.get("files") or []]
             if e.get("skill"):
                 extra.append(f"[skill: {e['skill']}]")
@@ -817,6 +830,9 @@ def print_log(log: list[dict]) -> None:
             print(clean(f"\n{e['text'].strip()}"))
         elif e["type"] == "tool":
             print(clean(f"[{e['name']} {' '.join(e['arguments'].split())[:100]}]"))
+        elif e["type"] == "checklist":
+            print(clean("\n".join(checklist.lines(e["steps"], steps))))
+            steps = e["steps"]
         elif e["type"] == "transcript":
             print(clean(f"\n[transcript of {e['name']}]\n{e['text']}"))
         elif e["type"] == "summary":

@@ -33,7 +33,7 @@ def test_make_change_remove(page, ready, work):  # noqa: F811
     page.post("/api/settings", {"model": "chosen"})
     assert edit(page, a, description='"Quoted"', tools=["look"], folder=str(ready))[0] == 200
     state = page.get("/api/state")
-    assert [t["name"] for t in state["tools"]] == ["look"] and state["folder"] == str(ready) and state["model"] == "chosen"
+    assert [t["name"] for t in state["tools"]] == ["look", "update_checklist"] and state["folder"] == str(ready) and state["model"] == "chosen"
     assert agents.discover()[0]["contracts"].description == '"Quoted"'
     # With an old form, nothing is overwritten
     status, reply = edit(page, a)

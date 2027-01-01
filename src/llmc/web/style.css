@@ -110,6 +110,18 @@ pre code { font: inherit; background: none; padding: 0; }
 .fold pre { margin-top: 6px; max-height: 260px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fold .bad { color: var(--bad); }
 .helper { margin-left: 20px; }
+.checklist { border: 1px solid var(--line); border-radius: 8px; background: var(--side); padding: 10px 14px; font-size: 14px; }
+.checklist summary { font-weight: 600; }
+.checklist ol { position: relative; list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.checklist li { display: flex; gap: 8px; overflow-wrap: anywhere; }
+.checklist li > :last-child { min-width: 0; }
+.checklist .sign { flex: 0 0 1em; text-align: center; color: var(--soft); }
+.checklist .done .sign { color: var(--good); }
+.checklist .now { font-weight: 600; }
+.checklist .left-out { color: var(--soft); text-decoration: line-through; }
+/* Not while a question is open: it must never cover what the user is asked to approve. */
+.busy #log:not(:has(.approval .buttons)) .checklist.live { position: sticky; top: 8px; z-index: 1; }
+.busy .checklist.live ol { max-height: 30vh; overflow-y: auto; }
 .note { font-size: 13px; color: var(--soft); }
 .error { border: 1px solid var(--bad); border-radius: 6px; padding: 10px 14px; }
 .error strong { color: var(--bad); }

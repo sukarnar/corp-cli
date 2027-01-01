@@ -35,6 +35,7 @@ SETTINGS = {
     "api_key_header": str,
     "allow_plain_http": bool,
     "use_tools": bool,
+    "checklist": bool,
     "code_agents": list,
     "history": bool,
     "activity": bool,
@@ -94,6 +95,8 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # Let the model use tools (same as --tools). See "llmc tools" for the list.
 # use_tools = false
+# In Agent mode, the model shows a checklist for longer tasks. false turns it off.
+# checklist = true
 # Agents that Code mode may ask, for example to look something up in a database through MCP.
 # code_agents = ["database"]
 
@@ -178,6 +181,7 @@ class Config:
     api_key_header: str = "Authorization"
     allow_plain_http: bool = False
     use_tools: bool = False
+    checklist: bool = True  # the model may keep one in Agent mode
     code_agents: list[str] = field(default_factory=list)  # that Code mode may give work
     history: bool = True
     activity: bool | None = None  # None: like history
