@@ -154,12 +154,15 @@ def _skill(skill: skills.Skill) -> Item:
 
 
 def pack(items: list[Item]) -> bytes:
+    return zipped("llmc_share", VERSION, {name: data for item in items for name, data in item.files.items()})
+
+
+def zipped(kind: str, version: int, files: dict[str, bytes]) -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr(MARK, json.dumps({"llmc_share": VERSION}))
-        for item in items:
-            for name, data in item.files.items():
-                z.writestr(name, data)
+        z.writestr(MARK, json.dumps({kind: version}))
+        for name, data in files.items():
+            z.writestr(name, data)
     return out.getvalue()
 
 
@@ -231,8 +234,10 @@ def _safe(name: str) -> bool:
     )
 
 
-def _unpack(data: bytes) -> dict[str, bytes]:
-    wrong = LlmcError("this is not a file with shared agents and skills", "Make one with: llmc share NAME")
+WRONG = LlmcError("this is not a file with shared agents and skills", "Make one with: llmc share NAME")
+
+
+def _unpack(data: bytes, kind: str = "llmc_share", known: int = VERSION, wrong: LlmcError = WRONG) -> dict[str, bytes]:
     if len(data) > MAX_BYTES:
         raise LlmcError("this file is too large")
     files: dict[str, bytes] = {}
@@ -252,12 +257,12 @@ def _unpack(data: bytes) -> dict[str, bytes]:
                     raise LlmcError(f"it holds {entry.filename!r} twice")
                 files[entry.filename] = content
         mark = json.loads(files.pop(MARK))
-        version = mark["llmc_share"]
+        version = mark[kind]
     except LlmcError:
         raise
     except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, NotImplementedError, KeyError, TypeError, ValueError):
         raise wrong from None
-    if version != VERSION:
+    if version != known:
         raise LlmcError("this file was made with another version of llmc", "Update llmc and try again.")
     return files
 

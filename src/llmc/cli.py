@@ -7,7 +7,7 @@ import textwrap
 import time
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, checks, coding, config, context, doctor, documents, evals, installer, library, notes, office, project, schedule, share, skills, store, symbols, usage
+from . import __version__, activity, agent, agents, checks, coding, config, context, doctor, documents, evals, installer, library, notes, office, onboard, project, schedule, share, skills, store, symbols, usage
 from .client import Client
 from .errors import ConfigError, LlmcError
 from .mcp import Hub
@@ -170,6 +170,11 @@ def build_parser() -> argparse.ArgumentParser:
     take = sub.add_parser("import", parents=[conn], help="look at a file with shared agents and skills, and install them")
     take.add_argument("file", type=Path)
     take.set_defaults(run=cmd_import)
+    begin = sub.add_parser("setup", parents=[conn], help="set up llmc from a file of a colleague, or make such a file")
+    begin.add_argument("file", nargs="?", type=Path, help="the file you got")
+    begin.add_argument("--make", nargs="*", metavar="NAME", help="make a file from your own settings, with these agents and skills")
+    begin.add_argument("-o", "--output", type=Path, metavar="FILE", help="with --make; default: llmc-setup.zip in the current folder")
+    begin.set_defaults(run=cmd_setup)
     timed = sub.add_parser("schedule", parents=[conn], help="let an agent run at fixed times")
     timed.add_argument("action", nargs="?", default="list", choices=["list", "add", "show", "run", "pause", "resume", "remove"])
     timed.add_argument("name", nargs="?", help="a name for the schedule")
@@ -1290,13 +1295,7 @@ def cmd_share(args) -> int:
             note("Nothing was written.")
             return 1
     path = args.output or Path(f"llmc-{items[0].name}.zip")
-    try:
-        with path.open("xb") as f:
-            f.write(share.pack(items))
-    except FileExistsError:
-        raise ConfigError(f"{path} already exists", "Choose another name with -o FILE.") from None
-    except OSError as e:
-        raise LlmcError(f"cannot write {path}: {e.strerror or e}") from None
+    write_new(path, share.pack(items))
     print(clean(f"\nWritten to {path}. Your colleague installs it with: llmc import {path.name}"))
     return 0
 
@@ -1332,6 +1331,49 @@ def cmd_import(args) -> int:
     elif installed:
         print("\nTools that change something still ask you. Restart llmc if it is open")
     return 0
+
+
+def cmd_setup(args) -> int:
+    if (args.file is None) == (args.make is None):
+        raise ConfigError("give the setup file you got", "Or make one for a colleague with: llmc setup --make [NAME ...]")
+    if args.make is None:
+        try:
+            if args.file.stat().st_size > share.MAX_BYTES:
+                raise LlmcError("this file is too large")
+            data = args.file.read_bytes()
+        except OSError as e:
+            raise LlmcError(f"cannot read {args.file}: {e.strerror or e}") from None
+        try:
+            return 0 if onboard.Assistant(onboard.read(data), agreed).run() else 1
+        except EOFError:
+            raise LlmcError("stopped, because there was no answer") from None
+    setup, private, notes = onboard.make(args.make, load_config(args))
+    print("This goes into the file:")
+    for line in onboard.summary(setup):
+        print(clean(f"  {line}"))
+    print("\nYour API key, passwords and client certificate are not in it.")
+    for title, texts in (("Good to know:", notes), ("Look at these before you give it away. This check cannot find everything:", private)):
+        if texts:
+            print(f"\n{title}")
+            for text in texts:
+                print(clean(f"- {text}"))
+    if private and not agreed("Make the file anyway?"):
+        note("Nothing was written.")
+        return 1
+    path = args.output or Path("llmc-setup.zip")
+    write_new(path, onboard.pack(setup))
+    print(clean(f"\nWritten to {path}. Your colleague installs llmc, then runs: llmc setup {path.name}"))
+    return 0
+
+
+def write_new(path: Path, data: bytes) -> None:
+    try:
+        with path.open("xb") as f:
+            f.write(data)
+    except FileExistsError:
+        raise ConfigError(f"{path} already exists", "Choose another name with -o FILE.") from None
+    except OSError as e:
+        raise LlmcError(f"cannot write {path}: {e.strerror or e}") from None
 
 
 def when(plan: schedule.Schedule) -> str:

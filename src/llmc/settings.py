@@ -87,6 +87,8 @@ SCRIPTS = {kind: installer.SCRIPTS[f"mcp.{kind}"] for kind in KINDS if f"mcp.{ki
 def toml(value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
     if isinstance(value, list):
         return f"[{', '.join(map(toml, value))}]"
     if isinstance(value, dict):

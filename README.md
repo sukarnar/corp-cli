@@ -1402,6 +1402,35 @@ managed file < user file < profile < environment < flags
 
 Environment variables: `LLMC_BASE_URL`, `LLMC_MODEL`, `LLMC_API_KEY`, `LLMC_API_KEY_HEADER`, `LLMC_CA_BUNDLE`, `LLMC_CLIENT_CERT`, `LLMC_CLIENT_KEY`, `LLMC_KEY_PASSWORD`, `LLMC_PROFILE`, `LLMC_CONFIG`.
 
+### Set up a colleague's computer
+
+If your `llmc` works, make a file with your server settings, so that others do not have to find them out:
+
+```
+llmc setup --make                      # only the settings
+llmc setup --make database outlook     # with these agents and skills, ready-made or your own
+```
+
+It writes `llmc-setup.zip`. Your colleague [installs `llmc`](#install), then runs:
+
+```
+llmc setup llmc-setup.zip
+```
+
+This shows what is in the file, asks for what is personal (the API key, and the path of a client certificate if the server wants one), and tries the connection. Settings are saved only if it works or your colleague wants them anyway. Then it installs the agents and says what is still to do for each.
+
+| In the file | Not in the file |
+|---|---|
+| Server, models, header of the API key, speech server, context size, timeouts | API keys, passwords, client certificates and their paths |
+| The certificate of your company's CA, if you set `ca_bundle` | Your instructions (`system`), test commands, own Python tools |
+| The agents and skills you name, as in [Share agents and skills](#share-agents-and-skills) | MCP connections, such as the path to SQLcl |
+
+- **Look at what it prints before you give the file away.** It shows the address of your server and warns about entries in your skills that look private.
+- **An existing configuration stays.** What would change is shown first, the old file is kept in `config-backups`, and your colleague's other settings are not touched. If the server is another one, settings of the old server such as `context` are taken out.
+- **Use only a file from somebody you trust.** It decides where your questions, files and API key go, and which CA `llmc` trusts for that. Compare the SHA-256 value of the CA with the one from your IT if you are not sure. The file cannot allow plain http, add programs to the configuration, or choose which environment variable is sent as the key.
+- On Windows, it can store the API key as an environment variable of the user's account. Programs that the user starts can read it there, as with any such variable.
+- For many computers, IT can use the [managed file](#for-it) instead.
+
 ### API key
 
 Put the key in the `LLMC_API_KEY` environment variable. It is sent as `Authorization: Bearer KEY`. If the server answers 401 although the key is set, it may expect another header: try `--api-key-header` with `api_key`, `api-key` or `x-api-key`, then keep the one that works with `api_key_header = "api-key"` in the configuration file. Other headers carry the key alone, without `Bearer`.
