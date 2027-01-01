@@ -313,6 +313,7 @@ Chats from `llmc chat` and `llmc gui`, and questions you type for `llmc ask`, ar
 | `llmc prompts show NAME`, `delete NAME` | | Print or delete a prompt |
 
 - **In the GUI,** type in **Search in chats** on the left. It looks in titles, prompts, names of attached files, replies and transcripts, but not in what tools returned. All words must occur, in any order; put an exact text in double quotes. Choose a result to open the chat at that place.
+- **Ready-made prompts** for most features, with gaps to fill in, are in [examples/prompts](examples/prompts/README.md). That page also says how to add them to your saved prompts.
 - Chats are in `~/.llmc/history`, prompts in `~/.llmc/prompts` as text files you can edit. If `LLMC_CONFIG` is set, both folders are next to that file.
 - **Chats are not encrypted.** They contain your prompts, attached files, replies and everything tools returned, such as file contents and database rows. They stay until you delete them.
 - To save nothing, use `--no-history` for one session or set `history = false` in the configuration file. This does not delete older chats.

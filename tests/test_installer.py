@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from test_llmc import isolated, run  # noqa: F401 (fixtures)
 
-from llmc import agents, config, installer, skills
+from llmc import agents, config, installer, skills, store
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 
@@ -39,8 +39,9 @@ def test_every_example_can_be_installed(shop, run, tmp_path):  # noqa: F811
         assert (home / installer.target(name)).read_text("utf-8") == (EXAMPLES / name).read_text("utf-8")
     assert (home / "browser" / "browser_server.py").exists() and (home / "git" / "git_server.py").exists()
     assert set(agents.discover()[0]) == set(installer.AGENTS) and not agents.discover()[1] + skills.discover()[1]
-    # Everything is used by some agent, except the second way to wrap a script.
+    # Everything is used by some agent, except the prompts and the second way to wrap a script.
     parts = {p.relative_to(EXAMPLES).as_posix() for p in EXAMPLES.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+    parts = {part for part in parts if not part.startswith("prompts/")}
     assert parts - set(installer.files(list(installer.AGENTS))) == {"tools/compare_emails_argparse_tool.py"}
     # The printed sections are a valid configuration that offers every tool the agents list.
     block = "\n".join(line for line in out.split("CAPITALS:\n")[1].split("Then:")[0].splitlines())
@@ -184,3 +185,12 @@ def test_templates_fill_in_awkward_paths():
     for text in installer.SECTIONS.values():
         odd = json.dumps('C:\\Users\\Jos\u00e9 "x"\\new', ensure_ascii=False)
         tomllib.loads(text.format(python=odd, file=odd, more=""))
+
+
+def test_the_prompt_templates_are_listed_and_usable():
+    folder = EXAMPLES / "prompts"
+    rows = re.findall(r"^\| \[(.+?)\]\((.+?)\.md\) \| (.+?) \|", (folder / "README.md").read_text("utf-8"), re.M)
+    assert all(name == link and store.PROMPT_NAME.fullmatch(name) for name, link, _ in rows)
+    assert {name for name, _, _ in rows} == {p.stem for p in folder.glob("*.md")} - {"README"}
+    named = {agent for _, _, where in rows for agent in re.findall(r"`([a-z-]+)`", where)}
+    assert named <= {p.stem for p in (EXAMPLES / "agents").glob("*.md")}
