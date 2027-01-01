@@ -50,7 +50,7 @@ TLS_SETTINGS = {
     "client_key": str,
     "strict_x509": bool,
 }
-CUSTOM_TOOL = {"description": str, "command": list, "parameters": dict, "ask": bool}
+CUSTOM_TOOL = {"description": str, "command": list, "parameters": dict, "ask": bool, "show": str}
 RESERVED_HEADERS = {"host", "content-type", "content-length", "transfer-encoding", "connection"}
 MCP_SERVER = {
     "command": list,
@@ -414,6 +414,8 @@ def _custom_tools(table: object, path: Path) -> dict[str, dict]:
             raise ConfigError(f"{where}: description is missing")
         if not all(isinstance(d, str) for d in spec["parameters"].values()):
             raise ConfigError(f"{where}: each parameter must be a description text")
+        if spec.get("show") is not None and spec["show"] not in spec["parameters"]:
+            raise ConfigError(f"{where}: show must be the name of one of its parameters, which names a file")
         out[name] = spec
     return out
 

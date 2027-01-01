@@ -514,6 +514,8 @@ ask = false    # only for tools that change nothing
 id = "Ticket number, such as ABC-123"
 ```
 
+If a parameter names a file in the working folder that the program will run, add `show = "PARAMETER"`. Then the approval shows the whole file, "always allow" is not offered, and a file that changes after you read it is not used.
+
 ### Example: use your own Python function
 
 [examples/tools](examples/tools) has a function that compares the emails of two CSV files (`compare_emails.py`) and small scripts that turn it into a tool. To use your own code, change the `import` line in the script that fits it:
@@ -694,7 +696,7 @@ Ready-made agents are in [examples/agents](examples/agents). Install one with a 
 - `apex` changes Oracle APEX applications written in APEXlang. It needs [some setup](#example-oracle-apex-with-apexlang).
 - `apex-theme` prepares the move of an older APEX application to Universal Theme and [checks the result](#example-move-an-apex-application-to-universal-theme).
 - `email-compare` does the same check with your own Python function, which is more reliable. It needs the [`compare_emails` tool](#example-use-your-own-python-function).
-- `database`, `documents`, `browser`, `servicenow`, `flexdeploy`, `travel`, `git`, `release`, `outlook`, `briefing` and `plsql-tester` have their own examples below.
+- `database`, `documents`, `browser`, `servicenow`, `flexdeploy`, `travel`, `git`, `release`, `outlook`, `briefing`, `plsql-tester` and `table-maker` have their own examples below.
 
 - An agent can use only the tools it lists, and turns them on without `--tools`. Without a `tools` line it can only read. An empty `tools:` means none.
 - Tools that change or run something still ask for approval, and tools disabled by IT stay disabled. An agent file cannot change that.
@@ -928,6 +930,52 @@ python $HOME\.llmc\tools\plsql_check.py --restore C:\sqlcl\bin\sql.exe dev_test 
 - Of another schema, it can save only what the account may read. It says so if it finds nothing there.
 - Only the source is saved, not grants, synonyms or table data. What the PL/SQL itself changed in tables does not come back.
 - The copies are not encrypted, and are never deleted. Delete old folders yourself.
+
+### Example: create tables from a SQL script
+
+The [table-maker agent](examples/agents/table-maker.md) runs a SQL script that creates tables. The `oracle` server above stays read-only: this uses [a small tool](examples/tools/sql_script_tool.py) with a connection of its own. The model only names the file. The tool reads the file itself and runs it as it is, so the model cannot change the SQL.
+
+**1. Ask your DBA for an account that can create tables in its own schema**, in a development database. This is the write permission, and the limit that counts:
+
+```sql
+CREATE USER dev_llm IDENTIFIED BY "a-strong-password" DEFAULT TABLESPACE users QUOTA 500M ON users;
+GRANT CREATE SESSION, CREATE TABLE TO dev_llm;
+```
+
+Add `CREATE SEQUENCE` or `CREATE VIEW` if your scripts need them. Do not grant `CREATE ANY TABLE` or `DBA`.
+
+**2. Save the connection in SQLcl**, with its password: `conn -save dev_llm -savepwd dev_llm@//devserver:1521/service`
+
+**3. Install the agent and the tool:**
+
+```powershell
+llmc add table-maker
+```
+
+**4. Add the tool** at the end of the configuration file, with your paths to Python and SQLcl, and your connection as the last part:
+
+```toml
+[tools.sql_script]
+description = "Run a SQL script that creates tables, exactly as it is in the file, in the development database. Returns the RESULT line and the state of every statement."
+command = ['C:\path\to\python.exe', '%USERPROFILE%\.llmc\tools\sql_script_tool.py', 'C:\sqlcl\bin\sql.exe', 'dev_llm']
+show = "file"
+
+[tools.sql_script.parameters]
+file = "SQL script, relative to the working folder, such as sql/create_customers.sql"
+```
+
+**5. Start the agent** in the folder with your scripts:
+
+```
+llmc ask --agent table-maker "Run sql/create_customers.sql"
+```
+
+- **You see the whole script before it runs**, each time. `--allow sql_script` removes that check.
+- **It cannot be rolled back.** Oracle commits every statement at once. If one fails, it stops there, and what ran before stays. The report lists what is done, failed and not run.
+- Allowed are `CREATE TABLE`, `INDEX`, `SEQUENCE` and `VIEW`, `COMMENT ON`, and `ALTER TABLE ... ADD`. If the script has anything else, such as `DROP`, `INSERT`, `GRANT` or `CREATE OR REPLACE`, nothing runs. For PL/SQL, use [this command](#test-plsql-in-code-mode).
+- External tables, database links and `&variables` are refused too.
+- Lines for SQLcl, such as `SET` and `PROMPT`, are left out, and the report says so. Save files as UTF-8.
+- It is stopped after 120 seconds. Then look in the database which tables exist.
 
 ### Example: a database helper
 

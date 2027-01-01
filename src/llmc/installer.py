@@ -57,6 +57,7 @@ AGENTS: dict[str, tuple[str, ...]] = {
     "release": ("skills/release/SKILL.md", "skills/flexdeploy/SKILL.md", GIT, WEB),
     "reviewer": (),
     "servicenow": ("skills/servicenow/SKILL.md", WEB),
+    "table-maker": ("tools/sql_script_tool.py", "tools/plsql_check.py", "tools/plsql_test_tool.py"),
     "travel": ("skills/travel/SKILL.md", WEB),
 }
 
@@ -103,6 +104,14 @@ command = [{python}, {file}, 'C:\\PATH\\TO\\sqlcl\\bin\\sql.exe', 'DEVELOPMENT_C
 [tools.plsql_test.parameters]
 file = "Test script, relative to the working folder, such as tests/test_order_api.sql"
 """,
+    "tools.sql_script": """[tools.sql_script]
+description = "Run a SQL script that creates tables, exactly as it is in the file, in the development database. Returns the RESULT line and the state of every statement."
+command = [{python}, {file}, 'C:\\PATH\\TO\\sqlcl\\bin\\sql.exe', 'DEVELOPMENT_CONNECTION']
+show = "file"
+
+[tools.sql_script.parameters]
+file = "SQL script, relative to the working folder, such as sql/create_customers.sql"
+""",
     "tools.compare_emails": """[tools.compare_emails]
 description = "Compare the emails in a source CSV file with a target CSV file. Returns YES or NO for each source email."
 command = [{python}, {file}]
@@ -115,7 +124,7 @@ target = "Target CSV file, such as target.csv"
 }  # fmt: skip
 SCRIPTS = {"mcp.web": WEB, "mcp.git": GIT, "mcp.outlook": OUTLOOK, "tools.compare_emails": "tools/compare_emails_tool.py",
            "tools.apex_validate": "tools/apex_validate_tool.py", "tools.plsql_test": "tools/plsql_test_tool.py",
-           "tools.apex_theme": "tools/apex_theme_tool.py"}  # fmt: skip
+           "tools.apex_theme": "tools/apex_theme_tool.py", "tools.sql_script": "tools/sql_script_tool.py"}  # fmt: skip
 OPTIONS = {"outlook-writer": ("--drafts",), "outlook-sender": ("--drafts",),
            "outlook-calendar": ("--calendar", "--book"), "briefing": ("--calendar",)}  # fmt: skip
 HINTS = {

@@ -698,7 +698,8 @@ class Assistant:
                         return
                 spec["command"][at] = part
             elif part == "DEVELOPMENT_CONNECTION":
-                self.say("The tests change data and roll it back. Use a development database, never production.")
+                what = "Creating tables cannot be rolled back." if name == "sql_script" else "The tests change data and roll it back."
+                self.say(f"{what} Use a development database, never production.")
                 while not re.fullmatch(r"[\w.-]+", part := input("  Name of the development connection in SQLcl (Enter to skip): ").strip()):
                     if not part:
                         return

@@ -269,7 +269,7 @@ def example_tools(tmp_path, script="compare_emails_tool.py", sql=None):
     """Set up the example tools the way the README says."""
     text = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
     blocks = []
-    for name in ("compare_emails", "apex_validate", "apex_theme", "plsql_test"):
+    for name in ("compare_emails", "apex_validate", "apex_theme", "plsql_test", "sql_script"):
         start = text.index(f"[tools.{name}]")
         blocks.append(text[start : text.index("```", start)])
     block = "\n".join(blocks)
@@ -291,7 +291,7 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
             f.write("\n" + text[start : text.index("```", start)])
     shutil.copytree(EXAMPLES / "agents", tmp_path / ".llmc" / "agents")
     found, warnings = agents.discover()
-    names = {"reviewer", "fixer", "documents", "email-reader", "email-checker", "email-compare", "apex", "apex-theme", "plsql-tester", "browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "database", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"}
+    names = {"reviewer", "fixer", "documents", "email-reader", "email-checker", "email-compare", "apex", "apex-theme", "plsql-tester", "table-maker", "browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "database", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"}
     assert set(found) == names and warnings == []
     skill = {"s": skills.Skill("s", "d", "b", work, "user")}
     # Their tools come from servers that are not running here; their own tests check them.
@@ -1001,3 +1001,144 @@ def test_ask_can_be_continued_only_by_a_person(llm, monkeypatch, person):  # noq
         assert chat.messages[-1]["content"] == coding.PAUSED
     else:
         assert "stopped after 2 rounds" in err and "--resume" not in err and not chat.messages
+
+
+# --- the tool that runs SQL scripts as they are ---------------------------------
+
+# Plays Oracle: runs the texts of the block in order, and fails at a statement with the word BAD.
+FAKE_DDL = r"""
+import pathlib, re, sys
+text = sys.stdin.read()
+here = pathlib.Path(__file__).parent
+(here / "sent.sql").write_text(text)
+assert text.isascii() and sys.argv[1:] == ["-R", "3", "-S", "/nolog"]
+mode = (here / "mode").read_text() if (here / "mode").exists() else ""
+if mode == "login":
+    sys.exit("ORA-01017: invalid username")
+token, ran = re.search(r"RUN-\w+", text)[0], []
+for n, body in re.findall(r"  n := (\d+);\n(.*?)  execute immediate c;", text, re.S):
+    full = ""
+    for new, uni, normal in re.findall(r"^  l\((?:(chr\(10\))|unistr\('((?:[^']|'')*)'\)|'((?:[^']|'')*)')\);$", body, re.M):
+        part = re.sub(r"\\([0-9A-F]{4})", lambda m: chr(int(m[1], 16)), uni) if uni else normal
+        full += "\n" if new else part.replace("''", "'")
+    if "BAD" in full:
+        print(f"{token}|{n}|ORA-00955: name is already\nused by an existing object")
+        break
+    ran.append(full)
+    print(f"SQL> {token}|{n}|ok")
+(here / "ran.txt").write_text("\n=====\n".join(ran), "utf-8")
+if mode != "cut":
+    print(re.search(r"END-\w+", text)[0])
+"""
+DDL = """set define off
+-- Customers; and their orders
+create table customers (
+  id    number primary key,
+  name  varchar2(50) default 'it''s; new' not null -- a; b
+);
+/
+CREATE UNIQUE INDEX "drop; x" ON customers (name);
+
+comment on table customers is q'[R&D; M\u00fcller @home]';
+alter table customers add constraint f foreign key (id) references other on delete set null;
+"""
+
+
+@pytest.fixture
+def ddl(tmp_path, work):  # noqa: F811
+    (tmp_path / "sql.py").write_text(FAKE_DDL)
+    example_tools(tmp_path, sql=tmp_path / "sql.py")
+    tool = tools.Toolbox(config.load(), {}).tools["sql_script"]
+
+    def go(script):
+        (work / "t.sql").write_text(script, "utf-8")
+        return tool.run(file="t.sql")
+
+    go.tool, go.folder = tool, tmp_path
+    return go
+
+
+def test_sql_script_runs_what_is_in_the_file(ddl):
+    out = ddl(DDL).splitlines()
+    assert out[0] == "RESULT: all 4 statements ran" and out[1] == "1. done: line 3, create table customers ("
+    assert out[-1].endswith("set define off")
+    ran = (ddl.folder / "ran.txt").read_text("utf-8").split("\n=====\n")
+    assert [r.strip() for r in ran] == [
+        DDL[DDL.index("create table") : DDL.index(";\n/")], 'CREATE UNIQUE INDEX "drop; x" ON customers (name)',
+        "comment on table customers is q'[R&D; M\u00fcller @home]'", DDL[DDL.index("alter") :].strip()[:-1],
+    ]  # fmt: skip
+    assert "connect -name dev_llm\n" in (ddl.folder / "sent.sql").read_text()
+
+
+def test_sql_script_reports_an_error(ddl):
+    with pytest.raises(tools.ToolError) as e:
+        ddl("create table a (x int);\ncreate table BAD (x int);\ncreate table c (x int);")
+    text = str(e.value)
+    assert "stopped at statement 2 of 3" in text and "1. done" in text and "3. not run" in text
+    assert "2. FAILED: line 2, create table BAD (x int)\n   ORA-00955: name is already used by an existing object" in text
+
+
+@pytest.mark.parametrize("mode", ["login", "cut"])
+def test_sql_script_never_calls_an_unfinished_run_good(ddl, mode):
+    (ddl.folder / "mode").write_text(mode)
+    with pytest.raises(tools.ToolError, match="NOT FINISHED") as e:
+        ddl("create table a (x int);")
+    assert "RESULT" not in str(e.value) and ("ORA-01017" in str(e.value)) == (mode == "login")
+
+
+@pytest.mark.parametrize("bad,problem", [
+    ("drop table t;", "drop table t"),
+    ("insert into t values (1);", "but not: insert"),
+    ("grant dba to x;", "but not: grant"),
+    ("create or replace view v as select 1 from dual;", "but not"),
+    ("create trigger t before insert on a begin null; end;\n/", "but not"),
+    ("create/**/user x identified by y;", "but not"),
+    ("begin execute immediate 'drop table t'; end;\n/", "but not"),
+    ("set role dba;", "but not: set role"),
+    ("host whoami", "semicolon"),
+    ("@other.sql", "semicolon"),
+    ("prompt x\n!whoami;", "but not"),
+    ("alter table t drop column x;", "but not"),
+    ("alter table t add (x int) drop column y;", "drop"),
+    ("alter table t add (x int) set /* */ unused (y);", "unused"),
+    ("create table t (x int) organization external (location ('x'));", "external"),
+    ("create table t as select * from u@prod;", "'@'"),
+    ("create table &name (x int);", "Replace the variable"),
+    ("create table t (x varchar2(9) default 'a);", "a quote"),
+    ("create table t (x int) /* open;", "not closed"),
+    ("create table t (x int)", "semicolon"),
+    ("create table t (x\u202eint);", "invisible"),
+    ("-- nothing\n", "no statements"),
+])  # fmt: skip
+def test_sql_script_refuses_all_of_it(ddl, bad, problem):
+    with pytest.raises(tools.ToolError, match=problem):
+        ddl("create table ok (x int);\n" * (problem != "no statements") + bad)
+    assert not (ddl.folder / "sent.sql").exists()
+
+
+def test_sql_script_stays_in_the_folder(ddl, tmp_path):
+    (tmp_path / "out.sql").write_text("create table a (x int);")
+    for name in ("../out.sql", str(tmp_path / "out.sql")):
+        with pytest.raises(tools.ToolError, match="outside"):
+            ddl.tool.review(file=name)
+        with pytest.raises(tools.ToolError, match="outside"):
+            ddl.tool.run(file=name)
+
+
+def test_the_approval_shows_the_file(ddl, work):  # noqa: F811
+    assert ddl.tool.repeatable is False
+    (work / "t.sql").write_text(DDL, "utf-8")
+    assert DDL.strip() in ddl.tool.review(file="t.sql")
+    (work / "t.sql").write_text("create table other (x int);")
+    with pytest.raises(tools.ToolError, match="changed after"):
+        ddl.tool.run(file="t.sql")
+    assert not (ddl.folder / "sent.sql").exists()
+    ddl.tool.review(file="t.sql")
+    assert "all 1 statements" in ddl.tool.run(file="t.sql")
+
+
+def test_show_must_name_a_parameter(tmp_path):
+    (tmp_path / ".llmc").mkdir(exist_ok=True)
+    (tmp_path / ".llmc" / "config.toml").write_text('[tools.x]\ndescription = "d"\ncommand = ["x"]\nshow = "file"\n')
+    with pytest.raises(config.ConfigError, match="show must be the name"):
+        config.load()

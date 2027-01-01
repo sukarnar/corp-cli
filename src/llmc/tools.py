@@ -920,8 +920,13 @@ class Toolbox:
 
     def _custom(self, name: str, spec: dict) -> Tool:
         argv = [os.path.expandvars(part) for part in spec["command"]]
+        show = spec.get("show")  # the parameter that names a file the user should read first
+        approved: dict[Path, bytes] = {}
 
         def run(**args) -> str:
+            path = self._path(args[show]) if show else None
+            if path in approved and approved.pop(path) != path.read_bytes():
+                raise ToolError(f"{args[show]} was changed after the user had read it, so it was not used")
             # Arguments travel as JSON on stdin, so they can never become shell syntax.
             code, output = self._process(argv, json.dumps(args).encode())
             if code:
@@ -931,7 +936,14 @@ class Toolbox:
         def review(**args) -> str | None:
             if not spec["ask"]:
                 return None
-            return f"Run {subprocess.list2cmdline(argv)}\nwith {json.dumps(args, indent=2)}"
+            text = f"Run {subprocess.list2cmdline(argv)}\nwith {json.dumps(args, indent=2)}"
+            if show:
+                path = self._path(args[show])
+                content = self._text(path).replace("\r\n", "\n")
+                approved[path] = path.read_bytes()
+                text += f"\n\n{args[show]}:\n\n{content}"
+            return text
 
         params = {k: (str, d) for k, d in spec["parameters"].items()}
-        return Tool(name, spec["description"], params, tuple(params), run, review)
+        # "Always allow" would let files through that nobody has read.
+        return Tool(name, spec["description"], params, tuple(params), run, review, not show)
