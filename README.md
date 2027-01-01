@@ -873,12 +873,41 @@ Choose **Code**, then **Test command**, and enter this in one line, with your pa
 python $HOME\.llmc\tools\plsql_check.py C:\sqlcl\bin\sql.exe dev_test src
 ```
 
-- **Use a schema of your own, never a shared one.** Compiling replaces the code there for everybody. **Undo** brings back your file, but not the code in the database: run the command again after it.
+- **Use a schema of your own, never a shared one.** Compiling replaces the code there for everybody. **Undo** brings back your file, but not the code in the database: run the command again after it, or restore a [safety copy](#safety-copies-of-plsql).
 - **It runs without asking, and so does the PL/SQL that the model wrote.** The rollback after each test does not cover a `COMMIT` or `EXECUTE IMMEDIATE` in that code. Give the account only the rights it needs.
 - `src` is a folder. Of a folder, files that end with `.pks`, `.pkb`, `.pkg`, `.pck`, `.pls`, `.plb`, `.prc`, `.fnc`, `.trg`, `.tps`, `.tpb` or `.typ` count. You can also name files and patterns, such as `order_api.pks order_api.pkb` or `"packages/*.sql"`. Name only what you work on: all of it is compiled each time.
 - Files may hold only `CREATE OR REPLACE` of packages, types, procedures, functions and triggers, each followed by a line with `/`. Anything else, such as `DROP`, `ALTER` or `GRANT`, stops it before it connects. Create tables yourself.
 - Save files as UTF-8. If there are no tests yet, the result is a failure, so ask for the tests first.
 - Paths with spaces need quotes, and then an `&` in front if the program itself has some: `& "C:\Program Files\Python\python.exe" ...`
+
+#### Safety copies of PL/SQL
+
+Before `plsql_check.py` compiles, it reads the current code from the database and saves what it is about to replace. If it cannot do that, it compiles nothing. The copies are in `~/.llmc/plsql-copies`, one dated folder for each run that replaced something.
+
+**It stops if somebody else changed the code.** It remembers what it left in the database. If a package is different the next time, it saves that version, compiles nothing and says which package it is. Compare the copy with your file and take over what is missing. If the version in the database may be replaced, run your test command once in a terminal with `--accept`, in the project folder:
+
+```powershell
+python $HOME\.llmc\tools\plsql_check.py --accept C:\sqlcl\bin\sql.exe dev_test src
+```
+
+This compiles nothing. It only says that the next run may replace the code. Do not put `--accept` into the test command itself: no test would ever run.
+
+**To go back,** list the copies, then restore one, or one file of it:
+
+```powershell
+python $HOME\.llmc\tools\plsql_check.py --copies dev_test
+```
+
+```powershell
+python $HOME\.llmc\tools\plsql_check.py --restore C:\sqlcl\bin\sql.exe dev_test 2026-12-31_205012
+```
+
+- Restoring saves the current code first, so you can take it back too. It does not change the files of your project.
+- **The first time, it cannot know** whether the database has a newer version than your file. It saves the copy, compiles, and prints a `NOTE`. Check that copy.
+- It notices only changes since its last run on this computer. Two people who compile into the same schema at the same moment can still overwrite each other.
+- Of another schema, it can save only what the account may read. It says so if it finds nothing there.
+- Only the source is saved, not grants, synonyms or table data. What the PL/SQL itself changed in tables does not come back.
+- The copies are not encrypted, and are never deleted. Delete old folders yourself.
 
 ### Example: a database helper
 

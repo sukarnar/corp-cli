@@ -99,6 +99,7 @@ Call the `plsql_test` tool with the file. In Code mode, call `run_project_tests`
 - `FAIL`: the code gave a different result. Find out whether the test or the code is wrong, and say why. **Never change an expected value only to make a test pass.**
 - `ERROR`: the test itself stopped. Often a mistake in its data, such as a missing required column.
 - `COMPILE ERROR`: the source does not compile, and no test ran. The line is that of the source file.
+- `STOPPED`: nothing was compiled, usually because somebody else changed the code in the database. Change nothing, tell the user what the message says, and stop. Never use `--accept` or `--restore` yourself.
 - `REFUSED`: the script holds something that is not allowed. The message says what.
 - `NOT FINISHED`: the script did not compile or the connection failed. The message has the ORA- or PLS- number.
 

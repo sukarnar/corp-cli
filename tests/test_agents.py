@@ -1,5 +1,6 @@
 """Named agents: what they add, and what they must not be able to do."""
 
+import json
 import re
 import shutil
 import subprocess
@@ -671,17 +672,41 @@ def test_plsql_tool_allows_harmless_text(plsql):
 # --- the test command for PL/SQL ---
 
 # Answers like SQLcl: scripted errors of units, then what put_line would print in a test.
+# db.json is the source in its database. It breaks long lines, as SQLcl may.
 FAKE_CHECK = r"""
-import pathlib, re, sys
+import json, pathlib, re, sys
 here = pathlib.Path(__file__).parent
 text = sys.stdin.read()
 with open(here / "sent.sql", "a") as f:
     f.write(text + "=====\n")
+db = here / "db.json"
+code = json.loads(db.read_text()) if db.exists() else {}
+def plain(s):
+    return re.sub(r"\\([0-9A-F]{4})", lambda m: chr(int(m[1], 16)), s)
+for made in re.findall(r"createtemporary\(c, true\);\n(.*?)  execute immediate c;", text, re.S):
+    full = ""
+    for new, coded, uni, normal in re.findall(r"^  l\((?:(chr\(10\))|(unistr\()'((?:[^']|'')*)'\)|'((?:[^']|'')*)')\);$", made, re.M):
+        full += "\n" if new else plain(uni.replace("''", "'")) if coded else normal.replace("''", "'")
+    head = re.match(r"create\s+or\s+replace\s+((?:package|type)(?:\s+body)?|procedure)\s+(?:\w+\.)?(\w+)", full, re.I)
+    code[" ".join(head[1].upper().split()) + " " + head[2].upper()] = full[head.start(1):]
+    db.write_text(json.dumps(code))
 if token := re.search(r"UNIT-\w+", text):
     for line in (here / "errors.txt").read_text().splitlines():
         if line == "stop":
             sys.exit("ORA-01017: invalid username")
         print("SQL> " + token[0] + "|" + line)
+if token := re.search(r"COPY-\w+", text):
+    def say(key, value):
+        record = token[0] + "|" + key + "|" + value + "|"
+        print("\n".join([record[:40], *(record[i:i + 70] for i in range(40, len(record), 70))]))
+    say("schema", "DEV")
+    for number, name, kind in re.findall(r"^  source\((\d+), .*, '(\w+)', '([A-Z ]+)'\);$", text, re.M):
+        source = code.get(kind + " " + name, "")
+        units = memoryview(source.encode("utf-16-le", "surrogatepass")).cast("H")
+        source = "".join(chr(u) if 32 < u < 127 and chr(u) not in "\\|" else "\\%04X" % u for u in units)
+        for i in range(0, len(source), 900):
+            say(number, source[i:i + 900])
+        say("length" + number, str(code.get("length", len(source))))
 for found in re.finditer(r"put_line\('([^'|]*)'\)", text):
     print(found[1])
 """
@@ -694,6 +719,7 @@ def checker(tmp_path, work, monkeypatch, capsys):  # noqa: F811
     monkeypatch.syspath_prepend(str(EXAMPLES / "tools"))
     import plsql_check
 
+    monkeypatch.setattr(plsql_check, "COPIES", tmp_path / "copies")
     (tmp_path / "sql.py").write_text(FAKE_CHECK)
     (work / "src").mkdir()
     (work / "tests").mkdir()
@@ -708,7 +734,26 @@ def checker(tmp_path, work, monkeypatch, capsys):  # noqa: F811
         good = plsql_check.check([sys.executable, str(tmp_path / "sql.py")], "dev_test", list(names), work)
         return good, capsys.readouterr().out
 
-    run.sent = lambda: sent.read_text().split("=====\n") if sent.exists() else []
+    def database(change=None):
+        """What is in the database; with a change, somebody else made it."""
+        db = tmp_path / "db.json"
+        code = json.loads(db.read_text()) if db.exists() else {}
+        if change:
+            db.write_text(json.dumps(code | change))
+        return code
+
+    def call(name, *args):
+        try:
+            result = getattr(plsql_check, name)(*args)
+        except SystemExit as e:
+            result = str(e)
+        return result, capsys.readouterr().out
+
+    all_sent = lambda: sent.read_text().split("=====\n") if sent.exists() else []  # noqa: E731
+    run.sent = lambda: [s for s in all_sent() if "UNIT-" in s or "COPY-" not in s]  # without the first look
+    run.all_sent, run.database, run.call = all_sent, database, call
+    run.sqlcl = [sys.executable, str(tmp_path / "sql.py")]
+    run.copies = lambda: sorted(p for p in (tmp_path / "copies" / "db-dev_test").glob("2*"))
     run.module = plsql_check
     return run
 
@@ -757,7 +802,7 @@ def test_plsql_check_refuses(checker, work, text):  # noqa: F811
     (work / "src" / "x.pks").write_text(text)
     with pytest.raises(SystemExit, match="only CREATE OR REPLACE"):
         checker()
-    assert checker.sent() == []
+    assert checker.all_sent() == []
 
 
 def test_plsql_check_text_cannot_leave_its_literal(checker, work):  # noqa: F811
@@ -782,8 +827,101 @@ def test_plsql_check_sources(checker, work, tmp_path):  # noqa: F811
     assert checker(names=["src/order_api.*"])[0]
 
 
+OLD = "package body order_api as\n  -- an old one | with 'quotes', a \\ and \u00fc\U0001f600\n\tx  number;  \r\n" + "-- long\n" * 300 + "end;\n"
+
+
+def test_plsql_copy_before_compiling(checker, work):  # noqa: F811
+    assert checker()[0] and checker.copies() == []  # nothing was there, so nothing is lost
+    assert checker()[0] and checker.copies() == []  # the same again
+    path = work / "src" / "order_api.pkb"
+    path.write_text(BODY.replace("return p", "return 2 + p"), "utf-8")
+    good, out = checker()
+    assert good and "Saved what this replaces in the database: package body ORDER_API, in ~/.llmc/plsql-copies/db-dev_test/2" in out
+    assert "NOTE" not in out  # it is what this command compiled before
+    (copy,) = checker.copies()
+    assert [p.name for p in copy.iterdir()] == ["DEV.ORDER_API.pkb"]
+    text = (copy / "DEV.ORDER_API.pkb").read_text("utf-8")
+    assert text.startswith("create or replace package body order_api as\n") and "return p * 'x\u00fc\\'" in text and text.endswith("\n/\n")
+
+
+def test_plsql_first_copy_and_restore(checker, work):  # noqa: F811
+    checker.database({"PACKAGE BODY ORDER_API": OLD})
+    old = OLD
+    good, out = checker()
+    assert good and "NOTE: package body ORDER_API was never compiled from here before" in out
+    assert checker.database()["PACKAGE BODY ORDER_API"] != old
+    (copy,) = checker.copies()
+    assert checker.call("list_copies", "dev_test")[1] == f"{copy.name}  DEV.ORDER_API.pkb\n"
+    done, out = checker.call("restore", checker.sqlcl, "dev_test", copy.name)
+    assert done is True and "Restored in the database: package body ORDER_API" in out
+    back = checker.database()["PACKAGE BODY ORDER_API"]
+    assert back.encode("utf-16", "surrogatepass").decode("utf-16").rstrip() == old.rstrip()
+    assert len(checker.copies()) == 2  # a restore can be taken back too
+    assert checker()[0]  # and is no change by somebody else
+    done, _ = checker.call("restore", checker.sqlcl, "dev_test", f"{copy.name}/DEV.ORDER_API.pkb")
+    assert done is True
+    for name, says in (("../x", "no copy"), (copy.name + "/../known.json", "no file"), ("db", "no copy"), (".", "no copy")):
+        assert says in checker.call("restore", checker.sqlcl, "dev_test", name)[0]
+
+
+def test_plsql_stops_if_somebody_changed_it(checker, work):  # noqa: F811
+    checker()
+    theirs = "package body order_api as -- theirs\nend;\n"
+    checker.database({"PACKAGE BODY ORDER_API": theirs})
+    for _ in range(2):  # trying again does not help, and makes no second copy
+        with pytest.raises(SystemExit, match="(?s)nothing was compiled: package body ORDER_API in the database.*--accept"):
+            checker()
+        assert checker.sent() == [""] and checker.database()["PACKAGE BODY ORDER_API"] == theirs
+    (copy,) = checker.copies()
+    assert "theirs" in (copy / "DEV.ORDER_API.pkb").read_text("utf-8")
+    assert "Accepted" in checker.call("accept", checker.sqlcl, "dev_test", checker.module.load(["src"], work))[1]
+    assert checker.database()["PACKAGE BODY ORDER_API"] == theirs  # accepting compiles nothing
+    assert checker()[0] and checker()[0]
+
+
+def test_plsql_takes_over_their_change(checker, work):  # noqa: F811
+    checker()
+    new = BODY.replace("return p", "return 3 + p")
+    checker.database({"PACKAGE BODY ORDER_API": "PACKAGE   BODY dev.order_api" + new.split("order_api", 1)[1].split("\n/")[0] + "   \n"})
+    (work / "src" / "order_api.pkb").write_text(new, "utf-8")
+    assert checker()[0]  # the file is the same now
+
+
+def test_plsql_stopped_compile_is_not_somebody_else(checker, work):  # noqa: F811
+    checker()
+    (work / "src" / "order_api.pkb").write_text(BODY.replace("return p", "return 4 + p"), "utf-8")
+    assert not checker("stop")[0]
+    (work / "src" / "order_api.pkb").write_text(BODY, "utf-8")
+    assert checker()[0]
+
+
+def test_plsql_says_if_reading_back_differs(checker, tmp_path):
+    assert "reads back" not in checker()[1]
+    fake = tmp_path / "sql.py"
+    fake.write_text(fake.read_text().replace('= full[head.start(1):]', '= full[head.start(1):].replace("\\xfc", "?")'))
+    good, out = checker()
+    assert good and "package body ORDER_API reads back from the database differently" in out
+
+
+@pytest.mark.parametrize("length,says", [(-1, "may not read"), (5, "completely")])
+def test_plsql_no_copy_no_compile(checker, length, says):
+    checker.database({"PACKAGE BODY ORDER_API": OLD, "length": length})
+    with pytest.raises(SystemExit, match=says):
+        checker()
+    assert checker.sent() == [""]
+
+
+def test_plsql_copy_that_cannot_be_written(checker, tmp_path):
+    checker.database({"PACKAGE BODY ORDER_API": OLD})
+    (tmp_path / "copies").write_text("a file")
+    with pytest.raises(OSError):
+        checker()
+    assert checker.sent() == [""]
+
+
 def test_plsql_check_command_line(work):  # noqa: F811
-    for more in ([], ["sql", "a b", "src"], ["sql", "dev", "nothing"]):
+    for more in ([], ["sql", "a b", "src"], ["sql", "dev", "nothing"], ["--copies"], ["--restore", "sql", "dev"], ["--what", "sql", "dev", "src"],
+                 ["--restore", "sql", "dev", "none"], ["--accept", "sql", "dev", "nothing"]):
         done = subprocess.run([sys.executable, EXAMPLES / "tools" / "plsql_check.py", *more], cwd=work, capture_output=True)
         assert done.returncode == 1 and done.stderr
 
