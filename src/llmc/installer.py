@@ -27,6 +27,7 @@ WEB, GIT, OUTLOOK = "mcp/browser_server.py", "mcp/git_server.py", "mcp/outlook_s
 PLSQL_EVALS = tuple(
     f"skills/plsql-tests/evals/{name}" for name in ("evals.json", "files/shipping_api.sql", "files/audit_api.sql")
 )
+PDR_EVALS = tuple(f"skills/pdr/evals/{name}" for name in ("evals.json", "files/goals.md", "files/notes.md"))
 
 # What each agent needs besides its own file.
 AGENTS: dict[str, tuple[str, ...]] = {
@@ -54,6 +55,7 @@ AGENTS: dict[str, tuple[str, ...]] = {
     "outlook-calendar": (OUTLOOK,),
     "outlook-sender": (OUTLOOK,),
     "outlook-writer": (OUTLOOK,),
+    "pdr": ("skills/pdr/SKILL.md", *PDR_EVALS),
     "plsql-tester": ("skills/plsql-tests/SKILL.md", *PLSQL_EVALS, "tools/plsql_test_tool.py", "tools/plsql_check.py"),
     "release": ("skills/release/SKILL.md", "skills/flexdeploy/SKILL.md", GIT, WEB),
     "reviewer": (),
@@ -132,10 +134,11 @@ HINTS = {
     "apex": "Copy Oracle's APEXlang skills into {skills}. The README says how.",
     "briefing": 'Try it once, then schedule it: python "{home}briefing/briefing.py" --schedule 08:30 13:00',
     "documents": "Add a line such as  folder: C:\\work\\contracts  below description: in {home}agents/documents.md",
+    "pdr": "Add a line such as  folder: C:\\work\\pdr  below description: in {home}agents/pdr.md, for the folder with your notes",
     "outlook-sender": 'It cannot send yet. Only if you want that, add "--send" at the end of command in [mcp.outlook]',
 }
 
-SETTINGS = ("Our database", "Our company", "The traveler")  # sections of skills that the user fills in
+SETTINGS = ("Our database", "Our company", "The traveler", "My PDR")  # sections of skills that the user fills in
 
 
 @dataclass

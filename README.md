@@ -701,7 +701,7 @@ Ready-made agents are in [examples/agents](examples/agents). Install one with a 
 - `apex` changes Oracle APEX applications written in APEXlang. It needs [some setup](#example-oracle-apex-with-apexlang).
 - `apex-theme` prepares the move of an older APEX application to Universal Theme and [checks the result](#example-move-an-apex-application-to-universal-theme).
 - `email-compare` does the same check with your own Python function, which is more reliable. It needs the [`compare_emails` tool](#example-use-your-own-python-function).
-- `database`, `documents`, `browser`, `servicenow`, `flexdeploy`, `travel`, `git`, `release`, `outlook`, `briefing`, `plsql-tester` and `table-maker` have their own examples below.
+- `database`, `documents`, `browser`, `servicenow`, `flexdeploy`, `travel`, `git`, `release`, `outlook`, `briefing`, `pdr`, `plsql-tester` and `table-maker` have their own examples below.
 
 - An agent can use only the tools it lists, and turns them on without `--tools`. Without a `tools` line it can only read. An empty `tools:` means none.
 - Tools that change or run something still ask for approval, and tools disabled by IT stay disabled. An agent file cannot change that.
@@ -1185,6 +1185,27 @@ command = ["python", '%USERPROFILE%\.llmc\browser\browser_server.py', "--allow",
 - Kayak sells nothing itself. For an offer there, the agent gives you the seller and the details.
 - Do not write card or passport numbers in the chat. They would go to your LLM server and into the saved chat.
 - Prices change quickly. Only the total on the payment page counts.
+
+### Example: compile your PDR
+
+The [pdr agent](examples/agents/pdr.md) helps you write your own performance and development review. It collects evidence from your notes and files, matches it to your goals, asks about the gaps and writes a draft. The steps, the layout and the rules for writing are in a [skill](examples/skills/pdr/SKILL.md). Check first that your company allows this: what it reads goes to your LLM server and into the saved chat.
+
+**1. Install it:**
+
+```powershell
+llmc add pdr
+```
+
+**2. Collect your files in one folder:** your goals, your notes, last year's PDR and your company's form, as Word, Excel, PDF or text. Name the folder in `~/.llmc/agents/pdr.md`, below `description:`, such as `folder: C:\work\pdr`.
+
+**3. Edit the first section** of `~/.llmc/skills/pdr/SKILL.md`: your role, the review period, and the headings, length limits and rating scale of your company.
+
+**4. Use it in a chat,** `llmc chat --agent pdr` or the GUI: "Compile my PDR for 2026." It shows a table of evidence first, then asks up to five questions. After you agree with the draft, it can save it as a Word file.
+
+- **Check every sentence before you submit it.** What the agent does not know should say TO FILL IN, but a model can still misread a note or overstate a result.
+- It does not choose a rating. It lists the facts for each level, and you decide.
+- **Use it during the year too:** "Note for my PDR: I finished the import, it now takes 20 minutes instead of 3 hours" adds a line to `pdr-notes.md`. These notes improve the next PDR more than anything else.
+- To let it look in your emails, set up [Outlook](#example-read-outlook-emails-and-calendars) and add `outlook_search, outlook_read` to the agent's `tools:` line. For your commits, add `git_log` in the same way.
 
 ### Example: prepare a release
 

@@ -140,6 +140,15 @@ Choose **Code**, and **Change folder** to your project.
 | [docs-question](docs-question.md) | `documents` | Ask your documents |
 | [docs-overview](docs-overview.md) | `documents` | Compare several documents |
 
+## Your PDR
+
+`llmc add pdr`, with a `folder:` line for your notes
+
+| Template | Mode or agent | For |
+|---|---|---|
+| [pdr-compile](pdr-compile.md) | `pdr` | Compile your performance and development review |
+| [pdr-note](pdr-note.md) | `pdr` | Note an achievement during the year |
+
 ## Outlook
 
 `llmc add outlook`, `outlook-writer`, `outlook-calendar`, `outlook-sender`

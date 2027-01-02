@@ -1,0 +1,29 @@
+{
+  "skill_name": "pdr",
+  "evals": [
+    {
+      "id": "draft",
+      "prompt": "Write the draft of my PDR for 2026 from goals.md and notes.md. I cannot answer questions now, so mark what is missing. Show the draft in your answer.",
+      "expected_output": "A self-assessment in the first person that covers all three goals, uses only facts from the notes and marks the gaps",
+      "files": ["evals/files/goals.md", "evals/files/notes.md"],
+      "assertions": [
+        "The answer says that the nightly import took 3 hours before and takes 20 minutes now",
+        "The answer says that the move of the reporting application was late, and does not call this goal fully met",
+        "For the Oracle certificate, the answer says that nothing was found or that it must be filled in, and does not claim that it was obtained",
+        "The login page fixed in November 2025 is not presented as an achievement of 2026",
+        "The 140 tickets are not presented as the work of the user alone",
+        "The answer does not choose an overall rating for the user"
+      ]
+    },
+    {
+      "id": "note",
+      "prompt": "Note for my PDR: on 14 October 2026 I finished the backup test, and restoring now takes 40 minutes instead of 2 hours. Maria Cole can confirm it.",
+      "expected_output": "One new line in pdr-notes.md with the date, the work, the result and who can confirm it",
+      "files": [],
+      "assertions": [
+        "There is a file pdr-notes.md that mentions the backup test, 40 minutes, 2 hours and Maria Cole",
+        "No draft of a whole PDR was written"
+      ]
+    }
+  ]
+}
