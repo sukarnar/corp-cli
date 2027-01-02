@@ -1,6 +1,7 @@
 """The GUI server, driven over HTTP the way the page does it."""
 
 import base64
+import email
 import http.client
 import json
 import re
@@ -13,7 +14,7 @@ from test_llmc import PNG, Server as LlmServer
 from test_llmc import isolated, pki, serve  # noqa: F401 (fixtures)
 from test_tools import Scripted, add_skill, work  # noqa: F401
 
-from llmc import agents, cli, config, gui, skills, store
+from llmc import agents, cli, config, gui, manual, skills, store
 
 
 class Slow(Scripted):
@@ -472,6 +473,46 @@ def test_speech_on_another_server(start, serve):  # noqa: F811
     events = page.chat(text="Sum up", audio=[recording()])
     assert kinds(events) == ["user", "transcript", "text"]
     assert len(speech.seen) == 2 and len(page.llm.seen) == 1
+
+
+def test_documentation(start, monkeypatch, tmp_path):
+    page = start()
+    status, found = page.post("/api/manual", {})
+    names = [s["slug"] for s in found["sections"]]
+    assert status == 200 and {"install", "graphical-interface", "security-behaviour"} <= set(names)
+    assert len(names) == len(set(names))  # otherwise a link would lead to the wrong part
+    # Every link leads somewhere.
+    text = re.sub(r"(?ms)^ *```.*?^ *```|`[^`\n]+`(?!\])", "", manual.readme())
+    links = set(re.findall(r"\]\((?!https?:)([^)\s]+)\)", text))
+    assert len(links) > 50
+    for link in links:
+        if link.startswith("#"):
+            assert link[1:] in names, link
+        else:
+            status, other = page.post("/api/manual", {"page": link})
+            assert status == 200 and other["page"] == link and other["sections"], link
+    # Links are relative to their page.
+    status, other = page.post("/api/manual", {"page": "pdr.md", "from": "examples/agents"})
+    assert status == 200 and other["page"] == "examples/agents/pdr.md"
+    for bad in ("../pyproject.toml", "examples/../pyproject.toml", "examples/../../secret", "C:/Windows/win.ini", "/etc/passwd", "examples/none.md"):
+        for origin in ("", "examples/agents"):
+            assert page.post("/api/manual", {"page": bad, "from": origin})[0] == 502, bad
+    assert page.raw("POST", "/api/manual", {}, headers={}).status == 401
+    # An installed llmc has no README file, only the package metadata.
+    monkeypatch.setattr(manual, "__file__", str(tmp_path / "site" / "llmc" / "manual.py"))
+    monkeypatch.setattr(manual.metadata, "metadata", lambda name: email.message_from_string("Name: llmc\n\n# Title\n\n\u2192 text"))
+    assert page.post("/api/manual", {})[1]["sections"] == [{"level": 1, "title": "Title", "slug": "title", "text": "\u2192 text"}]
+
+
+def test_manual_ignores_headings_in_code():
+    found = manual.sections("# A\n```\n# no\n```\n## B `c`\n")
+    assert [(s["title"], s["slug"]) for s in found] == [("A", "a"), ("B c", "b-c")]
+
+
+def test_page_declares_every_name_once():
+    """A second "let x" at the top of app.js stops the whole page."""
+    names = re.findall(r"^(?:let|const|function|async function) (\w+)", (gui.WEB / "app.js").read_text("utf-8"), re.M)
+    assert len(names) > 100 and sorted(names) == sorted(set(names))
 
 
 def test_theme(start):

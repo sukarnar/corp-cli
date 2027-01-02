@@ -287,3 +287,32 @@ dialog.wide .buttons { display: flex; justify-content: flex-end; gap: 8px; margi
 #place-jump { margin-top: 10px; }
 #place-jump .folder { min-height: 28px; font-size: 13px; padding: 0 10px; }
 .moved { color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }
+
+#manual { width: min(1100px, 96vw); height: 90dvh; }
+#manual[open] { display: flex; flex-direction: column; gap: 10px; }
+.manual-top { display: flex; align-items: center; gap: 8px; }
+.manual-top h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#manual-search { min-width: 0; width: 240px; min-height: 34px; padding: 4px 10px; font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--field); }
+#manual-found:empty { display: none; }
+.manual-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 20px; border-top: 1px solid var(--line); }
+#manual-list { overflow-y: auto; padding: 8px 8px 8px 0; border-right: 1px solid var(--line); }
+#manual-list button { display: block; width: 100%; min-height: 28px; padding: 3px 8px; border-color: transparent; background: none; text-align: left; font-size: 13px; }
+#manual-list button:hover { background: var(--bubble); }
+#manual-list .level1, #manual-list .level2 { font-weight: 600; }
+#manual-list .level3 { padding-left: 20px; color: var(--soft); }
+#manual-list :is(.level4, .level5, .level6) { padding-left: 32px; color: var(--soft); }
+#manual-text { overflow-y: auto; padding: 8px 12px 40px 2px; }
+#manual-text section > * + * { margin-top: 10px; }
+#manual-text h3 { margin: 0; padding-top: 14px; outline: none; }
+#manual-text .level1 { font-size: 22px; }
+#manual-text .level2 { font-size: 19px; }
+#manual-text .level3 { font-size: 16px; }
+#manual-text :is(.level4, .level5, .level6) { font-size: 15px; }
+.inside { text-decoration: underline; cursor: pointer; }
+@media (max-width: 760px) {
+  .manual-top { flex-wrap: wrap; }
+  .manual-top h2 { flex-basis: 100%; }
+  #manual-search { flex: 1; }
+  .manual-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: 25% minmax(0, 1fr); gap: 8px; }
+  #manual-list { border-right: 0; border-bottom: 1px solid var(--line); }
+}

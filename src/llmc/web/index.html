@@ -62,6 +62,7 @@
     <button id="activity" type="button">Show activity</button>
     <button id="schedules" type="button">Schedules</button>
     <button id="settings" type="button">Settings</button>
+    <button id="manual-open" type="button">Documentation</button>
     <label for="theme">Theme</label>
     <select id="theme">
       <option value="">Like Windows</option>
@@ -128,6 +129,22 @@
   <h2 id="report-title">Connection</h2>
   <div id="report-body"></div>
   <form method="dialog"><button class="primary">Close</button></form>
+</dialog>
+
+<dialog id="manual" aria-labelledby="manual-title">
+  <div class="manual-top">
+    <h2 id="manual-title">Documentation</h2>
+    <label for="manual-search" class="hidden">Search in the documentation</label>
+    <input id="manual-search" type="search" placeholder="Search" autocomplete="off" maxlength="200" title="Shows the parts that contain all the words">
+    <button id="manual-back" type="button" hidden>Back</button>
+    <button id="manual-close" type="button" class="primary">Close</button>
+  </div>
+  <p class="help warning problem" id="manual-error" role="alert"></p>
+  <p class="help" id="manual-found" role="status"></p>
+  <div class="manual-body">
+    <nav id="manual-list" aria-label="Contents"></nav>
+    <div id="manual-text" class="reply" tabindex="0" role="region" aria-label="Text"></div>
+  </div>
 </dialog>
 
 <dialog id="review" class="wide" aria-labelledby="review-title">

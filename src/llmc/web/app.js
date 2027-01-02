@@ -51,15 +51,19 @@ const attempt = (action) => async (...args) => {
 
 // --- Markdown. Built from DOM nodes, never HTML strings: replies are untrusted. ---
 
+let localLink = null; // set while the documentation is drawn: its links may lead to other parts of it
+
 function inline(text) {
   const out = [];
-  const rule = /(`+)([\s\S]+?)\1|\*\*([\s\S]+?)\*\*|(?<![\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?!\w)|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  const plain = /(`+)([\s\S]+?)\1|\*\*([\s\S]+?)\*\*|(?<![\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?!\w)|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  const rule = localLink ? new RegExp(plain.source.replace("https?:\\/\\/", ""), "g") : plain;
   let at = 0;
   for (const m of text.matchAll(rule)) {
     out.push(text.slice(at, m.index));
     if (m[1]) out.push(el("code", { textContent: m[2] }));
     else if (m[3]) out.push(el("strong", {}, ...inline(m[3])));
     else if (m[4]) out.push(el("em", {}, ...inline(m[4])));
+    else if (!/^https?:/.test(m[6])) out.push(localLink(m[5], m[6]));
     // The full address is shown, so a link cannot disguise where it goes.
     else out.push(m[5] === m[6] ? "" : `${m[5]} `, el("a", { href: m[6], target: "_blank", rel: "noopener noreferrer", textContent: m[6] }));
     at = m.index + m[0].length;
@@ -2107,6 +2111,90 @@ function leaveTest() {
   showView("tests-view", `Tests of ${testing.agent}`);
 }
 
+// --- Documentation ---
+
+let manual = { page: null, sections: [] };
+let trail = []; // the pages to go back to, each with its place
+const manually = reporting("manual-error");
+const manualNode = (slug) => manual.sections.find((s) => s.slug === slug);
+
+function manualLink(text, target) {
+  // No href: in a new tab, the page would take the part after "#" for its key.
+  const node = el("a", { tabIndex: 0, role: "link", className: "inside" }, ...inline(text));
+  node.onclick = manually(() => (target.startsWith("#") ? goTo(target.slice(1)) : openPage(target)));
+  node.onkeydown = (e) => e.key === "Enter" && node.onclick();
+  return node;
+}
+
+function goTo(slug) {
+  const section = manualNode(slug);
+  if (!section) throw new Error("This part is not in the documentation.");
+  if (section.node.hidden) {
+    $("manual-search").value = "";
+    seekManual();
+  }
+  section.node.scrollIntoView();
+  section.node.querySelector("h3")?.focus({ preventScroll: true });
+}
+
+function drawManual(found) {
+  const page = { page: found.page, sections: found.sections };
+  localLink = manualLink;
+  try {
+    for (const s of page.sections) {
+      s.node = el("section", {}, ...(s.title ? [el("h3", { textContent: s.title, tabIndex: -1, className: `level${s.level}` })] : []), ...markdown(s.text));
+      s.link = el("button", { type: "button", textContent: s.title, className: `level${s.level}`, hidden: !s.title, onclick: manually(() => goTo(s.slug)) });
+      s.words = `${s.title}\n${s.text}`.toLowerCase();
+    }
+  } finally {
+    localLink = null;
+  }
+  manual = page;
+  $("manual-title").textContent = page.page || "Documentation";
+  $("manual-list").replaceChildren(...page.sections.map((s) => s.link));
+  $("manual-text").replaceChildren(...page.sections.map((s) => s.node));
+  $("manual-text").scrollTop = 0;
+  $("manual-back").hidden = !trail.length;
+  $("manual-search").value = "";
+  seekManual();
+}
+
+function seekManual() {
+  const words = $("manual-search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  let hits = 0;
+  for (const s of manual.sections) {
+    const hit = words.every((w) => s.words.includes(w));
+    s.node.hidden = !hit;
+    s.link.hidden = !hit || !s.title;
+    hits += hit;
+  }
+  $("manual-found").textContent = !words.length ? "" : hits ? `${hits} ${hits === 1 ? "part contains" : "parts contain"} this.` : "Nothing found. Try fewer or other words.";
+  if (words.length) $("manual-text").scrollTop = 0;
+}
+
+async function openPage(target) {
+  const found = await (await api("manual", { page: target, from: manual.page })).json();
+  trail.push({ ...manual, top: $("manual-text").scrollTop, search: $("manual-search").value });
+  drawManual(found);
+}
+
+function backPage() {
+  const { top, search, ...page } = trail.pop();
+  drawManual(page);
+  $("manual-search").value = search;
+  seekManual();
+  $("manual-text").scrollTop = top;
+}
+
+const openManual = attempt(async () => {
+  // Opened again, it is where you left it.
+  if (manual.page === null) drawManual(await (await api("manual", {})).json());
+  const top = manual.top || 0;
+  $("manual").showModal();
+  $("manual-text").scrollTop = top;
+  $("manual-search").focus();
+});
+
 const check = attempt(async () => {
   $("check").disabled = true;
   $("check").textContent = "Checking…";
@@ -2252,6 +2340,11 @@ $("schedules").onclick = openPlanner;
 $("agents").onclick = openCrew;
 $("settings").onclick = () => openSettings();
 $("move").onclick = openPlace;
+$("manual-open").onclick = openManual;
+$("manual-back").onclick = backPage;
+$("manual-close").onclick = () => $("manual").close();
+$("manual-text").onscroll = () => (manual.top = $("manual-text").scrollTop);
+$("manual-search").oninput = seekManual;
 let aboutFile = {};
 const aboutSize = () => {
   const size = $("about-text").value.length;

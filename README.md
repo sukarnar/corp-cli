@@ -280,6 +280,7 @@ Run it in the folder where the tools should work, with the options you want, suc
 - Formulas and symbols that the model writes as LaTeX, such as `$\rightarrow$`, are shown as plain characters (→). This also works in the terminal, but output sent to a file or program stays as the model wrote it. LaTeX that is too complicated for this, such as a matrix, stays as it is.
 - Click **Chats**, **Saved prompts** or **Skills** on the left to fold that part away, and again to open it. `llmc` remembers this for the next time.
 - **Theme** at the bottom left changes the colors: light, dark, sepia, midnight, forest or high contrast. **Like Windows** is light or dark as Windows is. `llmc` remembers your choice.
+- **Documentation** at the bottom left opens this text, with a search box and a list of its parts. It comes from your copy of `llmc`, so it fits your version and needs no internet.
 - Reloading the page keeps the conversation, unless a reply is being written: that reply is stopped.
 - **Agents** on the left [makes and changes agents](#make-and-change-agents-in-the-gui), and **Schedules** [runs them at fixed times](#run-an-agent-at-fixed-times).
 - **Settings** [changes the server, certificates, models and connections](#settings-in-the-gui).

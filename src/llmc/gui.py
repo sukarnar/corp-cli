@@ -22,7 +22,7 @@ from dataclasses import fields, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, activity, agent, agents, coding, context, doctor, documents, notes, office, project, skills as skill_files, store, symbols, usage, window
+from . import __version__, activity, agent, agents, coding, context, doctor, documents, manual, notes, office, project, skills as skill_files, store, symbols, usage, window
 from .client import Client
 from .config import Config
 from .editor import Editor, stamp
@@ -965,6 +965,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/export": session.export,
             "/api/regions": session.regions,
             "/api/theme": session.theme,
+            "/api/manual": manual.page,
             "/api/forget": session.forget,
             "/api/agent": session.editor.act,
             "/api/skill": session.skill_editor.act,
