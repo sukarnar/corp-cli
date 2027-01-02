@@ -291,7 +291,7 @@ def test_example_agents_are_valid(tmp_path, work):  # noqa: F811
             f.write("\n" + text[start : text.index("```", start)])
     shutil.copytree(EXAMPLES / "agents", tmp_path / ".llmc" / "agents")
     found, warnings = agents.discover()
-    names = {"reviewer", "fixer", "documents", "email-reader", "email-checker", "email-compare", "apex", "apex-theme", "plsql-tester", "table-maker", "browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "database", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"}
+    names = {"reviewer", "fixer", "documents", "email-reader", "email-checker", "email-compare", "apex", "apex-theme", "plsql-tester", "table-maker", "pdr", "browser", "git", "outlook", "servicenow", "flexdeploy", "travel", "database", "release", "briefing", "outlook-writer", "outlook-calendar", "outlook-sender"}
     assert set(found) == names and warnings == []
     skill = {"s": skills.Skill("s", "d", "b", work, "user")}
     # Their tools come from servers that are not running here; their own tests check them.
@@ -307,7 +307,7 @@ def test_example_skills_are_valid(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path.parent)  # not where someone may have skills of their own
     shutil.copytree(EXAMPLES / "skills", tmp_path / ".llmc" / "skills")
     found, warnings = skills.discover()
-    assert set(found) == {"plsql-tests", "apex-universal-theme-migration", "servicenow", "flexdeploy", "travel", "database", "release"} and warnings == []
+    assert set(found) == {"plsql-tests", "apex-universal-theme-migration", "servicenow", "flexdeploy", "travel", "database", "release", "pdr"} and warnings == []
 
 
 @pytest.mark.parametrize(

@@ -17,6 +17,8 @@ What is written here wins over the rest of this file. "(none)" means not filled 
 
 This is for the user's own PDR. Write in the first person, as the user. If they want to assess somebody else, say that this skill is not made for that.
 
+**The user cannot or does not want to answer questions?** Then do not ask: do all parts in one go, show the table and the draft together, and write TO FILL IN for what is missing.
+
 **Only to note an achievement?** Do part 5 and nothing else.
 
 ## 1. Settle the basics
@@ -94,4 +96,4 @@ Ask what to change. Save only when the user agrees: save_document with `pdr-PERI
 
     - DATE | goal or subject | what I did | result | who can confirm it
 
-3. Write "?" where the user does not know. Show the line.
+3. Do not ask in the chat whether to save: the user sees the line before the tool writes it. Write "?" where the user does not know. Afterwards, show the line.
